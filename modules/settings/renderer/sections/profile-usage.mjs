@@ -1,4 +1,6 @@
-const DAY_MS = 24 * 60 * 60 * 1000;
+function daysBefore(date, days) {
+  return new Date(date.getFullYear(), date.getMonth(), date.getDate() - days);
+}
 
 function dateKey(date) {
   return [
@@ -44,7 +46,7 @@ export function buildTokenSeries(usage, mode, now = new Date()) {
   const today = toDateOnly(now) || toDateOnly(new Date());
   const days = [];
   for (let i = 13; i >= 0; i -= 1) {
-    const date = new Date(today.getTime() - i * DAY_MS);
+    const date = daysBefore(today, i);
     const key = dateKey(date);
     days.push({
       key,
@@ -56,8 +58,8 @@ export function buildTokenSeries(usage, mode, now = new Date()) {
   if (mode === "weekly") {
     const weeks = [];
     for (let i = 11; i >= 0; i -= 1) {
-      const end = new Date(today.getTime() - i * 7 * DAY_MS);
-      const start = new Date(end.getTime() - 6 * DAY_MS);
+      const end = daysBefore(today, i * 7);
+      const start = daysBefore(today, i * 7 + 6);
       let tokens = 0;
       for (const bucket of normalized) {
         if (bucket.date >= start && bucket.date <= end) tokens += bucket.tokens;

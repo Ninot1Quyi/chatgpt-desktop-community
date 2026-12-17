@@ -41,6 +41,63 @@ test("token activity keeps Daily, Weekly, and Cumulative semantics distinct", ()
   assert.equal(cumulative.at(-1).value, 60);
 });
 
+test("token activity uses local calendar days across daylight saving changes", () => {
+  const previousTz = process.env.TZ;
+  process.env.TZ = "America/New_York";
+  try {
+    for (const [now, dates, firstDay, weekKey] of [
+      [
+        new Date(2026, 2, 9, 12),
+        ["2026-03-07", "2026-03-08", "2026-03-09"],
+        "2026-02-24",
+        "2026-03-03:2026-03-09",
+      ],
+      [
+        new Date(2026, 10, 2, 12),
+        ["2026-10-31", "2026-11-01", "2026-11-02"],
+        "2026-10-20",
+        "2026-10-27:2026-11-02",
+      ],
+    ]) {
+      const [boundary] = weekKey.split(":");
+      const usage = {
+        dailyUsageBuckets: [
+          { startDate: boundary, tokens: 5 },
+          ...dates.map((startDate, index) => ({ startDate, tokens: (index + 1) * 10 })),
+        ],
+      };
+
+      const daily = buildTokenSeries(usage, "daily", now);
+      assert.deepEqual(daily.slice(-3).map(({ key, tokens }) => [key, tokens]), [
+        [dates[0], 10], [dates[1], 20], [dates[2], 30],
+      ]);
+      assert.equal(daily[0].key, firstDay);
+      assert.equal(buildTokenSeries(usage, "cumulative", now).at(-1).value, 65);
+      const weekly = buildTokenSeries(usage, "weekly", now);
+      assert.equal(weekly.at(-1).key, weekKey);
+      assert.equal(weekly.at(-1).value, 65);
+      assert.equal(weekly.at(-2).value, 0);
+    }
+  } finally {
+    if (previousTz === undefined) delete process.env.TZ;
+    else process.env.TZ = previousTz;
+  }
+});
+
+test("weekly token activity includes the first day when midnight is skipped", () => {
+  const previousTz = process.env.TZ;
+  process.env.TZ = "Africa/Cairo";
+  try {
+    const usage = { dailyUsageBuckets: [{ startDate: "2026-04-18", tokens: 100 }] };
+    const week = buildTokenSeries(usage, "weekly", new Date(2026, 3, 24, 12)).at(-1);
+    assert.equal(week.key, "2026-04-18:2026-04-24");
+    assert.equal(week.value, 100);
+  } finally {
+    if (previousTz === undefined) delete process.env.TZ;
+    else process.env.TZ = previousTz;
+  }
+});
+
 test("usage rows expose actual daily records instead of invented monthly totals", () => {
   const usage = {
     dailyUsageBuckets: [
