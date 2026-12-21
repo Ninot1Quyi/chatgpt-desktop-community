@@ -36,7 +36,7 @@ jobs:
           - os: windows-latest
             target: win32-x64
             artifact: release-win32-x64
-          - os: macos-14
+          - os: macos-latest
             target: darwin-universal
             artifact: release-darwin-universal
     runs-on: ${{ matrix.os }}
