@@ -13,6 +13,7 @@ const {
   nativeTheme,
 } = require("electron");
 const { spawn, execFile } = require("node:child_process");
+const { createInterface } = require("node:readline");
 const path = require("node:path");
 const fs = require("node:fs");
 const crypto = require("node:crypto");
@@ -112,7 +113,6 @@ class AppServerBridge {
     this.status = "stopped"; // stopped | starting | ready | crashed
     this.pending = new Map(); // id -> {resolve, reject, method}
     this.serverRequests = new Map(); // id -> method (requests initiated by server)
-    this.lineBuf = "";
     this.listeners = new Set(); // webContents to broadcast to
     this.codexHome = null;
     this.userAgent = null;
@@ -151,7 +151,15 @@ class AppServerBridge {
       stdio: ["pipe", "pipe", "pipe"],
       env: { ...process.env, LOG_FORMAT: "json", RUST_LOG: process.env.RUST_LOG || "warn" },
     });
-    this.proc.stdout.on("data", (d) => this.onStdout(d));
+    // A marketplace response can span thousands of chunks. Decode UTF-8
+    // incrementally without rescanning the entire partial line on each read.
+    const output = createInterface({ input: this.proc.stdout, crlfDelay: Infinity });
+    output.on("line", (line) => {
+      if (!line.trim()) return;
+      let msg;
+      try { msg = JSON.parse(line); } catch { return; }
+      this.dispatch(msg);
+    });
     this.proc.stderr.on("data", (d) => {
       const line = d.toString("utf8").trim();
       if (!line) return;
@@ -262,19 +270,6 @@ class AppServerBridge {
   respond(id, result, error) {
     if (error) this.sendRaw({ id, error: { code: -32000, message: String(error) } });
     else this.sendRaw(responsePayload(id, result, arguments.length >= 2));
-  }
-
-  onStdout(chunk) {
-    this.lineBuf += chunk.toString("utf8");
-    let idx;
-    while ((idx = this.lineBuf.indexOf("\n")) >= 0) {
-      const line = this.lineBuf.slice(0, idx);
-      this.lineBuf = this.lineBuf.slice(idx + 1);
-      if (!line.trim()) continue;
-      let msg;
-      try { msg = JSON.parse(line); } catch { continue; }
-      this.dispatch(msg);
-    }
   }
 
   dispatch(msg) {

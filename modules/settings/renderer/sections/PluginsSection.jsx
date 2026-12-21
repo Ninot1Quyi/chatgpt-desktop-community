@@ -1,10 +1,6 @@
-// Plugins settings — the reference manage view: subtitle "Manage plugins,
-// skills, and MCPs" plus tabs with live counts (Plugins / Apps / MCPs /
-// Skills / Marketplace), a search field, and flat rows with … and toggles.
-// Data: plugin/list, app/list, mcpServerStatus/list, skills/list.
-// Toggles: config/value/write for plugins & MCPs, skills/config/write for
-// skills — the same writes the reference performs.
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useReducer, useState } from "react";
+import { useT } from "@app/i18n.jsx";
+import { loadApps, loadInstalled, loadMcps, loadSkills, watchList } from "./plugin-lists.mjs";
 import * as api from "@app/api.js";
 import { useStore } from "@app/store.js";
 import { cx } from "@app/lib/cx.js";
@@ -18,73 +14,48 @@ import {
 } from "@modules/projects-navigation/plugin-views";
 import { IconSearch, IconMore, IconSkillCube } from "@app/components/icons.jsx";
 
+// Start each list on first visit and keep it while switching tabs.
+function usePluginList(active, load, home) {
+  const [attempt, reload] = useReducer((n) => n + 1, active ? 1 : 0);
+  const [data, setData] = useState(null);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    if (active && !attempt) reload();
+  }, [active, attempt]);
+
+  useEffect(() => {
+    if (!attempt) return;
+    setError("");
+    return watchList(load(api.rpc, home), (value) => {
+      setData(value);
+      setError("");
+    }, setError);
+  }, [attempt, load, home]);
+
+  return { data, setData, error, reload };
+}
+
 export default function PluginsSection() {
+  const t = useT();
   const toast = useStore((s) => s.toast);
   const home = useStore((s) => s.appInfo?.home) || "";
-  const [plugins, setPlugins] = useState(null);
-  const [apps, setApps] = useState(null);
-  const [mcps, setMcps] = useState(null);
-  const [skills, setSkills] = useState(null);
-  const [marketplaces, setMarketplaces] = useState(null);
-  const [tab, setTab] = useState("plugins");
+  const [activeTab, setTab] = useState("plugins");
+  const pluginList = usePluginList(true, loadInstalled);
+  const appList = usePluginList(activeTab === "apps", loadApps);
+  const mcpList = usePluginList(activeTab === "mcps", loadMcps);
+  const skillList = usePluginList(activeTab === "skills", loadSkills, home);
+  const { plugins, marketplaces } = pluginList.data || {};
+  const apps = appList.data;
+  const mcps = mcpList.data;
+  const skills = skillList.data;
   const [query, setQuery] = useState("");
-  const [busy, setBusy] = useState(null);
   const [overflow, setOverflow] = useState(null); // {rect, plugin}
   const [detail, setDetail] = useState(null); // plugin open in the detail page
 
-  const loadPlugins = () =>
-    api.rpc("plugin/list", {}).then((r) => {
-      const flat = [];
-      for (const mp of r?.marketplaces || []) for (const p of mp.plugins || []) flat.push({ ...p, _marketplace: mp.name, _marketplacePath: mp.path });
-      setPlugins(flat);
-      return flat;
-    });
-
-  useEffect(() => {
-    let live = true;
-    loadPlugins().catch(() => live && setPlugins([]));
-    api.rpc("app/list", { cursor: null, limit: 50, threadId: null, forceRefetch: false })
-      .then((r) => live && setApps(r?.data || r?.apps || []))
-      .catch(() => live && setApps([]));
-    api.rpc("mcpServerStatus/list", { cursor: null, limit: 50, detail: "full", threadId: null })
-      .then(async (r) => {
-        if (!live) return;
-        const all = r?.data || [];
-        // The reference lists only user-configured servers (config.toml
-        // [mcp_servers]), not built-ins like codex_apps.
-        let configured = null;
-        try {
-          const cfg = await api.rpc("config/read", {});
-          const servers = cfg?.config?.mcp_servers || cfg?.config?.mcpServers;
-          if (servers && typeof servers === "object") configured = new Set(Object.keys(servers));
-        } catch {}
-        setMcps(configured ? all.filter((m) => configured.has(m.name)) : all);
-      })
-      .catch(() => live && setMcps([]));
-    api.rpc("skills/list", { cwds: [home] })
-      .then((r) => {
-        if (!live) return;
-        const dirs = [`${home}/.codex/skills/`, `${home}/.agents/skills/`];
-        const byName = new Map();
-        for (const g of r?.data || []) {
-          for (const s of g.skills || []) {
-            if (s.scope === "user" && dirs.some((d) => (s.path || "").startsWith(d)) && !byName.has(s.name)) byName.set(s.name, s);
-          }
-        }
-        setSkills([...byName.values()]);
-      })
-      .catch(() => live && setSkills([]));
-    // Marketplace tab: user-managed marketplaces (personal).
-    api.rpc("plugin/list", {}).then((r) => {
-      if (!live) return;
-      setMarketplaces((r?.marketplaces || []).filter((m) => m.name === "personal"));
-    }).catch(() => live && setMarketplaces([]));
-    return () => { live = false; };
-  }, [home]);
-
   const q = query.trim().toLowerCase();
   const installed = useMemo(
-    () => (plugins || []).filter((p) => p.installed && (!q || pluginName(p).toLowerCase().includes(q) || (p.interface?.shortDescription || "").toLowerCase().includes(q))),
+    () => (plugins || []).filter((p) => !q || pluginName(p).toLowerCase().includes(q) || (p.interface?.shortDescription || "").toLowerCase().includes(q)),
     [plugins, q]
   );
   const appsFiltered = useMemo(() => (apps || []).filter((a) => !q || (a.name || "").toLowerCase().includes(q)), [apps, q]);
@@ -95,44 +66,36 @@ export default function PluginsSection() {
   );
   const mpsFiltered = useMemo(() => (marketplaces || []).filter((m) => !q || (m.name || "").toLowerCase().includes(q)), [marketplaces, q]);
 
-  // Reference rule: the MCPs tab always shows; other tabs only when they
-  // have entries.
   const tabs = [
-    { id: "plugins", label: "Plugins", count: (plugins || []).filter((p) => p.installed).length },
-    { id: "apps", label: "Apps", count: (apps || []).length },
-    { id: "mcps", label: "MCPs", count: (mcps || []).length, always: true },
-    { id: "skills", label: "Skills", count: (skills || []).length },
-    { id: "marketplace", label: "Marketplace", count: (marketplaces || []).length },
-  ].filter((t) => t.always || t.count > 0);
-  const activeTab = tabs.some((t) => t.id === tab) ? tab : tabs[0]?.id || "plugins";
+    { id: "plugins", label: "Plugins", count: plugins?.length, list: pluginList },
+    { id: "apps", label: "Apps", count: apps?.length, list: appList },
+    { id: "mcps", label: "MCPs", count: mcps?.length, list: mcpList },
+    { id: "skills", label: "Skills", count: skills?.length, list: skillList },
+  ];
+  if (marketplaces?.length || activeTab === "marketplace") {
+    tabs.push({ id: "marketplace", label: "Marketplace", count: marketplaces?.length, list: pluginList });
+  }
+  const { list } = tabs.find((item) => item.id === activeTab);
 
   const setPluginEnabled = async (p, enabled) => {
-    setBusy(p.id);
     try {
       await api.rpc("config/value/write", { keyPath: `plugins."${p.id}".enabled`, value: enabled, mergeStrategy: "replace" });
-      await loadPlugins();
+      pluginList.reload();
     } catch (e) {
       toast(`Update failed: ${e.message}`, "error");
-    } finally {
-      setBusy(null);
     }
   };
   const setSkillEnabled = async (s, enabled) => {
-    setBusy(s.path);
     try {
       await api.rpc("skills/config/write", { path: s.path, enabled });
-      setSkills((cur) => cur.map((x) => (x.path === s.path ? { ...x, enabled } : x)));
+      skillList.setData((cur) => cur.map((x) => (x.path === s.path ? { ...x, enabled } : x)));
     } catch (e) {
       toast(`Update failed: ${e.message}`, "error");
-    } finally {
-      setBusy(null);
     }
   };
 
-  const loading = plugins === null || apps === null || mcps === null || skills === null;
-
   if (detail) {
-    return <PluginDetailView plugin={detail} onBack={() => setDetail(null)} onChanged={setPlugins} />;
+    return <PluginDetailView plugin={detail} onBack={() => setDetail(null)} onUninstalled={pluginList.reload} />;
   }
 
   return (
@@ -140,14 +103,14 @@ export default function PluginsSection() {
       <div className="-mt-3 mb-4 text-[0.8125rem] text-(--fg-tertiary)">Manage plugins, skills, and MCPs</div>
 
       {/* tab row + search */}
-      <div className="mb-4 flex items-center justify-between gap-3">
-        <div className="inline-flex items-center rounded-full border border-(--border-light) bg-(--surface-under) p-0.5">
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+        <div className="inline-flex flex-wrap items-center rounded-2xl border border-(--border-light) bg-(--surface-under) p-0.5">
           {tabs.map((t) => (
             <button
               key={t.id}
               onClick={() => setTab(t.id)}
               className={cx(
-                "h-6 rounded-full px-3 text-xs",
+                "h-6 whitespace-nowrap rounded-full px-3 text-xs",
                 activeTab === t.id ? "bg-(--surface-active) text-(--fg)" : "text-(--fg-tertiary) hover:text-(--fg)"
               )}
             >
@@ -155,7 +118,7 @@ export default function PluginsSection() {
             </button>
           ))}
         </div>
-        <div className="flex h-7 w-[13.75rem] items-center gap-2 rounded-full border border-(--border-light) bg-(--input-bg) px-2.5">
+        <div className="flex h-7 min-w-32 max-w-[13.75rem] flex-1 items-center gap-2 rounded-full border border-(--border-light) bg-(--input-bg) px-2.5">
           <IconSearch size={12} className="shrink-0 text-(--fg-faint)" />
           <input
             value={query}
@@ -167,8 +130,14 @@ export default function PluginsSection() {
         </div>
       </div>
 
-      {loading ? (
-        <div className="flex justify-center py-8 text-(--fg-tertiary)"><Spinner /></div>
+      {list.error && (
+        <div role="alert" className="flex items-center justify-center gap-3 py-6 text-xs text-(--fg-tertiary)">
+          {t(list.error)}
+          <button className="text-(--fg) underline" onClick={list.reload}>{t("Retry")}</button>
+        </div>
+      )}
+      {list.data === null ? (
+        !list.error && <div className="flex justify-center py-8 text-(--fg-tertiary)"><Spinner /></div>
       ) : activeTab === "plugins" ? (
         <div className="divide-y divide-(--border-light) rounded-2xl border border-(--border-light) bg-(--surface-under)">
           {installed.length === 0 && <div className="px-4 py-6 text-center text-xs text-(--fg-faint)">No installed plugins</div>}
@@ -289,7 +258,7 @@ export default function PluginsSection() {
             label: "Uninstall",
             onSelect: () =>
               api.rpc("plugin/uninstall", { pluginId: overflow.plugin.id })
-                .then(loadPlugins)
+                .then(pluginList.reload)
                 .catch((e) => toast(`Uninstall failed: ${e.message}`)),
           },
         ]}

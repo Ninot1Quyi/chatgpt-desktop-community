@@ -1784,7 +1784,7 @@ function SkillDetailDialog({ skill, onClose, onChanged }) {
 // Includes (skills from plugin/read), Information (capabilities, category,
 // developer, version, links). Mirrors the reference detail page.
 // =======================================================================
-export function PluginDetailView({ plugin, onBack, onChanged }) {
+export function PluginDetailView({ plugin, onBack, onChanged, onUninstalled }) {
   const t = useT();
   const toast = (m, k) => useStore.getState().toast(m, k);
   const [currentPlugin, setCurrentPlugin] = useState(plugin);
@@ -2004,7 +2004,8 @@ export function PluginDetailView({ plugin, onBack, onChanged }) {
     setCodexBusy(true);
     try {
       await api.rpc("plugin/uninstall", { pluginId: activePlugin.id });
-      await reload();
+      if (onUninstalled) onUninstalled();
+      else await reload();
       onBack();
     } catch (e) {
       toast(`Uninstall failed: ${e.message}`, "error");

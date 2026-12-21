@@ -186,6 +186,8 @@ const ZH_CN = Object.freeze({
   "Reset zoom": "重置缩放",
   "Reveal in folder": "在文件夹中显示",
   "Retry": "重试",
+  "Loading timed out.": "加载超时。",
+  "Could not load this list.": "无法加载此列表。",
   "Reviewing": "待我审核",
   "Right": "右侧",
   "Save": "保存",
