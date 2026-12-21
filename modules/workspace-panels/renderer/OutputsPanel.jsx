@@ -1,6 +1,4 @@
-// Floating pinned-summary panel (top-right of the thread view), matching the
-// reference app: Environment (changes/machine/branch/commit/compare) for git
-// cwds, Outputs (files produced), Subagents (dot summary), Sources (inputs).
+// Floating summary of changes, files, agents and sources for the current thread.
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { useStore } from "@app/store.js";
 import * as api from "@app/api.js";
@@ -47,13 +45,7 @@ export default function OutputsPanel() {
                 }
                 onClick={() => usePanelStore.getState().open("review")}
               />
-              <MachineRow />
-              <BranchRow git={git} />
-              <Row
-                icon={<LucideIcon name="GitCommitHorizontal" size={14} />}
-                label="Commit or push"
-                onClick={() => usePanelStore.getState().open("review")}
-              />
+              {git.branch && <Row icon={<IconBranch size={14} />} label={git.branch} />}
               <Row
                 icon={<LucideIcon name="GitCompareArrows" size={14} />}
                 label="Compare branch"
@@ -262,85 +254,19 @@ function SourceRow({ item }) {
   );
 }
 
-// Machine row: "Local" plus paired remote hosts (display only).
-// Stable empty fallback: a fresh [] per getSnapshot call loops useSyncExternalStore.
-const NO_REMOTES = [];
-
-function MachineRow() {
-  const remotes = useStore((s) => s.gs?.["codex-managed-remote-connections"] || NO_REMOTES);
-  const [open, setOpen] = useState(false);
-  const ref = useRef(null);
-  const items = [
-    { id: "local", label: "Local", icon: <LucideIcon name="Monitor" size={14} />, checked: true },
-    ...remotes.map((r) => ({ id: r.hostId, label: r.displayName || r.hostId, icon: <IconGlobe size={14} />, disabled: true })),
-  ];
-  return (
-    <>
-      <RowWithRef
-        refEl={ref}
-        icon={<LucideIcon name="Monitor" size={14} />}
-        label="Local"
-        trailing={<LucideIcon name="ChevronDown" size={12} className="text-(--fg-tertiary)" />}
-        onClick={() => setOpen(true)}
-      />
-      <Menu open={open} anchor={() => ref.current?.getBoundingClientRect()} items={items} onClose={() => setOpen(false)} width={248} align="start" />
-    </>
-  );
-}
-
-function BranchRow({ git }) {
-  const [open, setOpen] = useState(false);
-  const ref = useRef(null);
-  const items = (git.branches || []).map((b) => ({
-    id: b,
-    label: b,
-    icon: <IconBranch size={14} />,
-    checked: b === git.branch,
-  }));
-  return (
-    <>
-      <RowWithRef
-        refEl={ref}
-        icon={<IconBranch size={14} />}
-        label={git.branch || "Branch"}
-        trailing={<LucideIcon name="ChevronDown" size={12} className="text-(--fg-tertiary)" />}
-        onClick={() => items.length && setOpen(true)}
-      />
-      <Menu open={open} anchor={() => ref.current?.getBoundingClientRect()} items={items} onClose={() => setOpen(false)} width={248} align="start" />
-    </>
-  );
-}
-
-// Row with a forwarded anchor ref (for menus).
-function RowWithRef({ refEl, icon, label, trailing, onClick }) {
-  return (
-    <button
-      ref={refEl}
-      title={typeof label === "string" ? label : undefined}
-      onClick={onClick}
-      className="flex h-[1.875rem] w-full items-center gap-2.5 rounded-md px-2 text-left text-[0.8125rem] text-(--fg) hover:bg-(--surface-hover)"
-    >
-      <span className="flex h-4 w-4 shrink-0 items-center justify-center text-(--fg-tertiary)">{icon}</span>
-      <span className="min-w-0 flex-1 truncate">{label}</span>
-      {trailing}
-    </button>
-  );
-}
-
 // ---------------------------------------------------------------------------
 // Data hooks
 // ---------------------------------------------------------------------------
 function useGitInfo(cwd, conv) {
-  const [info, setInfo] = useState({ hasGit: false, branch: null, adds: null, dels: null, branches: [] });
+  const [info, setInfo] = useState({ hasGit: false, branch: null, adds: null, dels: null });
   useEffect(() => {
     let live = true;
-    if (!cwd) { setInfo({ hasGit: false, branch: null, adds: null, dels: null, branches: [] }); return undefined; }
+    if (!cwd) { setInfo({ hasGit: false, branch: null, adds: null, dels: null }); return undefined; }
     const run = async () => {
-      const [inR, branchR, statR, branchesR] = await Promise.all([
+      const [inR, branchR, statR] = await Promise.all([
         api.rpc("command/exec", { command: ["git", "rev-parse", "--is-inside-work-tree"], cwd, timeoutMs: 8000 }).catch(() => null),
         api.rpc("command/exec", { command: ["git", "rev-parse", "--abbrev-ref", "HEAD"], cwd, timeoutMs: 8000 }).catch(() => null),
         api.rpc("command/exec", { command: ["git", "diff", "HEAD", "--shortstat"], cwd, timeoutMs: 15000 }).catch(() => null),
-        api.rpc("command/exec", { command: ["git", "branch", "--list", "--format=%(refname:short)"], cwd, timeoutMs: 8000 }).catch(() => null),
       ]);
       if (!live) return;
       const out = (r) => String(r?.stdout ?? r?.output ?? "");
@@ -351,8 +277,7 @@ function useGitInfo(cwd, conv) {
       const md = out(statR).match(/(\d+) deletion/);
       if (mi) adds = Number(mi[1]);
       if (md) dels = Number(md[1]);
-      const branches = out(branchesR).split("\n").map((s) => s.trim()).filter(Boolean).slice(0, 30);
-      setInfo({ hasGit, branch, adds: adds ?? 0, dels: dels ?? 0, branches });
+      setInfo({ hasGit, branch, adds: adds ?? 0, dels: dels ?? 0 });
     };
     run();
     const t = setInterval(run, 15000);

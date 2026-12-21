@@ -145,21 +145,21 @@ export default function ProfileSection() {
           )}
         </div>
         <div className="ml-auto flex items-center gap-1.5">
-          <button
-            className="flex h-7 items-center rounded-lg border border-(--border) px-2.5 text-[0.75rem] hover:bg-(--surface-hover)"
-            onClick={() => {
-              navigator.clipboard?.writeText(`https://chatgpt.com/u/${profile?.username || ""}`).catch(() => {});
-              useStore.getState().toast("Profile link copied");
-            }}
-          >
-            Share
-          </button>
-          <button
-            className="flex h-7 items-center rounded-lg border border-(--border) px-2.5 text-[0.75rem] hover:bg-(--surface-hover)"
-            onClick={() => useStore.getState().toast("Profile is private", "info")}
-          >
-            Private
-          </button>
+          {profile?.username && (
+            <button
+              className="flex h-7 items-center rounded-lg border border-(--border) px-2.5 text-[0.75rem] hover:bg-(--surface-hover)"
+              onClick={async () => {
+                try {
+                  await navigator.clipboard.writeText(`https://chatgpt.com/u/${profile.username}`);
+                  useStore.getState().toast("Profile link copied");
+                } catch {
+                  useStore.getState().toast("Could not copy profile link", "error");
+                }
+              }}
+            >
+              Share
+            </button>
+          )}
           <button
             className="flex h-7 items-center rounded-lg border border-(--border) px-2.5 text-[0.75rem] hover:bg-(--surface-hover)"
             onClick={() => api.openExternal("https://chatgpt.com/#settings/Profile")}

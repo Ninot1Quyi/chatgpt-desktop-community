@@ -19,7 +19,7 @@ import Markdown from "./Markdown.jsx";
 import { ActivityDisclosure, Spinner, Menu, Dialog } from "@app/components/ui.jsx";
 import {
   IconChevronRight, IconChevronDown, IconTerminal, IconFile,
-  IconImage, IconCheck, IconClock, IconShield, IconCopy, IconPencil,
+  IconImage, IconCheck, IconClock, IconShield, IconCopy,
   IconX, IconPlus, IconMinus,
   IconCpu, IconChat, IconUndo, IconSparkle, LucideIcon,
   IconBookOpen, IconCodeSearching, IconContextCompaction, IconEditFiles, IconGoalChevron,
@@ -80,7 +80,7 @@ function ContextCompaction({ item, streaming }) {
 }
 
 // ---------------------------------------------------------------------------
-// userMessage — right-aligned bubble with hover Copy / Edit actions.
+// User messages support copying text and opening attached images.
 // ---------------------------------------------------------------------------
 // Strip the app-server's injected wrappers from user text; the reference UI
 // shows only the request itself.
@@ -96,17 +96,11 @@ function cleanUserText(raw) {
 }
 
 function UserMessage({ item }) {
-  const readOnly = useStore((s) => {
-    const conv = s.activeThreadId ? s.conversations[s.activeThreadId] : null;
-    return !!conv?.readOnly;
-  });
   const texts = (item.content || []).filter((c) => c.type === "text").map((c) => c.text);
   const images = (item.content || []).filter((c) => c.type === "localImage" || c.type === "image");
   const mentions = (item.content || []).filter((c) => c.type === "mention" || c.type === "skill");
   const full = cleanUserText(texts.join("\n"));
   const [copied, setCopied] = useState(false);
-  const [editing, setEditing] = useState(false);
-  const [draft, setDraft] = useState(full);
   const [viewerImage, setViewerImage] = useState(null);
 
   const copy = () => {
@@ -114,62 +108,6 @@ function UserMessage({ item }) {
     setCopied(true);
     setTimeout(() => setCopied(false), 1000);
   };
-
-  // Edit-and-resend: roll back the turn containing this message, then send
-  // the edited text as a new turn.
-  const resend = async () => {
-    if (readOnly) return;
-    const s = useStore.getState();
-    const threadId = s.activeThreadId;
-    const text = draft.trim();
-    setEditing(false);
-    if (!threadId || !text) return;
-    try {
-      // Roll back turns until this message is the last user message's turn.
-      const conv = s.conversations[threadId];
-      const idx = (conv?.turns || []).findIndex((t) => (t.items || []).some((it) => it.id === item.id));
-      if (idx >= 0) {
-        const numTurns = conv.turns.length - idx;
-        await api.rpc("thread/rollback", { threadId, numTurns });
-        // Refresh the conversation view after rollback.
-        const r = await api.rpc("thread/read", { threadId, includeTurns: true });
-        s._mutateConv(threadId, (c) => ({ ...c, thread: r?.thread || c.thread, turns: r?.thread?.turns || [] }));
-      }
-      await s.sendMessage(text);
-    } catch (e) {
-      s.toast(`Edit failed: ${e.message}`, "error");
-    }
-  };
-
-  if (editing) {
-    return (
-      <div className="flex flex-col items-end">
-        <textarea
-          autoFocus
-          value={draft}
-          onChange={(e) => setDraft(e.target.value)}
-          className="w-full max-w-[77%] resize-none rounded-[1.25rem] border border-(--border) bg-(--bubble-user) px-3.5 py-2.5 text-[0.875rem] leading-6 outline-none focus:border-(--border-heavy)"
-          rows={Math.min(12, Math.max(2, draft.split("\n").length))}
-          onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); resend(); } }}
-        />
-        <div className="mt-1.5 flex gap-1.5">
-          <button
-            className="rounded-lg border border-(--border) px-2.5 py-1 text-xs text-(--fg-secondary) hover:bg-(--surface-hover)"
-            onClick={() => { setDraft(full); setEditing(false); }}
-          >
-            Cancel
-          </button>
-          <button
-            className="rounded-lg bg-(--fg) px-2.5 py-1 text-xs font-medium text-(--surface) hover:opacity-85"
-            title="Roll back this turn and resend"
-            onClick={resend}
-          >
-            Send
-          </button>
-        </div>
-      </div>
-    );
-  }
 
   return (
     <div className="group/msg flex flex-col items-end gap-2">
@@ -211,9 +149,6 @@ function UserMessage({ item }) {
         </div>
         <div className="flex h-[1.625rem] items-center gap-0.5 opacity-0 transition-opacity group-hover/msg:opacity-100">
           <HoverAction title="Copy" onClick={copy} icon={copied ? <IconCheck size={13} /> : <IconCopy size={13} />} />
-          {!readOnly && (
-            <HoverAction title="Edit" onClick={() => { setDraft(full); setEditing(true); }} icon={<IconPencil size={13} />} />
-          )}
         </div>
       </div>}
       <ImageViewerDialog image={viewerImage} onClose={() => setViewerImage(null)} />

@@ -97,7 +97,6 @@ export function ConversationHeaderContent() {
 
 function ThreadHeaderContent() {
   const t = useT();
-  const conv = useStore((s) => (s.activeThreadId ? s.conversations[s.activeThreadId] : null));
   const thread = useStore((s) => {
     const id = s.activeThreadId;
     return id ? s.conversations[id]?.thread || s.threads.find((t) => t.id === id) : null;
@@ -107,16 +106,13 @@ function ThreadHeaderContent() {
     <div className="flex items-center gap-2">
       <div className="flex min-w-0 flex-1 items-center gap-2">
         <div className="flex min-w-0 items-center gap-0.5">
-          <button
-            className="app-no-drag flex h-7 w-7 shrink-0 items-center justify-center"
-            aria-label={`Project: ${basename(thread?.cwd || conv?.thread?.cwd || "")}`}
-          >
+          <span className="flex h-7 w-7 shrink-0 items-center justify-center">
             {thread?.source === "claude"
               ? <IconClaude size={16} className="text-[#d97757]" />
               : thread?.source === "kimi"
                 ? <IconKimi size={16} className="text-[#7777e8]" />
                 : <IconFolderFilled size={16} className="text-(--fg-secondary)" />}
-          </button>
+          </span>
           <div className="max-w-[20rem] truncate text-[0.875rem] font-medium">{thread?.name || t("New chat")}</div>
           {(thread?.source === "claude" || thread?.source === "kimi") && (
             <span className={cx(
@@ -444,11 +440,6 @@ function ThreadMenu({ thread }) {
                 onSelect: () => setWorktreeOpen(true),
               },
             ],
-          },
-          {
-            id: "schedule",
-            label: "Add scheduled task…",
-            onSelect: () => useStore.getState().setUi({ navView: "scheduled" }),
           },
           { sep: true },
           {

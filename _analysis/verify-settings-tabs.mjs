@@ -31,7 +31,7 @@ await sleep(700);
 const open = await evaluate(`!!document.querySelector("h1")`);
 if (!open) { console.log("FAIL: settings did not open"); process.exit(1); }
 
-const tabs = ["General","Profile","Appearance","Voice","Configuration","Personalization","Pets","Keyboard shortcuts","Usage & billing","Account","Appshots","Plugins","Browser","Computer use","Hooks","Connections","Git","Environments","Worktrees","Archived chats"];
+const tabs = ["General","Profile","Appearance","Voice","Configuration","Personalization","Keyboard shortcuts","Usage & billing","Plugins","Hooks","Connections","Archived chats"];
 let failures = 0;
 for (const tab of tabs) {
   const res = await evaluate(`(() => {

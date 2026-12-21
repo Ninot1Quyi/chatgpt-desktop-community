@@ -40,15 +40,12 @@ function createSiteDraft() {
 
 function SitesView() {
   const t = useT();
-  const [query, setQuery] = useState("");
   const [plugins, setPlugins] = useState(null);
   const [error, setError] = useState(null);
   const sitesPlugin = useMemo(
     () => (plugins || []).find((plugin) => pluginSlug(plugin) === "sites" || pluginName(plugin).toLowerCase() === "sites"),
     [plugins],
   );
-  const visibleSitesPlugin = sitesPlugin
-    && (!query.trim() || pluginName(sitesPlugin).toLowerCase().includes(query.trim().toLowerCase()));
 
   useEffect(() => {
     let live = true;
@@ -105,31 +102,14 @@ function SitesView() {
           </div>
         </div>
 
-        <div className="mx-auto flex w-full max-w-[48rem] items-center gap-2 px-5 pt-5 pb-2">
-          <label className="app-no-drag flex h-8 min-w-0 flex-1 items-center gap-2 rounded-full border border-(--border-heavy) bg-(--input-bg) px-2.5">
-            <IconSearch size={16} className="shrink-0 text-(--fg-tertiary)" />
-            <input
-              id="appgen-site-search"
-              type="text"
-              value={query}
-              onChange={(event) => setQuery(event.target.value)}
-              placeholder={t("Search sites")}
-              className="min-w-0 flex-1 bg-transparent text-[0.875rem] leading-[1.125rem] text-(--fg) outline-none placeholder:text-(--fg-faint)"
-            />
-          </label>
-        </div>
-
         <div className="mx-auto flex min-h-0 w-full max-w-[48rem] flex-1 flex-col px-5 pt-6 pb-5">
           <div className="mx-auto flex min-h-[26.25rem] w-full max-w-[45.5rem] flex-col items-center justify-center px-3 py-6">
             <div className="flex w-full max-w-xl flex-col items-center justify-center gap-3 text-center">
               <div className="pointer-events-none flex items-center justify-center text-(--fg-secondary)">
                 <IconNavSites size={32} />
               </div>
-              <div className="flex flex-col items-center gap-2">
-                <div className="text-[1rem] leading-6 font-medium text-(--fg)">{t("No sites yet")}</div>
-              </div>
               <div className="flex w-full flex-wrap items-center justify-center gap-2">
-                {visibleSitesPlugin && (
+                {sitesPlugin && (
                   <button
                     type="button"
                     className="app-no-drag flex h-8 items-center gap-2 rounded-[0.78125rem] border border-(--border) bg-(--surface-under) px-3 text-[0.875rem] leading-[1.125rem] text-(--fg) hover:bg-(--surface-hover)"
@@ -175,16 +155,6 @@ function PageShell({ title, children }) {
     <div className="flex h-full min-w-0 flex-1 flex-col">
       <div className="min-h-0 flex-1 overflow-y-auto border-t border-(--border-light)">{children}</div>
     </div>
-  );
-}
-
-function SimpleView({ title, desc }) {
-  return (
-    <PageShell title={title}>
-      <div className="flex h-full flex-col items-center justify-center gap-2 text-center">
-        <div className="text-[0.875rem] text-(--fg-tertiary)">{desc}</div>
-      </div>
-    </PageShell>
   );
 }
 
@@ -606,27 +576,6 @@ function PrDetail({ pr }) {
 // ---------------------------------------------------------------------------
 // Scheduled: automations from %USERPROFILE%\.codex\automations.
 // ---------------------------------------------------------------------------
-const SCHEDULED_SUGGESTIONS = [
-  {
-    icon: "CalendarDays",
-    name: "Daily brief",
-    schedule: "Weekdays at 8:00 AM",
-    desc: "Start each weekday with a summary of your calendar, unread email, and priorities",
-  },
-  {
-    icon: "CalendarCheck",
-    name: "Weekly review",
-    schedule: "Fridays at 4:00 PM",
-    desc: "Turn your recent work into a concise status update every Friday",
-  },
-  {
-    icon: "Inbox",
-    name: "Follow-up monitor",
-    schedule: "Weekdays at 9:00 AM",
-    desc: "Review recent email and calendar activity and flag anything that needs your attention",
-  },
-];
-
 function ScheduledView() {
   const t = useT();
   const codexHome = useStore((s) => s.codexHome);
@@ -684,9 +633,6 @@ function ScheduledView() {
       {/* Header */}
       <div className="px-6 pt-5">
         <div className="text-[1.75rem] font-normal">{t("Scheduled tasks")}</div>
-        <div className="mt-1 text-[1rem] leading-6 text-(--fg-secondary)">
-          {t("Ask ChatGPT to schedule tasks, set reminders, or monitor for updates")}
-        </div>
         <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
           <div className="relative flex-1">
             <LucideIcon name="Search" size={13} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-(--fg-faint)" />
@@ -728,7 +674,7 @@ function ScheduledView() {
           </div>
         )}
         {filtered.map((a) => (
-          <div key={a.id} className="flex items-center gap-3 px-6 py-2.5 hover:bg-(--surface-hover)" title={a.cwd || undefined}>
+          <div key={a.id} className="flex items-center gap-3 px-6 py-2.5" title={a.cwd || undefined}>
             <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-(--surface-active) text-(--fg-tertiary)">
               <LucideIcon name="Clock" size={14} />
             </span>
@@ -743,29 +689,6 @@ function ScheduledView() {
               </span>
             )}
           </div>
-        ))}
-      </div>
-
-      {/* Suggestions */}
-      <div className="px-6 pt-4 text-[0.6875rem] font-medium text-(--fg-tertiary)">{t("Suggestions")}</div>
-      <div className="mt-2 flex flex-col gap-2 px-6 pb-8">
-        {SCHEDULED_SUGGESTIONS.map((s) => (
-          <button
-            key={s.name}
-            className="flex items-start gap-3 rounded-xl border border-(--border-light) bg-(--surface-under) p-3 text-left hover:bg-(--surface-hover)"
-            onClick={() => toast("Ask ChatGPT Desktop Community in a chat to set this up")}
-          >
-            <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-(--accent-soft) text-(--accent)">
-              <LucideIcon name={s.icon} size={14} />
-            </span>
-            <span className="min-w-0 flex-1">
-              <span className="flex flex-wrap items-baseline gap-x-2">
-                <span className="text-[0.8125rem] font-medium">{t(s.name)}</span>
-                <span className="text-xs text-(--fg-tertiary)">{t(s.schedule)}</span>
-              </span>
-              <span className="mt-0.5 block text-xs leading-relaxed text-(--fg-tertiary)">{t(s.desc)}</span>
-            </span>
-          </button>
         ))}
       </div>
     </PageShell>
@@ -1217,12 +1140,6 @@ function PluginsBody({ query, plugins, setPlugins, error, scope, setScope, setOv
                 </button>
               ))}
             </div>
-            <button
-              title={t("Filter")}
-              className="flex h-5 w-5 items-center justify-center rounded text-(--fg-tertiary) hover:bg-(--surface-hover) hover:text-(--fg)"
-            >
-              <LucideIcon name="ListFilter" size={13} />
-            </button>
           </div>
 
           {/* Featured (public) / personal marketplaces (personal) */}

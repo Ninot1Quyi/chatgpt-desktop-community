@@ -32,7 +32,6 @@ export default function ReviewTab() {
   const activeThreadId = useStore((s) => s.activeThreadId);
   const conv = useStore((s) => (s.activeThreadId ? s.conversations[s.activeThreadId] : null));
   const globalCwd = useStore((s) => s.cwd);
-  const home = useStore((s) => s.appInfo?.home);
   const cwd = conv?.thread?.cwd || globalCwd;
   const gitBranch = conv?.thread?.gitInfo?.branch;
   const [state, setState] = useState({ status: "loading", branch: "", staged: [], unstaged: [], untracked: [] });
@@ -42,7 +41,6 @@ export default function ReviewTab() {
   const [menu, setMenu] = useState(null);
   const branchButtonRef = useRef(null);
   const optionsButtonRef = useRef(null);
-  const commitButtonRef = useRef(null);
   const moreButtonRef = useRef(null);
   const scrollRef = useRef(null);
 
@@ -152,28 +150,6 @@ export default function ReviewTab() {
     );
   };
 
-  // Revert a single hunk by reverse-applying it via `git apply -R`.
-  const revertHunk = async (file, hunk) => {
-    const name = diffFileName(file);
-    const oldN = hunk.lines.filter((l) => l.type !== "add").length;
-    const newN = hunk.lines.filter((l) => l.type !== "del").length;
-    const header = `--- a/${name}\n+++ b/${name}\n@@ -${hunk.oldStart},${oldN} +${hunk.newStart},${newN} @@\n`;
-    const body = hunk.lines
-      .map((l) => (l.type === "add" ? "+" : l.type === "del" ? "-" : l.type === "meta" ? "\\" : " ") + l.text)
-      .join("\n");
-    const tmp = `/tmp/codex-hunk-${Date.now()}.patch`;
-    try {
-      await api.rpc("fs/writeFile", { path: tmp, content: header + body + "\n" });
-      const r = await api.rpc("command/exec", { command: ["git", "apply", "-R", tmp], cwd, timeoutMs: 15000 });
-      if ((r?.exitCode ?? 1) !== 0) throw new Error((r?.stderr || r?.stdout || "git apply failed").slice(0, 200));
-      refresh();
-    } catch (e) {
-      err(e);
-    } finally {
-      api.rpc("fs/remove", { path: tmp }).catch(() => {});
-    }
-  };
-
   if (!cwd) return <EmptyState text="Open a chat to review its changes" />;
 
   const menuConfig = {
@@ -194,14 +170,6 @@ export default function ReviewTab() {
         { id: "refresh", label: "Refresh changes", icon: <IconRefresh size={14} />, onSelect: refresh },
         { id: "stage", label: "Stage all changes", onSelect: stageAll, disabled: gitEmpty },
         { id: "unstage", label: "Unstage all changes", onSelect: unstageAll, disabled: staged.length === 0 },
-      ],
-    },
-    commit: {
-      ref: commitButtonRef,
-      width: 220,
-      items: [
-        { id: "terminal", label: "Open Terminal to commit", onSelect: () => usePanelStore.getState().open("terminal") },
-        { id: "copy-status", label: "Copy git status command", icon: <IconCopy size={14} />, onSelect: () => copyText("git status --short", "Command copied") },
       ],
     },
     more: {
@@ -246,20 +214,9 @@ export default function ReviewTab() {
             <ReviewToolButton icon="Columns2" title="Switch to split diff" active={split} onClick={() => setSplit((value) => !value)} />
             <ReviewToolButton icon="FolderOpen" title="Show files" onClick={() => usePanelStore.getState().open("files")} />
             <ReviewToolButton icon="Sparkles" title="Review changes" onClick={askForReview} />
-            <div className="flex h-7 w-[3.1875rem] items-center overflow-hidden rounded-[0.625rem] ring-1 ring-inset ring-(--border)">
-              <span ref={commitButtonRef}>
-                <ReviewToolButton icon="GitCommitHorizontal" title="Commit or push" onClick={() => openMenu("commit")} />
-              </span>
-              <button
-                ref={moreButtonRef}
-                className="flex h-7 w-[1.4375rem] items-center justify-center text-(--fg-tertiary) hover:bg-(--surface-hover) hover:text-(--fg)"
-                title="More Git actions"
-                aria-label="More Git actions"
-                onClick={() => openMenu("more")}
-              >
-                <IconChevronDown size={13} />
-              </button>
-            </div>
+            <span ref={moreButtonRef}>
+              <ReviewToolButton icon="ChevronDown" title="More Git actions" onClick={() => openMenu("more")} />
+            </span>
           </div>
         </div>
         <button
@@ -353,7 +310,6 @@ export default function ReviewTab() {
                 key={`u${i}`}
                 file={f}
                 defaultOpen={unstaged.length <= 3}
-                onRevertHunk={revertHunk}
                 collapseSignal={collapseSignal}
                 split={split}
                 onOpenFile={openFile}
@@ -540,7 +496,7 @@ function FileKindIcon({ name }) {
   );
 }
 
-function DiffFile({ file, defaultOpen = false, actions, onRevertHunk, collapseSignal = 0, split = false, onOpenFile }) {
+function DiffFile({ file, defaultOpen = false, actions, collapseSignal = 0, split = false, onOpenFile }) {
   const [open, setOpen] = useState(defaultOpen);
   const name = diffFileName(file);
   useEffect(() => {
@@ -575,17 +531,9 @@ function DiffFile({ file, defaultOpen = false, actions, onRevertHunk, collapseSi
       {open && (
         <div className="overflow-x-auto border-t border-(--border-light) py-1">
           {file.hunks.map((h, hi) => (
-            <div key={hi} className="group/hunk relative">
+            <div key={hi}>
               <div className="diff-line hunk px-2">
                 @@ -{h.oldStart} +{h.newStart} @@ {h.context}
-                {onRevertHunk && (
-                  <button
-                    className="absolute right-2 hidden rounded px-1 text-[0.625rem] font-normal text-(--danger) hover:bg-(--danger-soft) group-hover/hunk:inline"
-                    onClick={() => onRevertHunk(file, h)}
-                  >
-                    Revert hunk
-                  </button>
-                )}
               </div>
               {split ? (
                 <div className="grid grid-cols-2">

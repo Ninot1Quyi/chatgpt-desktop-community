@@ -52,7 +52,8 @@ test("Review panel closes diff workflows: select files, review changes, and undo
   assert.match(reviewSource, /git\(\["restore", "--", p\]\)/);
   assert.match(reviewSource, /git\(\["restore", "--staged", "--", p\]\)/);
   assert.match(reviewSource, /git\(\["restore", "--", "\."\]\)/);
-  assert.match(reviewSource, /"git", "apply", "-R", tmp/);
+  assert.match(reviewSource, /git\(\["add", "--", p\]\)/);
+  assert.doesNotMatch(reviewSource, /Revert hunk|revertHunk|onRevertHunk|codex-hunk-/);
   assert.match(reviewSource, /onDoubleClick=\{\(\) => onOpenFile\?\.\(name\)\}/);
 });
 

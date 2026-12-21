@@ -1,11 +1,10 @@
-import React, { useRef, useState } from "react";
+import React, { useRef } from "react";
 import { useStore } from "@app/store.js";
 import { cx } from "@app/lib/cx.js";
 import { useT } from "@app/i18n.jsx";
 import { Sidebar } from "@modules/projects-navigation";
-import { IconButton, Menu } from "@app/components/ui.jsx";
+import { IconButton } from "@app/components/ui.jsx";
 import {
-  IconChevronDown,
   IconGear,
   IconRefresh,
   IconPlus,
@@ -322,9 +321,6 @@ export function PluginsHeaderTabs() {
 export function NavHeaderActions({ view }) {
   const t = useT();
   const setUi = useStore((state) => state.setUi);
-  const [createOpen, setCreateOpen] = useState(false);
-  const createRef = useRef(null);
-  const toast = (message) => useStore.getState().toast(message);
 
   const createExtension = () => {
     const home = useStore.getState().appInfo?.home || "";
@@ -386,39 +382,11 @@ export function NavHeaderActions({ view }) {
         >
           <IconPlus size={12} />
           {t("Create")}
-          <IconChevronDown size={12} className="text-(--fg-tertiary)" />
         </button>
       </div>
     );
   }
 
-  if (view === "scheduled") {
-    return (
-      <div className="app-no-drag flex items-center">
-        <button
-          ref={createRef}
-          className="flex h-7 items-center gap-1.5 rounded-full border border-(--border) px-3 text-sm hover:bg-(--surface-hover)"
-          onClick={() => setCreateOpen(true)}
-        >
-          <IconPlus size={12} />
-          {t("Create")}
-          <IconChevronDown size={12} className="text-(--fg-tertiary)" />
-        </button>
-        <Menu
-          open={createOpen}
-          anchor={() => createRef.current?.getBoundingClientRect()}
-          onClose={() => setCreateOpen(false)}
-          align="end"
-          width={220}
-          items={[{
-            id: "task",
-            label: "Create scheduled task",
-            onSelect: () => toast("Create scheduled tasks from a chat by asking ChatGPT Desktop Community"),
-          }]}
-        />
-      </div>
-    );
-  }
   return null;
 }
 

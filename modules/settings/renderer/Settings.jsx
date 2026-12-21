@@ -1,8 +1,8 @@
 // Full-screen settings window: left section nav + right content cards.
 // Overlay replaces the whole app while open (not a modal); Esc or
 // "Back to app" closes it.
-import React, { useEffect, useMemo, useState } from "react";
-import { useStore, normalizePermission, runtimeConnected, planLabel } from "@app/store.js";
+import React, { useEffect, useState } from "react";
+import { useStore, normalizePermission, planLabel } from "@app/store.js";
 import * as api from "@app/api.js";
 import { cx } from "@app/lib/cx.js";
 import { SUPPORTED_LANGUAGES, normalizeLanguage, useT } from "@app/i18n.jsx";
@@ -19,58 +19,40 @@ import {
   eventToAccel,
   isAccelerator,
 } from "@modules/shortcuts";
-import { fileManagerName } from "@modules/host-copy";
 import { Spinner } from "@app/components/ui.jsx";
 import {
   IconArchive,
-  IconBranch,
   IconChevronDown,
   IconChevronLeft,
   IconFolder,
   IconGear,
-  IconGlobe,
-  IconMore,
   IconNavPlugins,
   IconSearch,
   IconShield,
   IconSparkle,
-  IconTrash,
   LucideIcon,
 } from "@app/components/icons.jsx";
-import { RUNTIMES, runtimeMeta } from "@modules/agent-runtimes";
+import { runtimeMeta } from "@modules/agent-runtimes";
 import { SortableList } from "./SortableList.jsx";
-import { Card, Row, Toggle, Dropdown, Segmented, Btn, lsGet, lsSet } from "./sections/shared.jsx";
+import { Card, Row, Toggle, Dropdown, Segmented, lsGet, lsSet } from "./sections/shared.jsx";
 import ProfileSection from "./sections/ProfileSection.jsx";
 import AppearanceSection from "./sections/AppearanceSection.jsx";
 import VoiceSection from "./sections/VoiceSection.jsx";
 import ConfigurationSection from "./sections/ConfigurationSection.jsx";
-import ExperimentsSection from "./sections/ExperimentsSection.jsx";
 import PersonalizationSection from "./sections/PersonalizationSection.jsx";
-import PetsSection from "./sections/PetsSection.jsx";
-import AppshotsSection from "./sections/AppshotsSection.jsx";
 import PluginsSection from "./sections/PluginsSection.jsx";
-import BrowserSection from "./sections/BrowserSection.jsx";
-import ComputerUseSection from "./sections/ComputerUseSection.jsx";
 import HooksSection from "./sections/HooksSection.jsx";
 import ConnectionsSection from "./sections/ConnectionsSection.jsx";
-import GitSection, { GitInstructionsSections } from "./sections/GitSection.jsx";
-import EnvironmentsSection from "./sections/EnvironmentsSection.jsx";
-import WorktreesSection from "./sections/WorktreesSection.jsx";
 
 
 const IconUser = (p) => <LucideIcon name="UserRound" {...p} />;
 const IconPalette = (p) => <LucideIcon name="Palette" {...p} />;
 const IconMic = (p) => <LucideIcon name="Mic" {...p} />;
 const IconSliders = (p) => <LucideIcon name="SlidersHorizontal" {...p} />;
-const IconFlask = (p) => <LucideIcon name="FlaskConical" {...p} />;
-const IconPaw = (p) => <LucideIcon name="PawPrint" {...p} />;
 const IconKeyboard = (p) => <LucideIcon name="Keyboard" {...p} />;
 const IconCard = (p) => <LucideIcon name="CreditCard" {...p} />;
-const IconCamera = (p) => <LucideIcon name="Aperture" {...p} />;
-const IconMonitor = (p) => <LucideIcon name="Monitor" {...p} />;
 const IconHook = (p) => <LucideIcon name="Webhook" {...p} />;
 const IconPlug = (p) => <LucideIcon name="Plug" {...p} />;
-const IconLayers = (p) => <LucideIcon name="Layers" {...p} />;
 
 // ---------------------------------------------------------------------------
 // Section tree (left column).
@@ -84,9 +66,7 @@ const SECTIONS = [
       { id: "appearance", label: "Appearance", icon: IconPalette },
       { id: "voice", label: "Voice", icon: IconMic },
       { id: "configuration", label: "Configuration", icon: IconSliders },
-      { id: "experiments", label: "Experiments", icon: IconFlask },
       { id: "personalization", label: "Personalization", icon: IconSparkle },
-      { id: "pets", label: "Pets", icon: IconPaw },
       { id: "shortcuts", label: "Keyboard shortcuts", icon: IconKeyboard },
       { id: "usage", label: "Usage & billing", icon: IconCard },
       { id: "account", label: "Account", icon: IconShield },
@@ -95,10 +75,7 @@ const SECTIONS = [
   {
     header: "Integrations",
     items: [
-      { id: "appshots", label: "Appshots", icon: IconCamera },
       { id: "plugins", label: "Plugins", icon: IconNavPlugins },
-      { id: "browser", label: "Browser", icon: IconGlobe },
-      { id: "computer", label: "Computer use", icon: IconMonitor },
     ],
   },
   {
@@ -106,9 +83,6 @@ const SECTIONS = [
     items: [
       { id: "hooks", label: "Hooks", icon: IconHook },
       { id: "connections", label: "Connections", icon: IconPlug },
-      { id: "git", label: "Git", icon: IconBranch },
-      { id: "environments", label: "Environments", icon: IconLayers },
-      { id: "worktrees", label: "Worktrees", icon: IconFolder },
     ],
   },
   {
@@ -248,36 +222,18 @@ function SectionContent({ id }) {
       return <VoiceSection />;
     case "configuration":
       return <ConfigurationSection />;
-    case "experiments":
-      return <ExperimentsSection />;
     case "personalization":
       return <PersonalizationSection />;
-    case "pets":
-      return <PetsSection />;
     case "shortcuts":
       return <ShortcutsSection />;
     case "usage":
       return <UsageSection />;
-    case "account":
-      return <AccountSection />;
-    case "appshots":
-      return <AppshotsSection />;
     case "plugins":
       return <PluginsSection />;
-    case "browser":
-      return <BrowserSection />;
-    case "computer":
-      return <ComputerUseSection />;
     case "hooks":
       return <HooksSection />;
     case "connections":
       return <ConnectionsSection />;
-    case "git":
-      return (<><GitSection /><GitInstructionsSections /></>);
-    case "environments":
-      return <EnvironmentsSection />;
-    case "worktrees":
-      return <WorktreesSection />;
     case "archived":
       return <ArchivedSection />;
     default:
@@ -306,22 +262,12 @@ const PERMISSION_ROWS = [
   },
 ];
 
-const OPEN_DESTINATIONS = [
-  { id: "editor", label: "Editor default" },
-  { id: "vscode", label: "VS Code" },
-  { id: "explorer", label: fileManagerName },
-];
-
 function GeneralSection() {
   const permission = useStore((s) => normalizePermission(s.permission));
   const setPermission = useStore((s) => s.setPermission);
   const bottomOpen = useStore((s) => s.ui.bottomOpen);
   const language = useStore((s) => s.ui.language);
   const setUi = useStore((s) => s.setUi);
-  const [openDest, setOpenDest] = useState(() => {
-    const saved = lsGet("settings.openDestination", "editor");
-    return OPEN_DESTINATIONS.some(({ id }) => id === saved) ? saved : "editor";
-  });
 
   return (
     <>
@@ -334,16 +280,6 @@ function GeneralSection() {
         ))}
       </Card>
       <Card title="General">
-        <Row title="Default file open destination" desc="Where files and folders open by default">
-          <Dropdown
-            value={openDest}
-            options={OPEN_DESTINATIONS}
-            onChange={(v) => {
-              setOpenDest(v);
-              lsSet("settings.openDestination", v);
-            }}
-          />
-        </Row>
         <Row title="Language" desc="Language for the app UI">
           <Dropdown
             value={normalizeLanguage(language)}
@@ -351,7 +287,7 @@ function GeneralSection() {
             onChange={(value) => setUi({ language: value })}
           />
         </Row>
-        <Row title="Bottom panel" desc="Show the bottom panel control in the app header">
+        <Row title="Bottom panel" desc="Show the terminal below the chat">
           <Toggle on={bottomOpen} onChange={(v) => setUi({ bottomOpen: v })} />
         </Row>
         <Row title="Default terminal location" desc="Choose where the terminal shortcut and environment actions open terminal tabs">
@@ -377,7 +313,7 @@ function GeneralSection() {
             onChange={(v) => useStore.getState().setServiceTier(v === "fast" ? "priority" : null)}
           />
         </Row>
-        <Row title="Suggested prompts" desc="Suggest what to do next by searching project files and connected apps">
+        <Row title="Suggested prompts" desc="Show suggested prompts in new chats">
           <Toggle
             on={useStore((s) => s.ui.suggestedPrompts !== false)}
             onChange={(v) => setUi({ suggestedPrompts: v })}
@@ -796,99 +732,13 @@ function LimitRow({ label, pctLeft, reset }) {
 }
 
 // ---------------------------------------------------------------------------
-// Account
-// ---------------------------------------------------------------------------
-function AccountSection() {
-  const account = useStore((s) => s.account);
-  const codexHome = useStore((s) => s.codexHome);
-  const binary = useStore((s) => s.binary);
-  const appInfo = useStore((s) => s.appInfo);
-
-  // Keep vendor sign-in status fresh while this page is open — external
-  // logins complete in a separate console window.
-  useEffect(() => {
-    useStore.getState().refreshExternalAuth();
-    const t = setInterval(() => useStore.getState().refreshExternalAuth(), 5000);
-    return () => clearInterval(t);
-  }, []);
-
-  return (
-    <>
-      <Card title="Connected accounts">
-        {RUNTIMES.map((meta) => <VendorAccountRow key={meta.id} meta={meta} />)}
-      </Card>
-      <Card title="Account">
-        <Row title="Email">
-          <span className="text-[0.8125rem] text-(--fg-secondary)">{account?.email || "Not signed in"}</span>
-        </Row>
-        <Row title="Plan">
-          <span className="text-[0.8125rem] text-(--fg-secondary)">{planLabel(account?.planType) || "—"}</span>
-        </Row>
-      </Card>
-      <Card title="Backend">
-        <InfoRow label="CLI path" value={binary} />
-        <InfoRow label="Codex home" value={codexHome} />
-        <InfoRow label="Client" value={`ChatGPT Desktop Community v${appInfo?.version ?? "?"}`} />
-        <Row title="Restart backend" desc="Restart the ChatGPT Desktop Community backend process.">
-          <button
-            className="rounded-lg border border-(--border) px-3 py-1.5 text-[0.8125rem] hover:bg-(--surface-hover)"
-            onClick={() => api.restartAppServer()}
-          >
-            Restart
-          </button>
-        </Row>
-      </Card>
-    </>
-  );
-}
-
-// One provider row: icon, name, connection status, Connect/Switch button.
-function VendorAccountRow({ meta }) {
-  const account = useStore((s) => s.account);
-  const connected = useStore((s) => runtimeConnected(s, meta.id));
-  const startChatgptLogin = useStore((s) => s.startChatgptLogin);
-  const startExternalLogin = useStore((s) => s.startExternalLogin);
-  const codex = meta.id === "codex";
-  const status = codex
-    ? account?.email || (connected ? "Connected" : "Not connected")
-    : connected ? "Connected" : "Not connected";
-  return (
-    <div className="flex items-center gap-3 px-4 py-3">
-      <span className="flex h-5 w-5 shrink-0 items-center justify-center">{meta.icon(18)}</span>
-      <div className="min-w-0 flex-1">
-        <div className="text-[0.8125rem]">{meta.label}</div>
-        <div className="mt-0.5 truncate text-[0.75rem] text-(--fg-tertiary)">{status}</div>
-      </div>
-      {connected && <LucideIcon name="Check" size={14} className="shrink-0 text-(--success)" />}
-      <Btn onClick={() => (codex ? startChatgptLogin() : startExternalLogin(meta.id))}>
-        {connected ? "Switch" : "Connect"}
-      </Btn>
-    </div>
-  );
-}
-
-function InfoRow({ label, value }) {
-  return (
-    <div className="flex items-center justify-between gap-6 px-4 py-3">
-      <span className="shrink-0 text-[0.8125rem]">{label}</span>
-      <span className="min-w-0 truncate font-mono text-[0.75rem] text-(--fg-tertiary)" title={value || ""}>
-        {value || "—"}
-      </span>
-    </div>
-  );
-}
-
-// ---------------------------------------------------------------------------
 // Archived chats
 // ---------------------------------------------------------------------------
 function ArchivedSection() {
   const gs = useStore((s) => s.gs);
-  const toast = useStore((s) => s.toast);
   const [threads, setThreads] = useState(null);
   const [query, setQuery] = useState("");
   const [project, setProject] = useState("all");
-  const [busy, setBusy] = useState(false);
-  const [menuFor, setMenuFor] = useState(null); // project name whose ⋯ menu is open
 
   // Reference behavior: the list comes from thread/list (subagent threads are
   // excluded server-side; empty titles fall back to the first-message preview).
@@ -960,34 +810,11 @@ function ArchivedSection() {
     return m;
   }, new Map()).entries()];
 
-  const deleteThreads = async (list, label) => {
-    if (!window.confirm(`Delete ${list.length} archived chats permanently?`)) return;
-    setBusy(true);
-    for (const t of list) {
-      await api.rpc("thread/delete", { threadId: t.id }).catch(() => {});
-    }
-    setBusy(false);
-    toast(`${list.length} chats deleted`);
-    setMenuFor(null);
-    load();
-  };
-
   const fmtDate = (ms) =>
     new Date(ms).toLocaleString("en-US", { month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" });
 
   return (
     <>
-      {/* Delete all sits on the page-title row (pulled up beside the h1) */}
-      <div className="-mt-10 mb-3 flex justify-end">
-        <button
-          disabled={busy || filtered.length === 0}
-          className="flex h-7 items-center gap-1.5 rounded-full bg-(--danger-soft) px-3 text-[0.8125rem] font-medium text-(--danger) hover:opacity-85 disabled:opacity-40"
-          onClick={() => deleteThreads(filtered)}
-        >
-          <IconTrash size={13} />
-          Delete all
-        </button>
-      </div>
       <div className="mb-3 flex h-8 items-center gap-2 rounded-full border border-(--border-light) bg-(--input-bg) px-2.5">
         <IconSearch size={13} className="shrink-0 text-(--fg-faint)" />
         <input
@@ -999,11 +826,6 @@ function ArchivedSection() {
         />
       </div>
       <div className="mb-4 flex items-center gap-2">
-        <span className="flex h-7 items-center gap-1.5 rounded-full border border-(--border) px-3 text-[0.8125rem]">
-          <LucideIcon name="List" size={13} className="text-(--fg-tertiary)" />
-          All chats
-          <IconChevronDown size={12} className="text-(--fg-tertiary)" />
-        </span>
         <span className="relative flex h-7 items-center gap-1.5 rounded-full border border-(--border) pl-3 pr-2 text-[0.8125rem]">
           <IconFolder size={13} className="text-(--fg-tertiary)" />
           <select
@@ -1031,29 +853,7 @@ function ArchivedSection() {
                 <IconFolder size={13} className="text-(--fg-tertiary)" />
                 {name}
               </span>
-              <span className="relative flex items-center gap-1">
                 <span className="text-[0.75rem] text-(--fg-tertiary)">{list.length} chats</span>
-                <button
-                  className="flex h-5 w-5 items-center justify-center rounded-md text-(--fg-tertiary) hover:bg-(--surface-hover) hover:text-(--fg)"
-                  onClick={() => setMenuFor(menuFor === name ? null : name)}
-                >
-                  <IconMore size={13} />
-                </button>
-                {menuFor === name && (
-                  <div
-                    className="absolute right-0 top-full z-20 mt-1 w-44 overflow-hidden rounded-xl border border-(--border) bg-(--dropdown-bg) py-1"
-                    style={{ boxShadow: "var(--shadow-menu)" }}
-                  >
-                    <button
-                      className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-[0.8125rem] text-(--danger) hover:bg-(--surface-hover)"
-                      onClick={() => deleteThreads(list)}
-                    >
-                      <IconTrash size={13} />
-                      Delete all {list.length} chats
-                    </button>
-                  </div>
-                )}
-              </span>
             </div>
             <div className="divide-y divide-(--border-light) rounded-2xl border border-(--border-light) bg-(--surface-under)">
               {list.slice(0, 50).map((t) => (
@@ -1062,29 +862,16 @@ function ArchivedSection() {
                     <div className="truncate text-[0.8125rem]">{t.title}</div>
                     <div className="mt-0.5 text-[0.6875rem] text-(--fg-faint)">{fmtDate(t.updatedAtMs)}</div>
                   </div>
-                  <div className="flex shrink-0 items-center gap-1.5">
-                    <button
-                      title="Delete chat"
-                      className="flex h-7 w-7 items-center justify-center rounded-lg text-(--fg-tertiary) hover:bg-(--surface-hover) hover:text-(--danger)"
-                      onClick={async () => {
-                        await api.rpc("thread/delete", { threadId: t.id }).catch(() => {});
-                        toast("Chat deleted");
-                        load();
-                      }}
-                    >
-                      <IconTrash size={13} />
-                    </button>
-                    <button
-                      className="rounded-lg border border-(--border) px-2.5 py-1 text-[0.75rem] hover:bg-(--surface-hover)"
-                      onClick={async () => {
-                        await api.rpc("thread/unarchive", { threadId: t.id }).catch(() => {});
-                        useStore.getState().loadThreads();
-                        load();
-                      }}
-                    >
-                      Unarchive
-                    </button>
-                  </div>
+                  <button
+                    className="shrink-0 rounded-lg border border-(--border) px-2.5 py-1 text-[0.75rem] hover:bg-(--surface-hover)"
+                    onClick={async () => {
+                      await api.rpc("thread/unarchive", { threadId: t.id }).catch(() => {});
+                      useStore.getState().loadThreads();
+                      load();
+                    }}
+                  >
+                    Unarchive
+                  </button>
                 </div>
               ))}
             </div>

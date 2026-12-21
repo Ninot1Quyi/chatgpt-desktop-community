@@ -26,9 +26,9 @@ import {
   IconX, IconImage, IconFile, IconList, IconCheck, IconChevronRight, IconChevronLeft,
   IconShield, IconSparkle, IconMonitor, IconPaperclip, LucideIcon,
   IconSkillCube, IconSkillBox, IconChat,
-  IconCmdCodeReview, IconCmdFork, IconCmdFast, IconCmdFeedback, IconCmdGoal,
-  IconCmdInit, IconCmdMcp, IconCmdMemories, IconCmdModel, IconCmdPlan,
-  IconCmdReasoning, IconCmdSide, IconCmdStatus,
+  IconCmdCodeReview, IconCmdFork, IconCmdFast, IconCmdGoal,
+  IconCmdInit, IconCmdModel, IconCmdPlan,
+  IconCmdReasoning, IconCmdSide,
   IconComposerPlus, IconComposerMic, IconComposerChevronDown, IconComposerChevronRight, IconGoalChevron, IconSkillCheck, IconModelPower, IconCircleXFill,
   IconNavSites,
 } from "@app/components/icons.jsx";
@@ -412,21 +412,12 @@ export default function Composer({ centered = false, quick = false }) {
         s.setServiceTier(s.serviceTier ? null : "priority");
         s.toast(s.serviceTier ? "Fast mode on" : "Fast mode off");
       } },
-    { id: "feedback", label: "Feedback", desc: "Send feedback about this chat", icon: <IconCmdFeedback size={16} />,
-      run: () => useStore.getState().toast("Feedback submission isn't wired in this build", "warn") },
     { id: "goal", label: "Goal", desc: "Set a goal to keep pursuing", icon: <IconCmdGoal size={16} />,
       run: () => useStore.getState().setUi({ goalDialogOpen: true }) },
     { id: "init", label: "Init", desc: "Create an AGENTS.md file with project instructions", icon: <IconCmdInit size={16} />,
       run: () => doSendRef.current?.("Create an AGENTS.md file with project instructions") },
-    { id: "mcp", label: "MCP", desc: "Show MCP server status", icon: <IconCmdMcp size={16} />,
-      run: () => useStore.getState().setUi({ settingsOpen: true, settingsSection: "connections" }) },
-    { id: "memories", label: "Memories", desc: "Use on, generate on", icon: <IconCmdMemories size={16} />,
-      run: () => useStore.getState().setUi({ settingsOpen: true, settingsSection: "personalization" }) },
     { id: "model", label: "Model", desc: modelChipName || "Choose model", icon: <IconCmdModel size={16} />,
       run: () => window.dispatchEvent(new CustomEvent("composer:open-model-menu")) },
-    !isThread && {
-      id: "worktree", label: "New worktree", desc: "Run this chat in a new worktree", icon: <LucideIcon name="GitBranchPlus" size={16} />,
-      run: () => useStore.getState().toast("Worktree chats aren't wired in this build", "warn") },
     { id: "plan", label: "Plan mode", desc: useStore.getState().planMode ? "Turn plan mode off" : "Turn plan mode on", icon: <IconCmdPlan size={16} />,
       run: () => {
         const s = useStore.getState();
@@ -438,17 +429,6 @@ export default function Composer({ centered = false, quick = false }) {
     isThread && {
       id: "side", label: "Side", desc: "Open a side chat", icon: <IconCmdSide size={16} />,
       run: () => panelHook.open?.("sidechat") },
-    { id: "status", label: "Status", desc: "Show chat ID, context usage, and rate limits", icon: <IconCmdStatus size={16} />,
-      run: () => {
-        const s = useStore.getState();
-        const conv = s.activeConversation?.();
-        const used = conv?.tokenUsage?.last?.totalTokens;
-        const ctx = conv?.tokenUsage?.modelContextWindow;
-        s.toast(`${s.model || "model"} · ${PERMISSIONS[s.permission]?.label} · ${used && ctx ? Math.round((100 * used) / ctx) + "% context" : "no usage yet"}`);
-      } },
-    !isThread && {
-      id: "project", label: "Work in a project", desc: "Choose project for new chats", icon: <IconFolder size={16} />,
-      run: () => window.dispatchEvent(new CustomEvent("composer:open-attach-menu")) },
   ].filter(Boolean);
   const filteredCommands = menu?.kind === "slash"
     ? slashCommands.filter((c) => c.label.toLowerCase().includes((menu.query || "").toLowerCase()))
@@ -1187,13 +1167,6 @@ function AttachButton({ onPickImages, onPickFiles, onInsertText, browserTab }) {
   const [open, setOpen] = useState(false);
   const [plugins, setPlugins] = useState([]);
   const [agents, setAgents] = useState([]);
-
-  // "/project" (Work in a project) slash command opens this menu.
-  useEffect(() => {
-    const onOpen = () => setOpen(true);
-    window.addEventListener("composer:open-attach-menu", onOpen);
-    return () => window.removeEventListener("composer:open-attach-menu", onOpen);
-  }, []);
 
   useEffect(() => {
     if (!open) return;

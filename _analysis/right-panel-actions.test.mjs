@@ -210,11 +210,12 @@ test("functional right panels retain the measured reference structure", () => {
     "Jump to file",
     "Switch to split diff",
     "Show files",
-    "Commit or push",
+    "Open Git terminal",
     "More Git actions",
   ]) {
     assert.match(review, new RegExp(label));
   }
+  assert.doesNotMatch(review, /Commit or push/);
   assert.match(review, /Showing tracked changes only/);
   assert.match(review, /git clean -nd/);
 

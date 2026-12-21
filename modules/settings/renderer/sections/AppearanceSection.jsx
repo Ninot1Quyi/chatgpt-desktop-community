@@ -22,9 +22,6 @@ export default function AppearanceSection() {
   const update = (patch) => setPrefs(writeAppearance(patch));
   const [pointer, setPointer] = useState(() => lsGet("appearance.pointerCursors", true));
   const [motion, setMotion] = useState(() => lsGet("appearance.reduceMotion", "system"));
-  const [uiFontSize, setUiFontSize] = useState(() => readRemPreference("appearance.uiFontSize", 0.875));
-  const [codeFontSize, setCodeFontSize] = useState(() => readRemPreference("appearance.codeFontSize", 0.78125));
-  const [diffMarkers, setDiffMarkers] = useState(() => lsGet("appearance.diffMarkers", true));
 
   return (
     <>
@@ -179,29 +176,6 @@ export default function AppearanceSection() {
             onChange={(v) => { setMotion(v); lsSet("appearance.reduceMotion", v); applyMotion(v); }}
           />
         </Row>
-        <Row title="UI font size" desc="Adjust the base size used for the ChatGPT UI">
-          <div className="flex items-center gap-2">
-            <input
-              type="number" min={0.6875} max={1.25} step={0.03125} value={uiFontSize}
-              onChange={(e) => { const v = Number(e.target.value) || 0.875; setUiFontSize(v); lsSet("appearance.uiFontSize", v); applyUiFontSize(v); }}
-              className="h-7 w-16 rounded-lg border border-(--border-light) bg-(--surface) px-2 text-[0.8125rem] outline-none focus:border-(--border-heavy)"
-            />
-            <span className="text-[0.75rem] text-(--fg-tertiary)">rem</span>
-          </div>
-        </Row>
-        <Row title="Code font size" desc="Adjust the base size used for code across chats and diffs">
-          <div className="flex items-center gap-2">
-            <input
-              type="number" min={0.5625} max={1.25} step={0.03125} value={codeFontSize}
-              onChange={(e) => { const v = Number(e.target.value) || 0.78125; setCodeFontSize(v); lsSet("appearance.codeFontSize", v); applyCodeFontSize(v); }}
-              className="h-7 w-16 rounded-lg border border-(--border-light) bg-(--surface) px-2 text-[0.8125rem] outline-none focus:border-(--border-heavy)"
-            />
-            <span className="text-[0.75rem] text-(--fg-tertiary)">rem</span>
-          </div>
-        </Row>
-        <Row title="Diff markers" desc="Show colored line markers in diff views">
-          <Toggle on={diffMarkers} onChange={(v) => { setDiffMarkers(v); lsSet("appearance.diffMarkers", v); applyDiffMarkers(v); }} />
-        </Row>
       </Card>
     </>
   );
@@ -229,18 +203,4 @@ function applyMotion(v) {
   } else {
     document.getElementById("pref-motion-style")?.remove();
   }
-}
-function readRemPreference(key, fallback) {
-  const value = Number(lsGet(key, fallback));
-  if (!Number.isFinite(value)) return fallback;
-  return value > 4 ? value / 16 : value;
-}
-function applyUiFontSize(v) {
-  document.documentElement.style.setProperty("--codex-chat-font-size", `${v}rem`);
-}
-function applyCodeFontSize(v) {
-  document.documentElement.style.setProperty("--codex-code-font-size", `${v}rem`);
-}
-function applyDiffMarkers(on) {
-  document.documentElement.classList.toggle("pref-no-diff-markers", !on);
 }

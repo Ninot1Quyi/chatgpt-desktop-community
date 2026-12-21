@@ -1,9 +1,7 @@
-// Connections: remote-control status, known remote connections (SSH), devices
-// allowed to control this computer, and related toggles.
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useState } from "react";
 import * as api from "@app/api.js";
 import { useStore } from "@app/store.js";
-import { Card, Row, Toggle, Btn, lsGet, lsSet } from "./shared.jsx";
+import { Card, Row, Toggle, Btn } from "./shared.jsx";
 import {
   clientIdOf,
   environmentIdOf,
@@ -16,12 +14,10 @@ import {
 } from "./connections-protocol.mjs";
 
 export default function ConnectionsSection() {
-  const gs = useStore((s) => s.gs);
   const toast = useStore((s) => s.toast);
   const [status, setStatus] = useState(null);
   const [clients, setClients] = useState(null);
   const [pairing, setPairing] = useState(null);
-  const [keepAwake, setKeepAwake] = useState(() => lsGet("connections.keepAwake", false));
   const [busy, setBusy] = useState("");
 
   const envId = environmentIdOf(status, pairing);
@@ -126,12 +122,6 @@ export default function ConnectionsSection() {
     }
   };
 
-  // Known remote connections from the shared global state.
-  const remoteList = useMemo(() => {
-    const remotes = gs?.["codex-managed-remote-connections"] || {};
-    return Array.isArray(remotes) ? remotes : Object.values(remotes);
-  }, [gs]);
-
   const pairingExpiry = formatPairingExpiry(pairing?.expiresAt);
 
   return (
@@ -168,20 +158,6 @@ export default function ConnectionsSection() {
         </Row>
       </Card>
 
-      <Card title="Control other devices">
-        {remoteList.length === 0 ? (
-          <Row title="SSH" desc="Connect to another machine over SSH" />
-        ) : (
-          remoteList.map((r, i) => (
-            <Row
-              key={r.id || r.hostId || i}
-              title={r.name || r.host || r.hostId || "SSH"}
-              desc={r.host || r.address || (r.hostId ? `SSH · ${r.hostId}` : "SSH")}
-            />
-          ))
-        )}
-      </Card>
-
       <Card title="Devices that can control this computer">
         {clients == null ? (
           <div className="px-4 py-4 text-[0.75rem] text-(--fg-faint)">Loading…</div>
@@ -202,18 +178,6 @@ export default function ConnectionsSection() {
             </Row>
           ))
         )}
-      </Card>
-
-      <Card title="Other settings">
-        <Row title="Keep this computer awake" desc="Prevent sleep when the computer is plugged in and remote access is enabled">
-          <Toggle
-            on={keepAwake}
-            onChange={(v) => {
-              setKeepAwake(v);
-              lsSet("connections.keepAwake", v);
-            }}
-          />
-        </Row>
       </Card>
     </>
   );

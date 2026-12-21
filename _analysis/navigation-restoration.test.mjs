@@ -57,17 +57,51 @@ test("sidebar retains Help while adding a pending-update-only entry", () => {
   assert.doesNotMatch(settings, /api\.getUpdateStatus\(\)/);
 });
 
-test("settings retain the full Pets and Usage surfaces from main", () => {
+test("settings link only to supported sections and the external account page", () => {
   const settings = read("modules/settings/renderer/Settings.jsx");
-  const pets = read("modules/settings/renderer/sections/PetsSection.jsx");
+  const navigation = settings.slice(settings.indexOf("const SECTIONS ="), settings.indexOf("export default function Settings"));
+  const ids = [...navigation.matchAll(/id: "([^"]+)"/g)].map((match) => match[1]);
+  const sections = [...settings.matchAll(/case "([^"]+)":/g)].map((match) => match[1]);
+  assert.deepEqual(sections, ids.filter((id) => id !== "account"));
+  assert.ok(ids.includes("account"));
+  assert.match(settings, /api\.openExternal\("https:\/\/chatgpt\.com\/#settings"\)/);
+  assert.doesNotMatch(navigation, /id: "(experiments|pets|appshots|browser|computer|git|environments|worktrees)"/);
+  assert.doesNotMatch(settings, /settings\.openDestination|thread\/delete/);
+  assert.match(settings, /thread\/unarchive/);
+});
 
-  assert.match(settings, /id: "pets", label: "Pets"/);
-  assert.match(settings, /case "pets":[\s\S]*?<PetsSection/);
+test("settings keep the connected controls without their inactive preferences", () => {
+  const section = (name) => read("modules/settings/renderer/sections/" + name + "Section.jsx");
+  assert.doesNotMatch(section("Configuration"), /ultraSlider|reasoningEfforts|runVersionCheck|--version/);
+  assert.match(section("Configuration"), /config\/read/);
+  assert.doesNotMatch(section("Appearance"), /uiFontSize|codeFontSize|diffMarkers/);
+  assert.doesNotMatch(section("Voice"), /dictat|voice\.(dictionary|keepBarVisible|history)/i);
+  assert.doesNotMatch(section("Personalization"), /memory[./]|personalization\.personality/);
+  assert.doesNotMatch(section("Connections"), /connections\.keepAwake|SSH/);
+  assert.match(section("Connections"), /remoteControl\/pairing\/start/);
+  assert.doesNotMatch(section("Profile"), /Profile is private/);
+});
+
+test("navigation and composer omit unavailable actions but keep working paths", () => {
+  const views = read("modules/projects-navigation/renderer/NavViews.jsx");
+  const header = read("modules/desktop-shell/shared/parts.jsx");
+  const composer = read("modules/conversations/renderer/Composer.jsx");
+  const conversation = read("modules/conversations/renderer/Conversation.jsx");
+  const messages = read("modules/conversations/renderer/items.jsx");
+  assert.doesNotMatch(views, /No sites yet|Search sites|SCHEDULED_SUGGESTIONS/);
+  assert.match(views, /automation\.toml/);
+  assert.doesNotMatch(header, /Create scheduled task/);
+  assert.doesNotMatch(composer, /isn't wired|aren't wired|composer:open-attach-menu|Show MCP server status/);
+  assert.doesNotMatch(conversation, /Add scheduled task/);
+  assert.match(conversation, /"git", "worktree", "add"/);
+  assert.doesNotMatch(messages, /thread\/rollback/);
+  assert.match(messages, /feedback\/upload/);
+});
+
+test("settings retain the Usage & billing page and credit controls", () => {
+  const settings = read("modules/settings/renderer/Settings.jsx");
   assert.match(settings, /id: "usage", label: "Usage & billing"/);
   assert.match(settings, /case "usage":[\s\S]*?<UsageSection/);
   assert.match(settings, /function UsageSection\(\)/);
   assert.match(settings, /account\/rateLimitResetCredit\/consume/);
-  assert.match(pets, /export default function PetsSection\(\)/);
-  assert.match(pets, /customCandidateFromDirectory/);
-  assert.match(pets, /first-awake-pet-notification-avatar-ids/);
 });

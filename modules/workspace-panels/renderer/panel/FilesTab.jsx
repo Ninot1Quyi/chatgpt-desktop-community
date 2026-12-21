@@ -248,15 +248,12 @@ export default function FilesTab({ tab }) {
 
 function Crumb({ text, last }) {
   return (
-    <button
-      className={cx(
-        "shrink-0 cursor-default truncate whitespace-nowrap",
-        last ? "font-medium text-(--fg)" : "hover:text-(--fg)"
-      )}
+    <span
+      className={cx("shrink-0 truncate whitespace-nowrap", last && "font-medium text-(--fg)")}
       title={text}
     >
       {text}
-    </button>
+    </span>
   );
 }
 
