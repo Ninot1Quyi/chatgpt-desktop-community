@@ -1,127 +1,135 @@
 <p align="center">
-  <img src="assets/community-icon.png" width="120" alt="ChatGPT Desktop Community icon">
+  <img src="assets/community-icon.png" width="88" alt="ChatGPT Desktop Community">
 </p>
 
 # ChatGPT Desktop Community
 
-An unofficial community-built desktop client for ChatGPT and Codex.
+**English** · [简体中文](README.zh-CN.md) · [Download](https://github.com/Ninot1Quyi/chatgpt-desktop-community/releases/latest) · [Build from source](#build-from-source)
 
-This project recreates the ChatGPT Desktop experience with Electron and React, using the official local `codex app-server` for chats, tools, approvals, and account access.
+Use **Codex, Claude Code, and Kimi Code** in one desktop window on Windows or macOS. Each agent keeps its own conversations, models, and sign-in. You choose which projects and chats stay in view.
 
-> This project is not affiliated with, endorsed by, or sponsored by OpenAI.
+**Light** is our first design principle. Keep the familiar ChatGPT Desktop layout and interactions. Spend less time waiting for the app, finding a conversation, or getting back to where you were.
 
-## Demo
+![Codex and Kimi Code show separate chats for the same Atlas project in the sidebar](docs/screenshots/workspace-en.png)
 
-<p align="center">
-  <img src="assets/screenshots/chatgpt-desktop-light.png" width="49%" alt="ChatGPT Desktop Community in light appearance">
-  <img src="assets/screenshots/chatgpt-desktop-dark.png" width="49%" alt="ChatGPT Desktop Community in dark appearance">
-</p>
+*This guide describes `main`. Screenshots use sample data. The per-agent archive, monthly chart, and standalone uninstallers were added after [v0.2.1](https://github.com/Ninot1Quyi/chatgpt-desktop-community/releases/tag/v0.2.1).*
 
-## Why this project exists
+## What Light means here
 
-Many apps try to imitate ChatGPT Desktop but always fall a little short, so I set out to build a complete open-source reimplementation.
+After a hundred turns, how easily can you get back to the third one? When you hide the window for an hour, what keeps running? These are the questions we use to judge a change.
 
-A fun example of the trend: [“oh no, i started making one of these apps” — Jarrod Watts](https://x.com/jarrodwatts/status/2077580457303302240).
+| When you… | What the app does |
+| --- | --- |
+| Start a chat | Shows the selected agent’s mark, the project picker, and the composer. Suggested-task cards stay out of the way. Git branch lookup runs only for a recognized project. |
+| Read a long conversation | Reuses unchanged turns as new text arrives. Hover over a marker beside the conversation to preview a prompt, then click to jump to it. The markers fit without a second scrollbar. |
+| Scroll up during a reply | Keeps your reading position. Return to the bottom to follow the live response again. |
+| Open Settings or Quick Chat | Loads Settings on demand and creates the Quick Chat window on first use. The Plugins page requests installed plugins first, with a fallback for older servers. |
+| Hide the window | Pauses timers and activity watchers used for display while the conversation stream continues. Returning to the window refreshes history. |
 
-<p align="center">
-  <a href="https://x.com/jarrodwatts/status/2077580457303302240">
-    <img src="assets/screenshots/jarrod-watts-chatgpt-desktop-clone.png" width="360" alt="Jarrod Watts sharing a ChatGPT Desktop-inspired app sketch">
-  </a>
-</p>
+**Match the control to the job.** Renaming a chat takes one row menu. Finding one archived chat among hundreds calls for a full page with search and filters. Settings appear when they have a working action behind them.
 
-## What works today
+## Work across agents
 
-- Project and thread navigation, search, pinning, archives, and settings
-- Streaming conversations with Markdown, reasoning, context compaction, plans, goals, and errors
-- Live work status for commands, file reads, searches, edits, and other tool activity
-- Command, file-change, permission, and user-input approval flows
-- Clipboard image paste, attachment previews, project context, model and reasoning selection, and queued messages
-- Review, Files, Terminal, Browser, and Side Chat panels
-- Pull request, scheduled task, site, and plugin navigation surfaces
-- Codex, Claude Code, and Kimi Code authentication, history, models, and usage
-- Light, dark, and system appearance modes
-- Native macOS and Windows desktop shells from one modular codebase
+1. **Star the agents you use most.** You can choose several. Favorites come first and open by default. Reorder them in **Settings → General → Agent order and favorites**. With no favorites, the selected agent opens by default.
+2. **Organize in place.** Use the **…** menu beside a project or chat to pin, rename, or remove it. Move a chat between projects within the same agent. Archiving the current chat keeps the group open and preserves the list you expanded with **Show more**.
+3. **Find it again.** Open **Settings → Data & privacy → Archived chats**, choose an agent, then search or filter by project. Results are grouped by project and paginated. **Removed projects** has its own list and a **Restore to sidebar** action.
 
-The interface is under active development. Protocol changes in `codex app-server` may require matching updates here.
+Suppose Codex and Kimi Code both work in `Atlas`. Archiving a Kimi chat leaves the Codex list alone. If you later hide `Atlas` from Kimi’s sidebar, that chat still appears under **Kimi Code → Atlas** in the archive.
 
-## Getting started
+<details>
+<summary>See the archive for one agent</summary>
 
-To install and use the app, download a prebuilt version from the [latest release](https://github.com/Ninot1Quyi/chatgpt-desktop-community/releases/latest).
+![Kimi Code archive with separate Atlas and Field Notes groups, project filtering, and recovery actions](docs/screenshots/archive-en.png)
 
-### Uninstalling
+</details>
 
-Quit ChatGPT Desktop Community, including its tray or menu bar icon. Uninstalling
-keeps your preferences, local archive history, projects and agent conversations.
+## What changes in the original client?
 
-- **Windows installer** — Open **Uninstall ChatGPT Desktop Community** in the
-  Start menu or uninstall the app from Windows Settings. The standalone helper
-  also opens the registered uninstaller.
-- **Windows portable** — Run **Uninstall ChatGPT Desktop Community Portable.exe**
-  beside the extracted folder. Check the path and move any personal files out
-  first. The entire portable folder goes to the Recycle Bin. On removable drives,
-  remove the extracted folder manually.
-- **macOS** — Open **Uninstall ChatGPT Desktop Community** in the DMG or unpack
-  the standalone uninstaller ZIP. Confirm which application to move to the Trash.
+Community reads history from the agent that owns it. A local archive stores a conversation ID and a visibility flag in `chat-visibility.json`. It does **not** copy the transcript. If the original conversation is deleted, the flag cannot recover it.
 
-Packaging also writes the standalone tools under `release/<target>/uninstaller/`.
-The Windows tool uses the .NET Framework compiler provided with Windows.
-The Mac tool requires the Xcode command line tools and uses the app's signing
-and notarization configuration.
+| Action in Community | Effect |
+| --- | --- |
+| Star an agent, pin an item, or rename a project | Saves a local preference. Project folders keep their names. |
+| Move a chat | Changes its sidebar group. The agent and working directory stay the same. |
+| Remove a project from the sidebar | Keeps files on disk. Unpinned active chats appear in **Other chats**. Pins and archive groups are preserved. |
+| Archive or unarchive a chat locally | Changes visibility in Community. The original client keeps its own archive status. |
+| Remove a chat from this app | Hides it from the sidebar, search, and archive. Use **Undo** in the confirmation toast to bring it back immediately. The source record remains. |
+| Rename a chat | Claude Code and Kimi Code use local aliases. **Codex** saves the new name through its app-server. |
+| Choose **Restore in Codex** | Restores a chat that was archived in Codex itself. This explicitly changes the native archive. |
 
-### Development
+Chat titles come from the agent’s history or your own edits. When a title is missing, you may see the opening prompt or a default label. Browsing history does not start a background model request to generate new titles.
 
-Install dependencies, then choose an explicit build target:
+Community refreshes its lists when the window regains focus. You can also refresh a single agent from its sidebar heading. History availability depends on what that agent still exposes.
+
+## Get started
+
+Download the [latest release](https://github.com/Ninot1Quyi/chatgpt-desktop-community/releases/latest). On **Windows x64**, use the installer or extract the portable ZIP. On **macOS**, use the universal DMG or ZIP for Apple silicon and Intel.
+
+Packaged builds include the Codex runtime. Community connects to its local `codex app-server`. To use Claude Code or Kimi Code, install the corresponding CLI and sign in with that agent. Choose a project and model in **New chat**. Existing conversations continue with the agent that created them.
+
+- **Conversations** support streaming Markdown, attachments, queued messages, and live tool activity. The available models, reasoning controls, and approval flows depend on the agent.
+- **Workspace panels** bring files, changes, review, the terminal, browser, and side chat into the same window. The embedded browser supports navigation with a subset of the original client's controls.
+- **Settings → Profile → Token activity** shows Codex usage. Daily, weekly, monthly, and cumulative views reuse the same daily records. Monthly covers the last 12 calendar months, labels the current month to date, and leaves missing months blank. A reported zero stays distinct from missing data.
+- **Appearance** follows the system or uses a fixed light or dark theme.
+
+### Uninstall
+
+Quit the app, including its tray or menu bar icon. The uninstallers preserve Community preferences and archive flags, along with the agents’ own records. Keep projects outside the portable app folder.
+
+| Installation | How to remove it |
+| --- | --- |
+| Windows installer | Open **Uninstall ChatGPT Desktop Community** from Start or use Windows Settings. The standalone helper opens the registered uninstaller. |
+| Windows portable | Move personal files out of the extracted folder first. Run **Uninstall ChatGPT Desktop Community Portable.exe** beside it and check the path. The entire folder goes to the Recycle Bin. On removable drives, remove it manually. |
+| macOS | Open **Uninstall ChatGPT Desktop Community** from the DMG or standalone uninstaller ZIP. Confirm the application to move to the Trash. |
+
+For older packages without a helper, use Windows Settings for an installed copy, remove the extracted portable folder after checking its contents, or move the Mac app to the Trash.
+
+## Build from source
+
+Use Node.js 22 as in [CI](.github/workflows/validate.yml), npm, and a local Codex CLI for development. `CODEX_CLI_PATH` can override the local executable. Development preferences live under `ChatGPT Desktop Community Dev`, separate from the installed app’s `ChatGPT Desktop Community` profile. Both can access the same agent history.
 
 ```sh
 npm ci
+npm test
 npm run dev -- --target=win32-x64
-# or: darwin-arm64, darwin-x64, darwin-universal
 ```
 
-The same target argument is required by `npm run build`, `npm start`, and
-`npm run package`. `npm test` validates module contracts, platform boundaries,
-legacy preference migration, and shared behavior.
-Packaging resolves OpenAI's latest stable Codex CLI release before building,
-verifies the official SHA-256 digest, and bundles that exact runtime.
+Use an explicit target for every dev, build, start, and package command. Choose `win32-x64`, `darwin-arm64`, `darwin-x64`, or `darwin-universal`. Run the bundle check after each build using the same target.
 
-### Architecture
+```sh
+npm run build -- --target=win32-x64
+node _analysis/bundle-selection-check.mjs --target=win32-x64
+npm start -- --target=win32-x64
+```
 
-Business capabilities live in `modules/` (`conversations`,
-`projects-navigation`, `settings`, `workspace-panels`, `agent-runtimes`,
-`preferences`, and `updater`). A module has one shared implementation unless
-that capability genuinely differs by host system. Those differences stay
-inside the module's `implementations/` directory.
+<details>
+<summary>Architecture, packaging, and release checks</summary>
 
-`build/targets.mjs` composes the desktop shell, shortcuts, terminal, runtime
-locator, host copy, agent CLI host, and distribution implementation for each
-target. Vite, esbuild, runtime staging, and electron-builder all consume that
-single selection. Unselected implementations are checked against the actual
-bundle inputs and cannot enter a target's package.
+Electron hosts the desktop shell. React renders the workspace. The [store](renderer/src/store.js) composes state from [feature modules](modules/). Each module shares its behavior across Windows and macOS. Host-specific code stays inside the relevant module’s `implementations/` directory.
 
-## Privacy and security
+[build/targets.mjs](build/targets.mjs) selects the shell, shortcuts, terminal, runtime locator, host copy, CLI host, and distribution implementation. The bundle check verifies the actual inputs for each target.
 
-- Never commit or share `~/.codex/auth.json`.
-- Keep local paths, account details, thread content, and private project names out of screenshots and bug reports.
-- Treat Full Access mode as privileged: it can run commands, use the network, and modify files.
-- Review protocol and filesystem boundary changes carefully, especially Electron IPC and preload code.
+```sh
+node _analysis/smoke.mjs --target=win32-x64
+npm run package -- --target=win32-x64
+```
 
-## Current limitations
+The smoke test exercises the local Codex app-server in read-only mode. Its output may contain account or thread details, so redact it before sharing. Packaging resolves the latest stable Codex CLI release, checks its SHA-256 digest, and bundles the verified runtime. Standalone uninstallers go under `release/<target>/uninstaller/`.
 
-- Release CI produces a Windows x64 NSIS installer and a macOS universal
-  DMG/ZIP. macOS packaging requires Developer ID credentials, notarizes the
-  app, and rejects artifacts that fail signature, hardened-runtime, Gatekeeper,
-  or stapled-ticket verification.
-- The Browser panel provides practical embedded navigation, but it does not reproduce every browser-control feature of the official client.
-- Compatibility can lag behind newly released app-server methods or notification shapes.
-- This remains an independent community implementation, so visual and behavioral differences are expected for now; the goal is complete visual and behavioral parity.
+Windows packaging uses the .NET Framework compiler. macOS packaging uses Xcode command line tools. The [release workflow](.github/workflows/release.yml) requires Developer ID signing and notarization for official Mac packages and checks the signature, hardened runtime, Gatekeeper assessment, and stapled ticket.
+
+</details>
 
 ## Contributing
 
-Humans and AI agents are welcome to share code, report bugs, and open pull requests.
+Start with [AGENTS.md](AGENTS.md). Run `npm test` and build the affected targets. For UI changes, exercise the development build and include screenshots with sample data.
 
-Please keep private data out of contributions. Run `npm test` and build the
-affected targets before submitting code.
+For a performance change, compare the same machine, agent, and conversation before and after. Measure time to usable history, scrolling while a reply streams, and CPU and memory use with the window visible and hidden. Check that the reply still finishes and that switching back keeps your place.
 
-## Trademark notice
+Keep credentials, private paths, and conversation content out of reports. Never share `~/.codex/auth.json`. **Full Access** allows commands, network access, and file changes. Review changes to IPC, preload code, and filesystem access carefully. Agent protocol changes can affect compatibility.
 
-OpenAI, ChatGPT, and Codex are trademarks of OpenAI. Their use here identifies compatibility and inspiration only.
+## License and attribution
+
+[Apache License 2.0](LICENSE). This is an independent community project built around the ChatGPT Desktop experience. For another take on the same idea, see [Jarrod Watts’s sketch](https://x.com/jarrodwatts/status/2077580457303302240).
+
+OpenAI, ChatGPT, and Codex are trademarks of OpenAI. Their names identify compatibility and inspiration. OpenAI does not sponsor, endorse, or maintain this project.

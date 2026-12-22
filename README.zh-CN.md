@@ -1,0 +1,135 @@
+<p align="center">
+  <img src="assets/community-icon.png" width="88" alt="ChatGPT Desktop Community">
+</p>
+
+# ChatGPT Desktop Community
+
+[English](README.md) · **简体中文** · [下载安装](https://github.com/Ninot1Quyi/chatgpt-desktop-community/releases/latest) · [从源码运行](#从源码运行)
+
+在 Windows 和 macOS 上，用一个窗口管理 **Codex、Claude Code 和 Kimi Code**。每个 Agent 保留自己的账号、模型和会话。哪些项目常驻侧栏，哪些对话留到以后再看，由你决定。
+
+**Light 是这个项目的首要设计原则。** 我们保留原版 ChatGPT Desktop 的布局和交互，重点优化启动、长对话和空闲时的资源占用。打开应用能尽快接着上次的对话，长回复生成时可以往回翻，窗口隐藏后让暂时用不到的界面任务停下来。
+
+![Codex 和 Kimi Code 都展开了 Atlas 项目，各自保留独立的对话列表](docs/screenshots/workspace-zh.png)
+
+*本文介绍 `main` 分支，截图使用示例数据。按 Agent 管理归档、月度用量图和独立卸载工具均在 [v0.2.1](https://github.com/Ninot1Quyi/chatgpt-desktop-community/releases/tag/v0.2.1) 之后加入。*
+
+## 我们怎样理解 Light
+
+一段对话聊到第一百轮，你还能不能轻松翻到第三轮？窗口隐藏一小时，还有哪些任务一直在运行？我们用这些问题判断一次改动有没有让应用变轻。
+
+| 使用场景 | 设计取舍 |
+| --- | --- |
+| 开始新对话 | 首页保留所选 Agent 的图标、项目选择和输入框，去掉任务推荐卡片。只有匹配到已知项目时才查询 Git 分支。 |
+| 阅读长对话 | 新内容到达时复用未变化的轮次。左侧刻度随可用高度排列，悬停可预览，点击可跳到对应提问，无需再拖一条滚动条。 |
+| 回复生成时往回翻 | 向上滚动后暂停自动跟随，回到底部再继续跟随最新内容。 |
+| 打开设置或快速聊天 | 设置按需加载，快速聊天窗口在首次使用时创建。插件页优先请求已安装的插件，旧版服务不支持时才读取完整目录。 |
+| 窗口隐藏后 | 暂停与界面显示相关的计时器和活动监听，保留正在进行的对话流。切回窗口时刷新会话列表。 |
+
+**常用操作放在手边，查找和恢复有专门的页面。** 给一条对话改名，在这一行就能完成。要从几百条归档里找回一条对话，就需要独立页面、搜索和筛选。还没有实际功能的入口先不展示。
+
+## 在一个侧栏里用多个 Agent
+
+1. **先选常用 Agent。** 点击侧栏里的星标，可以同时选择多个。常用 Agent 排在前面并默认展开，顺序可在「设置 → 通用 → Agent 排序与常用设置」里调整。没有设置常用时，默认展开当前 Agent。
+2. **直接管理项目和对话。** 点击项目或对话旁的「…」即可置顶、改名或移除。对话还可以在同一 Agent 的项目间移动。归档正在看的对话时，当前分组会保持展开，点过「显示更多」的列表也会保留。
+3. **需要时再找回来。** 打开「设置 → 数据与隐私 → 已归档对话」，先选 Agent，再按项目筛选或搜索。结果按项目分组并支持翻页。「已移除项目」另有列表，可以逐项恢复到侧栏。
+
+例如，Codex 和 Kimi Code 都在处理 `Atlas` 项目。在社区版归档一条 Kimi 对话，Codex 的列表不会变。即使后来从 Kimi 侧栏移除了 `Atlas`，这条对话在归档页仍然归入 **Kimi Code → Atlas**。
+
+<details>
+<summary>查看按 Agent 和项目分组的归档页</summary>
+
+![Kimi Code 归档页，Atlas 与 Field Notes 分组展示，可按项目筛选或取消归档](docs/screenshots/archive-zh.png)
+
+</details>
+
+## 哪些操作会影响原客户端？
+
+会话正文由原 Agent 保存。社区版在 `chat-visibility.json` 中记录会话 ID 和可见状态，归档时不会复制整段对话。**本地归档不能代替备份。** 如果原记录已删除，仅靠这个标记无法恢复正文。
+
+| 在社区版执行的操作 | 实际影响 |
+| --- | --- |
+| 设置常用、置顶、给项目改名 | 保存本地偏好。磁盘上的项目文件夹保留原名。 |
+| 移动对话 | 调整侧栏分组，所属 Agent 和实际工作目录保持不变。 |
+| 从侧栏移除项目 | 保留磁盘文件。未置顶的活跃对话归入该 Agent 的「其他对话」，已置顶的对话和归档分组保持不变。 |
+| 在社区版归档或取消归档 | 只改变社区版中的可见状态，原客户端保留自己的归档状态。 |
+| 从社区版移除对话 | 从侧栏、搜索和归档页隐藏这条对话。刚移除时可以在提示中点「撤销」。原始记录仍由原客户端保留。 |
+| 给对话改名 | Claude Code 和 Kimi Code 使用本地别名。**Codex 对话的新名称会通过 app-server 写回 Codex。** |
+| 点击「在 Codex 中恢复」 | 用于原先就在 Codex 中归档的对话，**会改变 Codex 的原生归档状态**。 |
+
+对话标题来自原 Agent 的历史记录或你手动设置的名称。缺少标题时，可能会看到提问原文或默认名称。浏览历史时，社区版不会在后台调用模型批量生成摘要。
+
+如果在原客户端整理了对话，切回社区版时列表会刷新。也可以在侧栏中单独刷新某个 Agent。能看到哪些历史记录，取决于对应 Agent 仍然提供哪些数据。
+
+## 开始使用
+
+从[发行页](https://github.com/Ninot1Quyi/chatgpt-desktop-community/releases/latest)下载对应版本。**Windows x64** 可以使用安装程序或解压便携版 ZIP。**macOS** 通用版提供 DMG 和 ZIP，支持 Apple 芯片与 Intel 处理器。
+
+安装包内置 Codex 运行时，社区版通过本机的 `codex app-server` 与它通信。使用 Claude Code 或 Kimi Code 时，请先安装对应的命令行工具并登录。在「新建对话」里选择项目和模型。打开已有对话时，继续使用创建它的 Agent。
+
+- **对话**支持流式 Markdown、附件、消息排队和工具执行进度。可用模型、推理强度和审批能力取决于所选 Agent。
+- **工作区**可以查看文件和变更、审查代码、使用终端、浏览器和侧边对话。内置浏览器支持页面导航，部分原版浏览器控制功能尚未覆盖。
+- **设置 → 个人资料 → Token 活动**展示 Codex 用量。每日、每周、每月和累计视图复用同一份每日记录。每月视图覆盖最近 12 个自然月，当月标注「本月至今」。没有记录的月份留空，与用量为零的月份区分。
+- **外观**可以跟随系统，也可以固定为浅色或深色。
+
+### 卸载
+
+先完全退出应用，包括托盘或菜单栏中的进程。卸载工具会保留社区版偏好和归档标记，也会保留各 Agent 的原始会话。请将项目放在便携版目录之外。
+
+| 安装方式 | 卸载方法 |
+| --- | --- |
+| Windows 安装版 | 从开始菜单打开 **Uninstall ChatGPT Desktop Community**，或在 Windows 设置中卸载。独立卸载工具也能打开已注册的卸载程序。 |
+| Windows 便携版 | 先移出解压目录中的个人文件。运行该目录旁的 **Uninstall ChatGPT Desktop Community Portable.exe** 并核对路径。整个便携目录将移入回收站。使用移动存储设备时请手动移除目录。 |
+| macOS | 打开 DMG 或独立卸载工具 ZIP 中的 **Uninstall ChatGPT Desktop Community**，确认要移入废纸篓的应用。 |
+
+如果旧版安装包没有附带卸载工具，Windows 安装版可从系统设置卸载，便携版可在核对目录内容后手动移除，Mac 版可将应用移入废纸篓。
+
+## 从源码运行
+
+建议使用与 [CI](.github/workflows/validate.yml) 一致的 Node.js 22、npm 和本机 Codex CLI。开发时可用 `CODEX_CLI_PATH` 指定本机可执行文件。开发版使用 `ChatGPT Desktop Community Dev` 保存偏好，与安装版的 `ChatGPT Desktop Community` 分开。两者仍可访问同一份 Agent 历史记录。
+
+```sh
+npm ci
+npm test
+npm run dev -- --target=win32-x64
+```
+
+开发、构建、启动和打包都需要指定目标。可选值为 `win32-x64`、`darwin-arm64`、`darwin-x64` 和 `darwin-universal`。每次构建后，使用相同目标检查打包内容。
+
+```sh
+npm run build -- --target=win32-x64
+node _analysis/bundle-selection-check.mjs --target=win32-x64
+npm start -- --target=win32-x64
+```
+
+<details>
+<summary>架构、打包和正式发布检查</summary>
+
+应用使用 Electron 承载桌面窗口，React 渲染工作区。[根状态管理](renderer/src/store.js)组合各个[功能模块](modules/)的状态。Windows 与 macOS 共用业务逻辑，确有平台差异的代码放在对应模块的 `implementations/` 目录中。
+
+[build/targets.mjs](build/targets.mjs) 统一选择窗口、快捷键、终端、运行时定位、平台文案、命令行工具和分发实现。构建检查会核对每个目标实际打入的模块。
+
+```sh
+node _analysis/smoke.mjs --target=win32-x64
+npm run package -- --target=win32-x64
+```
+
+冒烟测试以只读方式访问本机 Codex app-server，输出中可能包含账户或会话信息，分享前请先脱敏。打包时解析最新稳定版 Codex CLI，校验 SHA-256 摘要，将校验通过的运行时一起打包。独立卸载工具输出到 `release/<target>/uninstaller/`。
+
+Windows 打包使用 .NET Framework 编译器，macOS 使用 Xcode 命令行工具。Mac 正式包需要 Developer ID 签名和 Apple 公证。[发布流水线](.github/workflows/release.yml)会检查签名、强化运行时、Gatekeeper 评估结果和随包附带的公证票据。
+
+</details>
+
+## 参与贡献
+
+请先阅读 [AGENTS.md](AGENTS.md)。提交前运行 `npm test` 并构建受影响的目标。涉及界面变化时，在开发版实际操作一遍，附上使用示例数据的截图。
+
+如果改动涉及性能，建议在同一台机器、同一个 Agent、同一段对话上做前后对比。记录启动到历史列表可用的时间、流式回复期间的滚动表现，以及窗口可见和隐藏时的 CPU 与内存占用。还要确认回复能正常完成，切回来时仍能找到刚才读到的位置。
+
+请勿在问题报告中暴露凭据、本地路径或私人会话。切勿分享 `~/.codex/auth.json`。**完全访问权限**允许执行命令、访问网络和修改文件。修改 IPC、预加载脚本或文件访问逻辑时，请仔细检查权限边界。各 Agent 的协议变化也可能影响兼容性。
+
+## 许可与致谢
+
+项目采用 [Apache License 2.0](LICENSE)。这是一个独立的社区项目，界面设计参考 ChatGPT Desktop。[Jarrod Watts 分享的早期草图](https://x.com/jarrodwatts/status/2077580457303302240)也记录了类似的探索。
+
+OpenAI、ChatGPT 和 Codex 是 OpenAI 的商标。文中提及这些名称仅用于说明兼容性和设计来源。OpenAI 未赞助、背书或维护本项目。
