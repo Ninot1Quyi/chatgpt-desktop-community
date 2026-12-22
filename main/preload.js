@@ -1,5 +1,6 @@
 // Preload: exposes a minimal, safe bridge to the renderer (contextIsolation on).
 const { contextBridge, ipcRenderer, webUtils } = require("electron");
+let rolloutSubscriptionId = 0;
 
 function subscribe(channel) {
   return (cb) => {
@@ -18,6 +19,9 @@ contextBridge.exposeInMainWorld("codexBridge", {
   },
   respond: (id, result, error) => ipcRenderer.invoke("rpc:respond", { id, result, error }),
   onNotification: subscribe("rpc:notification"),
+  chatHistoryRead: () => ipcRenderer.invoke("chat-history:read"),
+  chatHistorySet: (threadId, status) => ipcRenderer.invoke("chat-history:set", { threadId, status }),
+  onChatHistoryChanged: subscribe("chat-history:changed"),
   onServerRequest: subscribe("rpc:server-request"),
   onStatus: subscribe("appserver:status"),
   getStatus: () => ipcRenderer.invoke("appserver:get-status"),
@@ -104,7 +108,17 @@ contextBridge.exposeInMainWorld("codexBridge", {
     if (r && r.ok === false) throw new Error(r.error);
     return r?.result;
   },
-  rolloutActivity: (file) => ipcRenderer.invoke("rollout:activity", { file }),
+  watchRolloutActivity: (file, cb) => {
+    const id = ++rolloutSubscriptionId;
+    const unsubscribe = subscribe("rollout:activity")((event) => {
+      if (event.id === id) cb(event.item);
+    });
+    ipcRenderer.send("rollout:watch", { file, id });
+    return () => {
+      unsubscribe();
+      ipcRenderer.send("rollout:watch", { file: null, id });
+    };
+  },
   captureWebview: (webContentsId) => ipcRenderer.invoke("webview:capture", { webContentsId }),
   saveTempFile: (dataUrl, prefix, ext) => ipcRenderer.invoke("save-temp-file", { dataUrl, prefix, ext }),
 
@@ -114,6 +128,7 @@ contextBridge.exposeInMainWorld("codexBridge", {
   toggleHotkey: () => ipcRenderer.invoke("hotkey:toggle"),
   toggleHotkeyPin: () => ipcRenderer.invoke("hotkey:toggle-pin"),
   showMainWindow: () => ipcRenderer.invoke("app:show-main"),
+  hideQuickChat: () => ipcRenderer.invoke("quickchat:hide"),
   toggleQuickChat: () => ipcRenderer.invoke("quickchat:toggle"),
   togglePreventSleep: (on) => ipcRenderer.invoke("power:prevent-sleep", on),
 

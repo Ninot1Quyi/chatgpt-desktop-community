@@ -1,5 +1,6 @@
 const fs = require("node:fs");
 const path = require("node:path");
+const { isHiddenSession } = require("./session-visibility.cjs");
 
 const KIMI_THREAD_PREFIX = "kimi:";
 const SESSION_ID_RE = /^session_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -40,6 +41,10 @@ async function readIndex(configDir) {
     try {
       const entry = JSON.parse(line);
       const sessionId = normalizeSessionId(entry.sessionId);
+      if (isHiddenSession(entry)) {
+        byId.delete(sessionId);
+        continue;
+      }
       const sessionDir = path.resolve(entry.sessionDir || "");
       if (!isInside(sessionDir, sessionsRoot)) continue;
       byId.set(sessionId, {
@@ -61,11 +66,24 @@ function firstLine(value) {
   return String(value || "").split(/\r?\n/, 1)[0].trim();
 }
 
+async function sessionWire(entry) {
+  const current = path.join(entry.sessionDir, "agents", "main", "wire.jsonl");
+  const legacy = path.join(entry.sessionDir, "wire.jsonl");
+  try {
+    await fs.promises.access(current);
+    return current;
+  } catch {
+    await fs.promises.access(legacy);
+    return legacy;
+  }
+}
+
 async function summarizeSession(entry) {
   const statePath = path.join(entry.sessionDir, "state.json");
   const stat = await fs.promises.stat(entry.sessionDir);
   let state = {};
   try { state = await readJson(statePath); } catch {}
+  if (isHiddenSession(state) || isHiddenSession(state.custom)) throw new Error("Kimi Code session not found");
   const name = firstLine(state.title) || firstLine(state.lastPrompt) || "Kimi Code session";
   return {
     id: `${KIMI_THREAD_PREFIX}${entry.sessionId}`,
@@ -94,13 +112,7 @@ function inputContent(input) {
   return content;
 }
 
-async function parseWire(entry) {
-  const candidates = [
-    path.join(entry.sessionDir, "agents", "main", "wire.jsonl"),
-    path.join(entry.sessionDir, "wire.jsonl"),
-  ];
-  const wirePath = candidates.find((candidate) => fs.existsSync(candidate));
-  if (!wirePath) return { turns: [], model: null, effort: null };
+async function parseWire(entry, wirePath) {
   const lines = (await fs.promises.readFile(wirePath, "utf8")).split(/\r?\n/);
   const turns = [];
   const tools = new Map();
@@ -196,7 +208,10 @@ async function listKimiSessions({ configDir } = {}) {
   if (!configDir) throw new Error("Kimi Code config directory is required");
   const entries = await readIndex(configDir);
   const sessions = (await Promise.all(entries.map(async (entry) => {
-    try { return await summarizeSession(entry); } catch { return null; }
+    try {
+      await sessionWire(entry);
+      return await summarizeSession(entry);
+    } catch { return null; }
   }))).filter(Boolean).sort((a, b) => b.updatedAt - a.updatedAt);
   return { configDir, sessions };
 }
@@ -206,7 +221,8 @@ async function readKimiSession({ configDir, sessionId: value } = {}) {
   const sessionId = normalizeSessionId(value);
   const entry = (await readIndex(configDir)).find((candidate) => candidate.sessionId === sessionId);
   if (!entry) throw new Error("Kimi Code session not found");
-  const [thread, wire] = await Promise.all([summarizeSession(entry), parseWire(entry)]);
+  const [thread, wirePath] = await Promise.all([summarizeSession(entry), sessionWire(entry)]);
+  const wire = await parseWire(entry, wirePath);
   return {
     thread: { ...thread, model: wire.model, effort: wire.effort },
     turns: wire.turns,

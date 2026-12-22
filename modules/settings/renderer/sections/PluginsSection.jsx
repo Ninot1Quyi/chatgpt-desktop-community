@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useReducer, useState } from "react";
 import { useT } from "@app/i18n.jsx";
-import { loadApps, loadInstalled, loadMcps, loadSkills, watchList } from "./plugin-lists.mjs";
+import { loadInstalled } from "@modules/projects-navigation/plugin-rpc";
+import { loadApps, loadMcps, loadSkills, watchList } from "./plugin-lists.mjs";
 import * as api from "@app/api.js";
 import { useStore } from "@app/store.js";
 import { cx } from "@app/lib/cx.js";

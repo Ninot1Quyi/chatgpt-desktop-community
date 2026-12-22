@@ -204,3 +204,19 @@ test("accepts only a session ID, never an arbitrary path", async (t) => {
     /session not found/,
   );
 });
+
+test("an archived Claude index entry or missing transcript disappears on the next listing", async (t) => {
+  const { root, configDir, transcriptPath } = await makeFixture();
+  t.after(() => fs.promises.rm(root, { recursive: true, force: true }));
+  const ids = async () => (await listClaudeSessions({ configDir })).sessions.map((row) => row.sessionId);
+  assert.ok((await ids()).includes(SESSION_ID));
+  const index = path.join(path.dirname(transcriptPath), "sessions-index.json");
+  const data = JSON.parse(await fs.promises.readFile(index, "utf8"));
+  data.entries[0].isArchived = true;
+  await fs.promises.writeFile(index, JSON.stringify(data));
+  assert.deepEqual(await ids(), [FALLBACK_ID]);
+  await assert.rejects(readClaudeSession({ configDir, sessionId: SESSION_ID }), /not found/);
+  await fs.promises.unlink(transcriptPath);
+  await fs.promises.unlink(index);
+  assert.deepEqual(await ids(), [FALLBACK_ID]);
+});

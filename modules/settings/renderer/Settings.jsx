@@ -13,6 +13,8 @@ import {
   codexResetDate,
 } from "@modules/agent-runtimes";
 import { basename, isPathInside } from "@app/lib/time.js";
+import { archivedHistory, historyRuntime } from "@modules/projects-navigation/state";
+import { RuntimeFavoriteButton } from "@modules/projects-navigation";
 import {
   COMMANDS,
   bindingFor,
@@ -118,7 +120,7 @@ export default function Settings() {
   useEffect(() => {
     if (!open) return;
     const onKey = (e) => {
-      if (e.key === "Escape") setUi({ settingsOpen: false });
+      if (e.key === "Escape" && !useStore.getState().pendingChatRemoval) setUi({ settingsOpen: false });
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -378,11 +380,11 @@ function RuntimeOrderCard() {
   const setRuntimeOrder = useStore((s) => s.setRuntimeOrder);
   const items = runtimeOrder.map((id) => {
     const meta = runtimeMeta(id);
-    return { id, label: meta?.label || id, icon: meta?.icon(14) };
+    return { id, label: meta.label, icon: meta.icon(14), action: <RuntimeFavoriteButton runtime={id} /> };
   });
   return (
     <Card title="Sidebar">
-      <Row title="Vendor order" desc="Drag to reorder the vendor sections in the sidebar" />
+      <Row title="Agent order and favorites" desc="Drag to set the order. Starred agents appear first and expand by default in the sidebar." />
       <SortableList items={items} onChange={setRuntimeOrder} />
     </Card>
   );
@@ -736,44 +738,50 @@ function LimitRow({ label, pctLeft, reset }) {
 // ---------------------------------------------------------------------------
 function ArchivedSection() {
   const gs = useStore((s) => s.gs);
+  const language = useStore((s) => s.ui.language);
   const [threads, setThreads] = useState(null);
   const [query, setQuery] = useState("");
   const [project, setProject] = useState("all");
 
-  // Reference behavior: the list comes from thread/list (subagent threads are
-  // excluded server-side; empty titles fall back to the first-message preview).
-  const load = async () => {
-    const all = [];
-    let cursor;
-    for (let page = 0; page < 30; page++) {
-      const r = await api
-        .rpc("thread/list", {
-          sortKey: "updated_at",
-          archived: true,
-          limit: 100,
-          useStateDbOnly: true,
-          ...(cursor ? { cursor } : {}),
-        })
-        .catch(() => null);
-      const data = r?.data || [];
-      all.push(...data);
-      cursor = r?.nextCursor;
-      if (!cursor || !data.length) break;
-    }
-    setThreads(
-      all.map((t) => ({
-        id: t.id,
-        title: t.name || (t.preview || "").split("\n")[0].trim() || "New chat",
-        updatedAtMs: (t.updatedAt || 0) * 1000,
-        cwd: t.cwd || "",
-      }))
-    );
-  };
+  const translate = useT();
+  const visibility = useStore((s) => s.chatVisibility);
+  const [revision, reload] = React.useReducer((value) => value + 1, 0);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    window.addEventListener("focus", reload);
+    return () => window.removeEventListener("focus", reload);
+  }, []);
   useEffect(() => {
     let live = true;
-    load().then(() => live && void 0);
+    archivedHistory(api, visibility).then(({ rows, failed }) => {
+      if (!live) return;
+      setFailed(failed);
+      setThreads(rows.map((row) => ({
+        id: row.id,
+        title: row.name || (row.preview || "").split("\n")[0].trim() || translate("New chat"),
+        provider: runtimeMeta(historyRuntime(row.id)).label,
+        nativeArchive: row.nativeArchive,
+        updatedAtMs: (row.updatedAt || 0) * 1000,
+        cwd: row.cwd || "",
+      })));
+    });
     return () => { live = false; };
-  }, []);
+  }, [visibility, revision, translate]);
+
+  const restore = async (thread) => {
+    const state = useStore.getState();
+    if (thread.nativeArchive) {
+      try {
+        await api.rpc("thread/unarchive", { threadId: thread.id });
+      } catch (error) {
+        state.toast(error.message, "error");
+        return;
+      }
+      state.refreshHistory("codex");
+      reload();
+    }
+    if (visibility[thread.id] === "archived") state.unarchiveThread(thread.id);
+  };
 
   const projectName = (cwd) => {
     const local = gs["local-projects"] || {};
@@ -795,12 +803,13 @@ function ArchivedSection() {
       }
       return leaf;
     }
-    return basename(cwd) || "Other";
+    return basename(cwd) || translate("Other");
   };
 
   const q = query.trim().toLowerCase();
   const filtered = (threads || []).filter(
-    (t) => (project === "all" || projectName(t.cwd) === project) && (!q || t.title.toLowerCase().includes(q))
+    (t) => (project === "all" || projectName(t.cwd) === project)
+      && (!q || `${t.provider} ${t.title}`.toLowerCase().includes(q))
   );
   const projects = [...new Set((threads || []).map((t) => projectName(t.cwd)))];
   const groups = [...filtered.reduce((m, t) => {
@@ -811,7 +820,7 @@ function ArchivedSection() {
   }, new Map()).entries()];
 
   const fmtDate = (ms) =>
-    new Date(ms).toLocaleString("en-US", { month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" });
+    new Date(ms).toLocaleString(language, { month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" });
 
   return (
     <>
@@ -820,7 +829,7 @@ function ArchivedSection() {
         <input
           value={query}
           onChange={(e) => setQuery(e.target.value)}
-          placeholder="Search archived chats"
+          placeholder={translate("Search archived chats")}
           spellCheck={false}
           className="min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-(--fg-faint)"
         />
@@ -833,7 +842,7 @@ function ArchivedSection() {
             onChange={(e) => setProject(e.target.value)}
             className="appearance-none bg-transparent pr-4 text-[0.8125rem] outline-none"
           >
-            <option value="all">All projects</option>
+            <option value="all">{translate("All projects")}</option>
             {projects.map((p) => (
               <option key={p} value={p}>{p}</option>
             ))}
@@ -841,10 +850,15 @@ function ArchivedSection() {
           <IconChevronDown size={12} className="pointer-events-none absolute right-2 text-(--fg-tertiary)" />
         </span>
       </div>
+      {failed && (
+        <button className="mb-2 text-[0.8125rem] text-(--danger)" onClick={reload}>
+          {translate("Some archives could not be loaded. Retry")}
+        </button>
+      )}
       {threads === null ? (
         <div className="flex justify-center py-6 text-(--fg-tertiary)"><Spinner /></div>
       ) : groups.length === 0 ? (
-        <div className="px-1 text-[0.8125rem] text-(--fg-tertiary)">No archived chats</div>
+        !failed && <div className="px-1 text-[0.8125rem] text-(--fg-tertiary)">{translate("No archived chats")}</div>
       ) : (
         groups.map(([name, list]) => (
           <div key={name} className="mb-6">
@@ -853,24 +867,28 @@ function ArchivedSection() {
                 <IconFolder size={13} className="text-(--fg-tertiary)" />
                 {name}
               </span>
-                <span className="text-[0.75rem] text-(--fg-tertiary)">{list.length} chats</span>
+                <span className="text-[0.75rem] text-(--fg-tertiary)">
+                  {translate(list.length === 1 ? "{count} chat" : "{count} chats", { count: list.length })}
+                </span>
             </div>
             <div className="divide-y divide-(--border-light) rounded-2xl border border-(--border-light) bg-(--surface-under)">
-              {list.slice(0, 50).map((t) => (
+              {list.map((t) => (
                 <div key={t.id} className="flex items-center justify-between gap-4 px-4 py-2.5">
-                  <div className="min-w-0">
+                  <div className="min-w-0 flex-1">
                     <div className="truncate text-[0.8125rem]">{t.title}</div>
-                    <div className="mt-0.5 text-[0.6875rem] text-(--fg-faint)">{fmtDate(t.updatedAtMs)}</div>
+                    <div className="mt-0.5 text-[0.6875rem] text-(--fg-faint)">{t.provider} · {fmtDate(t.updatedAtMs)}</div>
                   </div>
                   <button
                     className="shrink-0 rounded-lg border border-(--border) px-2.5 py-1 text-[0.75rem] hover:bg-(--surface-hover)"
-                    onClick={async () => {
-                      await api.rpc("thread/unarchive", { threadId: t.id }).catch(() => {});
-                      useStore.getState().loadThreads();
-                      load();
-                    }}
+                    onClick={() => restore(t)}
                   >
-                    Unarchive
+                    {translate(t.nativeArchive ? "Restore in Codex" : "Unarchive")}
+                  </button>
+                  <button
+                    className="shrink-0 text-[0.75rem] text-(--danger) hover:underline"
+                    onClick={() => useStore.getState().requestChatRemoval(t)}
+                  >
+                    {translate("Remove from this app")}
                   </button>
                 </div>
               ))}

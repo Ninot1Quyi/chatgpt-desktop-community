@@ -780,27 +780,23 @@ function PluginsView() {
   const [detail, setDetail] = useState(null); // plugin open in the detail page
 
   useEffect(() => {
+    if (tab !== "plugins") return;
     let live = true;
-    const fetchAll = () =>
-      api.rpc("plugin/list", {})
+    const fetchAll = () => {
+      setError(null);
+      return api.rpc("plugin/list", {})
         .then((r) => {
-          if (!live) return;
-          const flat = [];
-          for (const mp of r?.marketplaces || []) {
-            for (const p of mp.plugins || []) flat.push({ ...p, _marketplace: mp.name, _marketplacePath: mp.path });
-          }
-          setPlugins(flat);
+          if (live) setPlugins(flattenPluginList(r));
         })
         .catch((e) => live && setError(e.message));
-    fetchAll();
-    // The header-band refresh button re-fetches the catalog.
-    const onReload = () => fetchAll();
-    window.addEventListener("plugins:reload", onReload);
+    };
+    if (!plugins) fetchAll();
+    window.addEventListener("plugins:reload", fetchAll);
     return () => {
       live = false;
-      window.removeEventListener("plugins:reload", onReload);
+      window.removeEventListener("plugins:reload", fetchAll);
     };
-  }, []);
+  }, [tab, plugins]);
 
   const q = query.trim().toLowerCase();
   const installed = useMemo(
@@ -1448,6 +1444,7 @@ function SkillsView({ query }) {
   }, [gs]);
 
   const load = () => {
+    setError(null);
     const cwds = [home, ...projects.map((p) => p.root)];
     return api
       .rpc("skills/list", { cwds })
@@ -1456,8 +1453,9 @@ function SkillsView({ query }) {
   };
   useEffect(() => {
     setGroups(null);
-    setError(null);
     load();
+    window.addEventListener("plugins:reload", load);
+    return () => window.removeEventListener("plugins:reload", load);
   }, [home, projects]);
 
   const q = query.trim().toLowerCase();

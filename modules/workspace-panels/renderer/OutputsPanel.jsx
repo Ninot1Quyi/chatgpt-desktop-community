@@ -3,6 +3,7 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import { useStore } from "@app/store.js";
 import * as api from "@app/api.js";
 import { basename } from "@app/lib/time.js";
+import { pollWhileVisible } from "@app/lib/visibility.mjs";
 import { Menu } from "@app/components/ui.jsx";
 import {
   IconPlus, IconBranch, IconGlobe, LucideIcon,
@@ -279,9 +280,8 @@ function useGitInfo(cwd, conv) {
       if (md) dels = Number(md[1]);
       setInfo({ hasGit, branch, adds: adds ?? 0, dels: dels ?? 0 });
     };
-    run();
-    const t = setInterval(run, 15000);
-    return () => { live = false; clearInterval(t); };
+    const stop = pollWhileVisible(run, 15000);
+    return () => { live = false; stop(); };
   }, [cwd, conv?.thread?.gitInfo?.branch]);
   return info;
 }
@@ -303,9 +303,8 @@ function useBackgroundTerminals(threadId) {
           setProcs(rows.slice(0, 6));
         })
         .catch(() => live && setProcs([]));
-    load();
-    const t = setInterval(load, 10000);
-    return () => { live = false; clearInterval(t); };
+    const stop = pollWhileVisible(load, 10000);
+    return () => { live = false; stop(); };
   }, [threadId]);
   return procs;
 }

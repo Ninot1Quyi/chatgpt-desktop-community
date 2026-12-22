@@ -2,6 +2,7 @@ import * as api from "@app/api.js";
 
 export const PREF_KEYS = Object.freeze({
   runtimeOrder: "community.runtimeOrder",
+  favoriteRuntimeIds: "community.favoriteRuntimeIds",
   pinnedThreadIds: "community.pinnedThreadIds",
   pinnedProjectIds: "community.pinnedProjectIds",
   pinnedProjectPaths: "community.pinnedProjectPaths",
@@ -48,8 +49,17 @@ function storedWithLegacy(name, fallback) {
 
 export function prefValue(prefs, name, fallback) {
   if (PREF_KEYS[name] in prefs) return prefs[PREF_KEYS[name]];
-  if (LEGACY_PREF_KEYS[name] in prefs) return prefs[LEGACY_PREF_KEYS[name]];
+  if (name in LEGACY_PREF_KEYS && LEGACY_PREF_KEYS[name] in prefs) return prefs[LEGACY_PREF_KEYS[name]];
   return fallback;
+}
+
+export function normalizeRuntimeIds(value, runtimeIds) {
+  if (!Array.isArray(value)) return [];
+  return [...new Set(value.filter((id) => runtimeIds.includes(id)))];
+}
+
+export function normalizeRuntimeOrder(order, runtimeIds) {
+  return [...new Set([...normalizeRuntimeIds(order, runtimeIds), ...runtimeIds])];
 }
 
 export function createPreferencesSlice(set, get, {
@@ -61,7 +71,8 @@ export function createPreferencesSlice(set, get, {
   samePath,
 }) {
   return {
-    runtimeOrder: storedWithLegacy("runtimeOrder", runtimeIds),
+    runtimeOrder: normalizeRuntimeOrder(storedWithLegacy("runtimeOrder", runtimeIds), runtimeIds),
+    favoriteRuntimeIds: normalizeRuntimeIds(stored(PREF_KEYS.favoriteRuntimeIds, []), runtimeIds),
     pinnedThreadIds: storedWithLegacy("pinnedThreadIds", []),
     pinnedProjectIds: storedWithLegacy("pinnedProjectIds", []),
     pinnedProjectPaths: storedWithLegacy("pinnedProjectPaths", []),
@@ -128,13 +139,16 @@ export function createPreferencesSlice(set, get, {
       persist(PREF_KEYS.pinnedThreadIds, next);
     },
 
+    toggleFavoriteRuntime(id) {
+      if (!runtimeIds.includes(id)) return;
+      const current = get().favoriteRuntimeIds;
+      const next = current.includes(id) ? current.filter((item) => item !== id) : [...current, id];
+      set({ favoriteRuntimeIds: next });
+      persist(PREF_KEYS.favoriteRuntimeIds, next);
+    },
+
     setRuntimeOrder(order) {
-      const next = [
-        ...new Set([
-          ...(order || []).filter((runtime) => runtimeIds.includes(runtime)),
-          ...runtimeIds,
-        ]),
-      ];
+      const next = normalizeRuntimeOrder(order, runtimeIds);
       set({ runtimeOrder: next });
       persist(PREF_KEYS.runtimeOrder, next);
     },

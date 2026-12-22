@@ -3,6 +3,7 @@
 // compact Message ChatGPT composer at the bottom.
 import React, { useEffect, useMemo } from "react";
 import { useStore } from "./store.js";
+import { hideQuickChat } from "./api.js";
 import { Composer, Conversation } from "@modules/conversations";
 import { IconButton, Toasts } from "./components/ui.jsx";
 import {
@@ -23,7 +24,9 @@ export default function QuickChatApp() {
   const status = useStore((s) => s.status);
   const activeThreadId = useStore((s) => s.activeThreadId);
   const threads = useStore((s) => s.threads);
-  const { newChat, openThread, applyTheme } = useStore();
+  const newChat = useStore((s) => s.newChat);
+  const openThread = useStore((s) => s.openThread);
+  const applyTheme = useStore((s) => s.applyTheme);
 
   useEffect(() => {
     // Quick chat opens in ChatGPT mode ("Message ChatGPT" placeholder) —
@@ -33,7 +36,7 @@ export default function QuickChatApp() {
   }, []);
   useEffect(() => { applyTheme(); }, []);
   useEffect(() => {
-    const onKey = (e) => { if (e.key === "Escape") window.close(); };
+    const onKey = (e) => { if (e.key === "Escape") hideQuickChat(); };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, []);
@@ -55,7 +58,7 @@ export default function QuickChatApp() {
         <span className="text-[0.8125rem] font-medium">{activeThreadId ? "Chat" : "New chat"}</span>
         <div className="app-no-drag flex items-center gap-1">
           <IconButton icon={<LucideIcon name="Maximize2" size={12} />} title="Open in app" onClick={() => window.open("index.html", "_blank")} />
-          <IconButton icon={<IconX size={13} />} title="Close" onClick={() => window.close()} />
+          <IconButton icon={<IconX size={13} />} title="Close" onClick={hideQuickChat} />
         </div>
       </div>
 

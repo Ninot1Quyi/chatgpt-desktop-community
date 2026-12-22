@@ -10,6 +10,7 @@ import { basename } from "@app/lib/time.js";
 import { cssPixelsToRem, rem } from "@app/lib/cssUnits.js";
 import { Menu } from "@app/components/ui.jsx";
 import { usePanelStore } from "@modules/workspace-panels/state";
+import { loadInstalled } from "@modules/projects-navigation/plugin-rpc";
 import {
   PluginIcon,
   skillDesc,
@@ -141,10 +142,12 @@ function FitIcon({ children, className }) {
 }
 
 // ---------------------------------------------------------------------------
-export default function Composer({ centered = false, quick = false }) {
+function Composer({ centered = false, quick = false }) {
   const t = useT();
   const activeThreadId = useStore((s) => s.activeThreadId);
-  const conv = useStore((s) => (s.activeThreadId ? s.conversations[s.activeThreadId] : null));
+  const threadCwd = useStore((s) => s.conversations[s.activeThreadId]?.thread?.cwd);
+  const running = useStore((s) => !!s.conversations[s.activeThreadId]?.activeTurnId);
+  const mode = useStore((s) => s.mode);
   const queueAll = useStore((s) => s.queue);
   const permission = useStore((s) => s.permission);
   const sendMessage = useStore((s) => s.sendMessage);
@@ -153,11 +156,10 @@ export default function Composer({ centered = false, quick = false }) {
   const draftAt = useStore((s) => s.draftAt);
   const cwd = useStore((s) => s.cwd);
 
-  const queue = queueAll.filter((q) => q.threadId === activeThreadId);
-  const running = !!conv?.activeTurnId;
+  const queue = useMemo(() => queueAll.filter((q) => q.threadId === activeThreadId), [queueAll, activeThreadId]);
   const draftKey = useMemo(
-    () => composerDraftKey(activeThreadId, draftAt, conv?.thread?.cwd || cwd),
-    [activeThreadId, conv?.thread?.cwd, cwd, draftAt],
+    () => composerDraftKey(activeThreadId, draftAt, threadCwd || cwd),
+    [activeThreadId, threadCwd, cwd, draftAt],
   );
   const initialDraftRef = useRef(null);
   if (!initialDraftRef.current) {
@@ -290,7 +292,7 @@ export default function Composer({ centered = false, quick = false }) {
   // Fuzzy file search for @mentions (debounced).
   useEffect(() => {
     if (menu?.kind !== "mention" || !menu.query) { setMentionResults([]); return; }
-    const cwd = conv?.thread?.cwd || useStore.getState().cwd;
+    const cwd = threadCwd || useStore.getState().cwd;
     if (!cwd) return;
     const t = setTimeout(() => {
       api.rpc("fuzzyFileSearch", { query: menu.query, roots: [cwd] })
@@ -309,7 +311,7 @@ export default function Composer({ centered = false, quick = false }) {
   const skillsCacheRef = useRef({});
   useEffect(() => {
     if (menu?.kind !== "skill" && menu?.kind !== "slash") { setSkillResults([]); return; }
-    const cwd = conv?.thread?.cwd || useStore.getState().cwd;
+    const cwd = threadCwd || useStore.getState().cwd;
     if (!cwd) return;
     let live = true;
     (async () => {
@@ -379,7 +381,7 @@ export default function Composer({ centered = false, quick = false }) {
   // "/" commands — same set, order (alphabetical), labels, icons, and
   // context filtering as the reference composer menu.
   const isThread = !!activeThreadId;
-  const slashCommands = [
+  const slashCommands = menu?.kind !== "slash" ? [] : [
     !isThread && {
       id: "chat", label: "Chat", desc: "Don't work in a project", icon: <LucideIcon name="MessageSquareDashed" size={16} />,
       run: () => {
@@ -917,7 +919,7 @@ export default function Composer({ centered = false, quick = false }) {
             ref={taRef}
             rows={1}
             value={text}
-            placeholder={t(useStore((s) => s.mode) === "chatgpt" ? "Message ChatGPT" : "Do anything")}
+            placeholder={t(mode === "chatgpt" ? "Message ChatGPT" : "Do anything")}
             className="block min-h-11 min-w-0 flex-1 resize-none bg-transparent p-0 text-[0.875rem] leading-5 font-[445] text-(--fg) outline-none placeholder:text-(--fg-faint)"
             onChange={(e) => { setText(e.target.value); detectMenu(e.target.value, e.target.selectionStart); }}
             onKeyDown={onKeyDown}
@@ -973,6 +975,10 @@ export default function Composer({ centered = false, quick = false }) {
     </div>
   );
 }
+
+// Streaming text changes the conversation on every delta. The editor only
+// needs its own subscriptions and changes to its layout props.
+export default React.memo(Composer);
 
 // ---------------------------------------------------------------------------
 // Home-screen context bar: the project chip opens the reference-style project
@@ -1170,15 +1176,10 @@ function AttachButton({ onPickImages, onPickFiles, onInsertText, browserTab }) {
 
   useEffect(() => {
     if (!open) return;
-    api.rpc("plugin/list", {})
-      .then((r) => {
-        const flat = [];
-        for (const mp of r?.marketplaces || []) {
-          for (const p of mp.plugins || []) if (p.installed && p.enabled) flat.push(p);
-        }
-        setPlugins(flat);
-      })
-      .catch(() => setPlugins([]));
+    let live = true;
+    loadInstalled(api.rpc)
+      .then(({ plugins }) => live && setPlugins(plugins.filter((plugin) => plugin.enabled)))
+      .catch(() => live && setPlugins([]));
     // Local agents (~/.codex/agents/*.toml) — the reference menu's agent rows.
     const home = useStore.getState().appInfo?.home || "";
     api.rpc("command/exec", {
@@ -1191,15 +1192,18 @@ function AttachButton({ onPickImages, onPickFiles, onInsertText, browserTab }) {
           return { name, desc: rest.join("\t").trim() };
         }).filter((a) => a.name);
         rows.sort((a, b) => a.name.localeCompare(b.name));
-        setAgents(rows.slice(0, 5));
+        if (live) setAgents(rows.slice(0, 5));
       })
-      .catch(() => setAgents([]));
+      .catch(() => live && setAgents([]));
+    return () => { live = false; };
   }, [open]);
 
-  const threads = useStore((s) => s.threads) || [];
-  const recentChats = useMemo(() => [...threads].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)).slice(0, 5), [threads]);
+  const threads = useStore((s) => open ? s.threads : null);
+  const recentChats = useMemo(() => threads
+    ? [...threads].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)).slice(0, 5)
+    : [], [threads]);
 
-  const items = [
+  const items = !open ? [] : [
     { header: "Add" },
     { id: "files", label: "Files and folders", icon: <IconPaperclip size={14} />, onSelect: onPickFiles },
     ...(browserTab

@@ -1,6 +1,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const readline = require("node:readline");
+const { isHiddenSession } = require("./session-visibility.cjs");
 
 const CLAUDE_THREAD_PREFIX = "claude:";
 const SESSION_ID_PATTERN = /^[a-zA-Z0-9_-]{8,128}$/;
@@ -42,7 +43,9 @@ async function collectClaudeFiles(projectsDir) {
     for (const entry of entries) {
       const fullPath = path.join(dir, entry.name);
       if (entry.isDirectory()) {
-        if (entry.name.toLowerCase() !== "subagents") await visit(fullPath);
+        if (!["subagents", "archive", "archived", "trash", ".trash", "deleted"].includes(entry.name.toLowerCase())) {
+          await visit(fullPath);
+        }
         continue;
       }
       if (!entry.isFile()) continue;
@@ -281,8 +284,9 @@ function createTranscriptParser(sessionId) {
   };
 }
 
-async function inspectTranscript(filePath, indexEntry, projectPath, { includeTurns = false } = {}) {
-  const stat = await fs.promises.stat(filePath);
+async function inspectTranscript(filePath, indexEntry, projectPath, { includeTurns = false, stat } = {}) {
+  if (isHiddenSession(indexEntry)) throw new Error("Claude Code session not found");
+  stat ??= await fs.promises.stat(filePath);
   const fallbackId = path.basename(filePath, path.extname(filePath));
   let sessionId = indexEntry?.sessionId || fallbackId;
   let customTitle = "";
@@ -367,22 +371,35 @@ async function mapLimit(items, limit, mapper) {
   return results;
 }
 
+// Focus refreshes should not parse every unchanged transcript again. Keep only
+// the previous listing's summaries and invalidate on index or file changes.
+let previousSummaries = new Map();
 async function listClaudeSessions({ configDir } = {}) {
   if (!configDir) throw new Error("Claude Code config directory is required");
   const projectsDir = path.join(configDir, "projects");
   const files = await collectClaudeFiles(projectsDir);
   const indexes = await loadSessionIndexes(files.indexes);
+  const summaries = new Map();
   const inspected = await mapLimit(files.transcripts, SUMMARY_CONCURRENCY, async (filePath) => {
     try {
       const projectDir = path.dirname(filePath);
       const fallbackId = path.basename(filePath, path.extname(filePath));
       const indexEntry = indexes.byPath.get(pathKey(filePath)) || indexes.byId.get(fallbackId);
       const projectPath = indexes.projectDefaults.get(pathKey(projectDir));
-      return await inspectTranscript(filePath, indexEntry, projectPath);
+      if (isHiddenSession(indexEntry)) return null;
+      const stat = await fs.promises.stat(filePath);
+      const signature = JSON.stringify([stat.mtimeMs, stat.ctimeMs, stat.size, indexEntry, projectPath]);
+      const cached = previousSummaries.get(filePath);
+      const result = cached?.signature === signature
+        ? cached.result
+        : await inspectTranscript(filePath, indexEntry, projectPath, { stat });
+      summaries.set(filePath, { signature, result });
+      return result;
     } catch {
       return null;
     }
   });
+  previousSummaries = summaries;
   const sessions = inspected
     .filter((result) => result?.thread && !result.thread.isSidechain)
     .map((result) => result.thread)

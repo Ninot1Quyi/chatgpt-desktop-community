@@ -57,26 +57,115 @@ function parseRolloutActivity(text) {
   };
 }
 
-function readRolloutActivity(file, sessionsRoot) {
+function resolveRollout(file, sessionsRoot) {
+  if (typeof file !== "string" || file.includes("\0")) return null;
   const root = path.resolve(sessionsRoot);
-  const resolved = path.resolve(file || "");
+  const resolved = path.resolve(file);
   if (!resolved.startsWith(`${root}${path.sep}`) || path.extname(resolved) !== ".jsonl") {
-    throw new Error("forbidden rollout path");
+    return null;
   }
+  return resolved;
+}
 
-  const stat = fs.statSync(resolved);
-  const size = Math.min(stat.size, 1024 * 1024);
-  const start = stat.size - size;
-  const fd = fs.openSync(resolved, "r");
+async function readActivity(resolved) {
+  const fd = await fs.promises.open(resolved, "r");
   try {
+    const stat = await fd.stat();
+    const size = Math.min(stat.size, 1024 * 1024);
+    const start = stat.size - size;
     const buffer = Buffer.alloc(size);
-    fs.readSync(fd, buffer, 0, size, start);
-    let text = buffer.toString("utf8");
+    const { bytesRead } = await fd.read(buffer, 0, size, start);
+    let text = buffer.toString("utf8", 0, bytesRead);
     if (start > 0) text = text.slice(text.indexOf("\n") + 1);
     return parseRolloutActivity(text);
   } finally {
-    fs.closeSync(fd);
+    await fd.close();
   }
 }
 
-module.exports = { extractCommand, parseRolloutActivity, readRolloutActivity };
+// A session can also be updated by another client while this window is idle.
+// Collapse bursts of writes and never overlap reads of the same subscription.
+function watchRolloutActivity(file, sessionsRoot, publish) {
+  const resolved = resolveRollout(file, sessionsRoot);
+  if (!resolved) return () => {};
+
+  let stopped = false;
+  let reading = false;
+  let dirty = false;
+  let timer;
+  let last = null;
+  async function refresh() {
+    timer = null;
+    dirty = false;
+    reading = true;
+    const item = await readActivity(resolved).catch(() => null);
+    reading = false;
+    if (stopped) return;
+    if (JSON.stringify(item) !== JSON.stringify(last)) {
+      last = item;
+      publish(item);
+    }
+    if (dirty) schedule();
+  }
+  function schedule() {
+    if (stopped) return;
+    dirty = true;
+    if (!reading && !timer) timer = setTimeout(refresh, 400);
+  }
+
+  let watcher;
+  function watchStats() {
+    fs.watchFile(resolved, { persistent: false, interval: 1000 }, schedule);
+  }
+  function fallback() {
+    if (stopped || !watcher) return;
+    watcher.close();
+    watcher = null;
+    // A rename can leave a native watch attached to the old inode.
+    watchStats();
+    schedule();
+  }
+  try {
+    watcher = fs.watch(resolved, { persistent: false }, (event) => {
+      if (event === "rename") fallback();
+      else schedule();
+    });
+    watcher.on("error", fallback);
+  } catch {
+    // The server can announce a path before creating the session file.
+    watchStats();
+  }
+  refresh();
+  return () => {
+    stopped = true;
+    clearTimeout(timer);
+    if (watcher) watcher.close();
+    else fs.unwatchFile(resolved, schedule);
+  };
+}
+
+function registerRolloutActivity(ipcMain, sessionsRoot) {
+  const subscriptions = new WeakMap();
+  ipcMain.on("rollout:watch", ({ sender }, { file, id }) => {
+    const current = subscriptions.get(sender);
+    if (!file && id !== current?.id) return;
+    current?.close();
+    if (!file) return;
+    const stop = watchRolloutActivity(file, sessionsRoot, (item) => {
+      if (!sender.isDestroyed()) sender.send("rollout:activity", { id, item });
+    });
+    function close() {
+      stop();
+      subscriptions.delete(sender);
+      sender.removeListener("destroyed", close);
+      sender.removeListener("did-navigate", close);
+      sender.removeListener("render-process-gone", close);
+    }
+    subscriptions.set(sender, { id, close });
+    sender.once("destroyed", close);
+    sender.once("did-navigate", close);
+    sender.once("render-process-gone", close);
+  });
+}
+
+module.exports = { extractCommand, parseRolloutActivity, registerRolloutActivity };

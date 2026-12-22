@@ -14,6 +14,7 @@ const {
 } = require("electron");
 const { spawn, execFile } = require("node:child_process");
 const { createInterface } = require("node:readline");
+const { createLazyWindow } = require("./lazy-window.cjs");
 const path = require("node:path");
 const fs = require("node:fs");
 const crypto = require("node:crypto");
@@ -36,10 +37,12 @@ const {
 const {
   registerAgentRuntimeHandlers,
 } = require("@modules/agent-runtimes");
-const { readRolloutActivity } = require("./rollout-activity");
+const { registerRolloutActivity } = require("./rollout-activity");
 const { initUpdater } = require("@modules/updater");
 const { registerPreferenceHandlers } = require("@modules/preferences");
 const {
+  filterCodexPage,
+  registerChatHistory,
   registerGlobalStateHandlers,
 } = require("@modules/projects-navigation");
 const { createDiagnostics } = require("@modules/diagnostics");
@@ -391,11 +394,11 @@ function readCodexRateLimits() {
 // ---------------------------------------------------------------------------
 // Hotkey popout window (quick new thread / quick view), Ctrl+Shift+Space.
 // ---------------------------------------------------------------------------
-let hotkeyWindow = null;
+const hotkey = createLazyWindow(createHotkeyWindow, showHotkeyWindow);
 
 function createHotkeyWindow() {
   const shellOptions = hotkeyWindowOptions({ preloadPath });
-  hotkeyWindow = new BrowserWindow({
+  const hotkeyWindow = new BrowserWindow({
     width: 576,
     height: 652,
     frame: false,
@@ -423,16 +426,12 @@ function createHotkeyWindow() {
   else hotkeyWindow.loadFile(url, { query: { window: "hotkey" } });
   hotkeyWindow.on("blur", () => {
     // Pinned (always-on-top) window stays visible on blur, like the reference.
-    if (!hotkeyWindow?.isAlwaysOnTop()) hotkeyWindow?.hide();
+    if (!hotkeyWindow.isAlwaysOnTop()) hotkey.hide();
   });
+  return hotkeyWindow;
 }
 
-function toggleHotkeyWindow() {
-  if (!hotkeyWindow) return;
-  if (hotkeyWindow.isVisible()) {
-    hotkeyWindow.hide();
-    return;
-  }
+function showHotkeyWindow(hotkeyWindow) {
   const { screen } = require("electron");
   const display = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
   const { width, height, x, y } = display.workArea;
@@ -443,9 +442,10 @@ function toggleHotkeyWindow() {
   hotkeyWindow.webContents.send("hotkey:shown");
 }
 
-ipcMain.handle("hotkey:hide", () => { hotkeyWindow?.hide(); return true; });
-ipcMain.handle("hotkey:toggle", () => { toggleHotkeyWindow(); return true; });
+ipcMain.handle("hotkey:hide", () => { hotkey.hide(); return true; });
+ipcMain.handle("hotkey:toggle", () => { hotkey.toggle(); return true; });
 ipcMain.handle("hotkey:toggle-pin", () => {
+  const hotkeyWindow = hotkey.current();
   if (!hotkeyWindow) return false;
   const on = !hotkeyWindow.isAlwaysOnTop();
   setHotkeyAlwaysOnTop(hotkeyWindow, on);
@@ -460,14 +460,14 @@ ipcMain.handle("app:show-main", () => {
 // ---------------------------------------------------------------------------
 // Quick chat window (Ctrl+Alt+N): a compact conversation window.
 // ---------------------------------------------------------------------------
-let quickChatWindow = null;
+const quickChat = createLazyWindow(createQuickChatWindow, showQuickChatWindow);
 
 function createQuickChatWindow() {
   const shellOptions = quickChatWindowOptions({
     iconPath: communityIconPath,
     preloadPath,
   });
-  quickChatWindow = new BrowserWindow({
+  const quickChatWindow = new BrowserWindow({
     width: 560,
     height: 700,
     minWidth: 400,
@@ -492,17 +492,13 @@ function createQuickChatWindow() {
     // Hide instead of closing so the chat state survives.
     if (!app.isQuitting) {
       e.preventDefault();
-      quickChatWindow.hide();
+      quickChat.hide();
     }
   });
+  return quickChatWindow;
 }
 
-function toggleQuickChatWindow() {
-  if (!quickChatWindow) return;
-  if (quickChatWindow.isVisible()) {
-    quickChatWindow.hide();
-    return;
-  }
+function showQuickChatWindow(quickChatWindow) {
   const { screen } = require("electron");
   const display = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
   const { width, height, x, y } = display.workArea;
@@ -511,8 +507,8 @@ function toggleQuickChatWindow() {
   quickChatWindow.focus();
 }
 
-ipcMain.handle("quickchat:hide", () => { quickChatWindow?.hide(); return true; });
-ipcMain.handle("quickchat:toggle", () => { toggleQuickChatWindow(); return true; });
+ipcMain.handle("quickchat:hide", () => { quickChat.hide(); return true; });
+ipcMain.handle("quickchat:toggle", () => { quickChat.toggle(); return true; });
 
 // Prevent the system from sleeping while a task runs (Settings → General).
 let sleepBlockerId = null;
@@ -617,6 +613,12 @@ registerPreferenceHandlers({
   userDataPath: app.getPath("userData"),
 });
 
+registerChatHistory({
+  broadcast: (channel, payload) => bridge.broadcast(channel, payload),
+  ipcMain,
+  userDataPath: app.getPath("userData"),
+});
+
 registerGlobalStateHandlers({
   broadcast: (channel, payload) => bridge.broadcast(channel, payload),
   fs,
@@ -658,6 +660,10 @@ ipcMain.handle("rpc:request", async (_e, { method, params }) => {
       : await bridge.request(method, params);
     if (method === "account/rateLimitResetCredit/consume") invalidateCodexRateLimits();
     if (method === "model/list") rememberCodexModels(result);
+    if (method === "thread/list") {
+      const home = bridge.codexHome || process.env.CODEX_HOME || path.join(app.getPath("home"), ".codex");
+      return { ok: true, result: await filterCodexPage(result, home, params?.archived) };
+    }
     return { ok: true, result };
   } catch (err) {
     diagnostics.log("error", "app-server", "rpc_failed", {
@@ -715,13 +721,7 @@ registerAgentRuntimeHandlers({
   ipcMain,
   session,
 });
-ipcMain.handle("rollout:activity", (_e, { file }) => {
-  try {
-    return readRolloutActivity(file, path.join(app.getPath("home"), ".codex", "sessions"));
-  } catch {
-    return null;
-  }
-});
+registerRolloutActivity(ipcMain, path.join(app.getPath("home"), ".codex", "sessions"));
 
 // Capture a <webview> guest page (for the browser annotate mode).
 ipcMain.handle("webview:capture", async (_e, { webContentsId }) => {
@@ -864,12 +864,10 @@ app.whenReady().then(() => {
   bridge.start();
   initUpdater({ broadcast: (channel, payload) => bridge.broadcast(channel, payload) });
   createMainWindow();
-  createHotkeyWindow();
-  createQuickChatWindow();
   const { globalShortcut } = require("electron");
   registerGlobalShortcuts(globalShortcut, {
-    toggleHotkeyWindow,
-    toggleQuickChatWindow,
+    toggleHotkeyWindow: hotkey.toggle,
+    toggleQuickChatWindow: quickChat.toggle,
   });
   installApplicationLifecycle({
     app,

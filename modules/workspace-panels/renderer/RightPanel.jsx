@@ -7,6 +7,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { useStore } from "@app/store.js";
 import * as api from "@app/api.js";
 import { cx } from "@app/lib/cx.js";
+import { pollWhileVisible } from "@app/lib/visibility.mjs";
 import { basename } from "@app/lib/time.js";
 import { Menu, IconButton } from "@app/components/ui.jsx";
 import {
@@ -326,7 +327,7 @@ function useHasGit(cwd) {
   useEffect(() => {
     let live = true;
     setProbed(false);
-    if (!cwd) return undefined;
+    if (!cwd || threadBranch) return undefined;
     const probe = () =>
       api.rpc("command/exec", { command: ["git", "rev-parse", "--abbrev-ref", "HEAD"], cwd, timeoutMs: 8000 })
         .then((res) => {
@@ -335,10 +336,9 @@ function useHasGit(cwd) {
           setProbed(!!out && out !== "HEAD");
         })
         .catch(() => {});
-    probe();
-    const t = setInterval(probe, 10000);
-    return () => { live = false; clearInterval(t); };
-  }, [cwd]);
+    const stop = pollWhileVisible(probe, 10000);
+    return () => { live = false; stop(); };
+  }, [cwd, threadBranch]);
   return !!threadBranch || probed;
 }
 

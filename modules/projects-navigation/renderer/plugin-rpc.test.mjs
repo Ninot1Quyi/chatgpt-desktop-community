@@ -3,9 +3,47 @@ import fs from "node:fs";
 import test from "node:test";
 
 import {
+  loadInstalled,
   pluginInstallDescriptor,
   pluginRequestParams,
 } from "./plugin-rpc.mjs";
+
+test("installed plugins and personal marketplace share one small request", async () => {
+  const calls = [];
+  const rpc = async (method) => {
+    calls.push(method);
+    assert.equal(method, "plugin/installed");
+    return {
+      marketplaces: [
+        { name: "personal", path: "/local", plugins: [{ id: "one", installed: true }] },
+        { name: "remote", plugins: [{ id: "two", installed: true }, { id: "other", installed: false }] },
+      ],
+    };
+  };
+  const { plugins, marketplaces } = await loadInstalled(rpc);
+  assert.deepEqual(calls, ["plugin/installed"]);
+  assert.deepEqual(plugins.map((p) => p.id), ["one", "two"]);
+  assert.equal(plugins[0]._marketplacePath, "/local");
+  assert.equal(plugins[1]._marketplace, "remote");
+  assert.deepEqual(marketplaces.map((m) => m.name), ["personal"]);
+});
+
+test("only older servers without plugin/installed need the catalog fallback", async () => {
+  const calls = [];
+  const rpc = async (method) => {
+    calls.push(method);
+    if (method === "plugin/installed") throw new Error("Method not found");
+    return { marketplaces: [] };
+  };
+  assert.deepEqual(await loadInstalled(rpc), { plugins: [], marketplaces: [] });
+  assert.deepEqual(calls, ["plugin/installed", "plugin/list"]);
+  calls.length = 0;
+  await assert.rejects(loadInstalled(async (method) => {
+    calls.push(method);
+    throw new Error("offline");
+  }), /offline/);
+  assert.deepEqual(calls, ["plugin/installed"]);
+});
 
 test("Codex remote plugin requests use pluginName and remote marketplace", () => {
   assert.deepEqual(pluginRequestParams({

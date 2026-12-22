@@ -35,7 +35,7 @@ const IconMemoryCitation = (p) => <LucideIcon name="NotebookPen" size={p.size ||
 // ItemView: dispatches on ThreadItem.type.
 // `streaming` is true only for the item(s) of the currently-active turn.
 // ---------------------------------------------------------------------------
-export function ItemView({ item, streaming, turnId, showReasoning = false }) {
+export const ItemView = React.memo(function ItemView({ item, streaming, turnId, showReasoning = false }) {
   if (item.type === "reasoning" && !showReasoning) return null;
   if (item.type === "reasoning"
     && !(item.summary?.length || item.content?.length)
@@ -65,7 +65,7 @@ export function ItemView({ item, streaming, turnId, showReasoning = false }) {
   })();
   if (!body) return null;
   return <div className="fade-in min-w-0" data-item-id={item.id}>{body}</div>;
-}
+});
 
 function ContextCompaction({ item, streaming }) {
   const pending = item.status === "inProgress"

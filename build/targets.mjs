@@ -10,6 +10,8 @@ const SHARED_RENDERER_MODULES = Object.freeze({
   "@modules/conversations": "modules/conversations/renderer/index.js",
   "@modules/projects-navigation/plugin-views":
     "modules/projects-navigation/renderer/NavViews.jsx",
+  "@modules/projects-navigation/plugin-rpc":
+    "modules/projects-navigation/renderer/plugin-rpc.mjs",
   "@modules/projects-navigation/state":
     "modules/projects-navigation/renderer/state.js",
   "@modules/projects-navigation": "modules/projects-navigation/renderer/index.js",

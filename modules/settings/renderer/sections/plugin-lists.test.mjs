@@ -1,48 +1,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { loadApps, loadInstalled, loadMcps, loadSkills, watchList } from "./plugin-lists.mjs";
+import { loadApps, loadMcps, loadSkills, watchList } from "./plugin-lists.mjs";
 
-test("installed plugins and personal marketplace share one small request while Apps is pending", async () => {
-  const calls = [];
-  const rpc = async (method) => {
-    calls.push(method);
-    if (method === "app/list") return new Promise(() => {});
-    assert.equal(method, "plugin/installed");
-    return {
-      marketplaces: [
-        { name: "personal", path: "/local", plugins: [{ id: "one", installed: true }] },
-        { name: "remote", plugins: [{ id: "two", installed: true }, { id: "other", installed: false }] },
-      ],
-    };
-  };
-  const stop = watchList(loadApps(rpc), assert.fail, assert.fail);
+test("pending Apps requests do not block MCP status", async () => {
+  const stop = watchList(loadApps(() => new Promise(() => {})), assert.fail, assert.fail);
   try {
-    const { plugins, marketplaces } = await loadInstalled(rpc);
-    assert.deepEqual(calls, ["app/list", "plugin/installed"]);
-    assert.deepEqual(plugins.map((p) => p.id), ["one", "two"]);
-    assert.equal(plugins[0]._marketplacePath, "/local");
-    assert.equal(plugins[1]._marketplace, "remote");
-    assert.deepEqual(marketplaces.map((m) => m.name), ["personal"]);
+    assert.deepEqual(await loadMcps(async () => ({ data: [] })), []);
   } finally {
     stop();
   }
-});
-
-test("only older servers without plugin/installed need the catalog fallback", async () => {
-  const calls = [];
-  const rpc = async (method) => {
-    calls.push(method);
-    if (method === "plugin/installed") throw new Error("Method not found");
-    return { marketplaces: [] };
-  };
-  assert.deepEqual(await loadInstalled(rpc), { plugins: [], marketplaces: [] });
-  assert.deepEqual(calls, ["plugin/installed", "plugin/list"]);
-  calls.length = 0;
-  await assert.rejects(loadInstalled(async (method) => {
-    calls.push(method);
-    throw new Error("offline");
-  }), /offline/);
-  assert.deepEqual(calls, ["plugin/installed"]);
 });
 
 test("timed-out requests cannot overwrite a retry after cleanup", async () => {

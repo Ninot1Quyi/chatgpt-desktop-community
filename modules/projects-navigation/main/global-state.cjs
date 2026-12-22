@@ -51,4 +51,4 @@ function registerGlobalStateHandlers({
   }
 }
 
-module.exports = { registerGlobalStateHandlers };
+module.exports = { registerGlobalStateHandlers, ...require("./chat-history.cjs") };

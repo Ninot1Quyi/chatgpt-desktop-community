@@ -1,5 +1,9 @@
-export function createProjectsNavigationState(set, get) {
+import { createChatHistoryState } from "./chat-history.mjs";
+export { archivedHistory, belongsToHistory, historyListPatch, historyRuntime } from "./chat-history.mjs";
+
+export function createProjectsNavigationState(set, get, api) {
   return {
+    ...createChatHistoryState(set, get, api),
     threads: [],
     threadsCursor: null,
     threadsLoading: false,
@@ -87,6 +91,15 @@ export function mostRecentThreadId(navBack, activeThreadId) {
       && location.threadId
       && location.threadId !== activeThreadId)
     ?.threadId || null;
+}
+
+// Favorites affect presentation only. Keep the saved drag order unchanged.
+export function sidebarRuntimeOrder(order, favorites) {
+  if (!favorites.length) return order;
+  return [
+    ...order.filter((id) => favorites.includes(id)),
+    ...order.filter((id) => !favorites.includes(id)),
+  ];
 }
 
 export function togglePinnedId(ids, id) {

@@ -50,6 +50,25 @@ test("normalizes only safe Kimi session IDs", () => {
   assert.equal(getKimiConfigDir("C:/Users/test", { KIMI_CODE_HOME: "D:/kimi-home" }), path.resolve("D:/kimi-home"));
 });
 
+test("Kimi drops removed transcripts, archived states and index tombstones", async (t) => {
+  const configDir = await fixture();
+  t.after(() => fs.rmSync(configDir, { recursive: true, force: true }));
+  const dir = path.join(configDir, "sessions", "wd-test", SESSION_ID);
+  const count = async () => (await listKimiSessions({ configDir })).sessions.length;
+  await fs.promises.writeFile(path.join(dir, "state.json"), JSON.stringify({ archived: true }));
+  assert.equal(await count(), 0);
+  await fs.promises.writeFile(path.join(dir, "state.json"), "{}");
+  assert.equal(await count(), 1);
+  const wire = path.join(dir, "agents", "main", "wire.jsonl");
+  await fs.promises.unlink(wire);
+  assert.equal(await count(), 0);
+  await fs.promises.writeFile(path.join(dir, "wire.jsonl"), "{}\n");
+  assert.equal(await count(), 1);
+  await fs.promises.appendFile(path.join(configDir, "session_index.jsonl"),
+    JSON.stringify({ sessionId: SESSION_ID, deleted: true }) + "\n");
+  assert.equal(await count(), 0);
+});
+
 test("lists and parses indexed Kimi Code sessions", async (t) => {
   const configDir = await fixture();
   t.after(() => fs.rmSync(configDir, { recursive: true, force: true }));

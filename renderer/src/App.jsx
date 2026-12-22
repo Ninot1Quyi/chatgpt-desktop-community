@@ -6,13 +6,14 @@ import * as api from "./api.js";
 import { useStore, runtimeConnected } from "./store.js";
 import { cx } from "./lib/cx.js";
 import { panelHook } from "./lib/panelHook.js";
+import { pollWhileVisible } from "./lib/visibility.mjs";
 import {
   EXTERNAL_RUNTIMES,
   RUNTIMES,
   RUNTIME_IDS,
   runtimeMeta,
 } from "@modules/agent-runtimes";
-import { Toasts, Spinner } from "./components/ui.jsx";
+import { Dialog, Toasts, Spinner } from "./components/ui.jsx";
 import { IconChat, IconSearch, LucideIcon } from "./components/icons.jsx";
 import { reportDiagnostic } from "@modules/diagnostics";
 import { useT } from "./i18n.jsx";
@@ -35,6 +36,27 @@ export default function App() {
     init();
   }, []);
 
+  // A different client can archive or delete a session while we are away.
+  // Refresh on returning to this window without polling in the background.
+  useEffect(() => {
+    if (status !== "ready" || !accountChecked || !anyConnected) return;
+    let timer;
+    const refresh = () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        const state = useStore.getState();
+        for (const runtime of RUNTIME_IDS) {
+          if (runtime !== "codex" || runtimeConnected(state, runtime)) state.refreshHistory(runtime);
+        }
+      }, 180);
+    };
+    window.addEventListener("focus", refresh);
+    return () => {
+      window.removeEventListener("focus", refresh);
+      clearTimeout(timer);
+    };
+  }, [status, accountChecked, anyConnected]);
+
   useEffect(() => {
     reportDiagnostic("app_state", {
       accountChecked,
@@ -52,6 +74,8 @@ export default function App() {
 
   useEffect(() => {
     const onKeyDown = (event) => {
+      // Both shortcut implementations require at least one modifier.
+      if (!event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey) return;
       const state = useStore.getState();
       const overrides = state.ui.keybindings;
       const matches = (command) =>
@@ -184,10 +208,39 @@ export default function App() {
           <Settings />
         </React.Suspense>
       )}
+      <ChatRemovalDialog />
       <Toasts />
     </>
   );
   return <DesktopShell overlays={overlays} />;
+}
+
+function ChatRemovalDialog() {
+  const t = useT();
+  const thread = useStore((s) => s.pendingChatRemoval);
+  if (!thread) return null;
+  const close = () => useStore.getState().requestChatRemoval(null);
+  return (
+    <Dialog open title="Remove chat from this app?" onClose={close}>
+      <div className="mb-2 truncate text-[0.875rem] font-medium">
+        {thread.name || thread.title || thread.preview || t("New chat")}
+      </div>
+      <div className="text-[0.8125rem] text-(--fg-secondary)">
+        {t("This chat will disappear from this app, including search and archived chats. The original client keeps its copy.")}
+      </div>
+      <div className="mt-4 flex justify-end gap-2">
+        <button autoFocus className="rounded-lg border border-(--border) px-3 py-1.5 text-[0.8125rem]" onClick={close}>
+          {t("Cancel")}
+        </button>
+        <button className="rounded-lg bg-(--danger) px-3 py-1.5 text-[0.8125rem] font-medium text-white" onClick={() => {
+          close();
+          useStore.getState().deleteThread(thread.id);
+        }}>
+          {t("Remove from this app")}
+        </button>
+      </div>
+    </Dialog>
+  );
 }
 
 function BootScreen({ status }) {
@@ -242,11 +295,7 @@ function AuthScreen() {
   const t = useT();
   const loginError = useStore((state) => state.loginError);
 
-  useEffect(() => {
-    useStore.getState().refreshExternalAuth();
-    const timer = setInterval(() => useStore.getState().refreshExternalAuth(), 4000);
-    return () => clearInterval(timer);
-  }, []);
+  useEffect(() => pollWhileVisible(() => useStore.getState().refreshExternalAuth(), 4000), []);
 
   return (
     <div className="app-drag flex h-full w-full items-center justify-center bg-(--surface)">

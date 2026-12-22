@@ -4,6 +4,7 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import { useStore } from "@app/store.js";
 import { cx } from "@app/lib/cx.js";
 import { rem } from "@app/lib/cssUnits.js";
+import { pollWhileVisible, whileVisible } from "@app/lib/visibility.mjs";
 import { useT } from "@app/i18n.jsx";
 import * as api from "@app/api.js";
 import { basename, formatDuration } from "@app/lib/time.js";
@@ -77,7 +78,7 @@ export default function Conversation() {
       ) : (
         <MessageList key={conv?.renderKey || activeThreadId} conv={conv} />
       )}
-      {!hasTurns && !readOnly && <BottomArea conv={conv} />}
+      {!hasTurns && !readOnly && <BottomArea plan={conv?.plan} goal={conv?.goal} />}
     </div>
   );
 }
@@ -138,14 +139,13 @@ function ThreadHeaderContent() {
 // the side panel's tab strip.
 export function HeaderContextButtons() {
   const activeThreadId = useStore((s) => s.activeThreadId);
-  const conv = useStore((s) => (s.activeThreadId ? s.conversations[s.activeThreadId] : null));
+  const readOnly = useStore((s) => !!s.activeConversation()?.readOnly);
+  const hasCwd = useStore((s) => !!s.activeConversation()?.thread?.cwd);
   const ui = useStore((s) => s.ui);
   const setUi = useStore((s) => s.setUi);
   // New chat has no conversation context: only the panel toggles show then
   // (reference new-chat page).
   if (!activeThreadId) return null;
-  const readOnly = !!conv?.readOnly;
-  const hasCwd = !!conv?.thread?.cwd;
   return (
     <div className="flex shrink-0 translate-x-0.5 items-center gap-1.5">
       {(!readOnly || hasCwd) && <OpenInEditorButton />}
@@ -290,6 +290,8 @@ function RuntimeThreadMenu({ thread }) {
             label: pinned ? "Unpin chat" : "Pin chat",
             onSelect: () => useStore.getState().togglePinnedThread(thread?.id),
           },
+          { id: "archive", label: "Archive chat", onSelect: () => useStore.getState().archiveThread(thread.id) },
+          { id: "remove", label: "Remove from this app", danger: true, onSelect: () => useStore.getState().requestChatRemoval(thread) },
           { sep: true },
           {
             id: "show-transcript",
@@ -399,6 +401,7 @@ function ThreadMenu({ thread }) {
             },
           },
           { id: "archive", label: "Archive chat", hint: "⇧⌘A", onSelect: () => setArchiveOpen(true) },
+          { id: "remove", label: "Remove from this app", danger: true, onSelect: () => useStore.getState().requestChatRemoval(thread || { id: activeThreadId }) },
           { sep: true },
           {
             id: "sidechat",
@@ -616,20 +619,17 @@ function FindBar({ conv }) {
 
   useEffect(() => { inputRef.current?.focus(); }, []);
   useEffect(() => { setIdx(0); }, [q]);
+  const matchId = matches[Math.min(idx, matches.length - 1)];
   useEffect(() => {
-    // Highlight the current match.
-    document.querySelectorAll("[data-item-id].ring-2").forEach((el) => el.classList.remove("ring-2", "ring-(--accent)", "rounded-[0.78125rem]"));
-    if (matches.length && matches[Math.min(idx, matches.length - 1)]) {
-      const el = document.querySelector(`[data-item-id="${matches[Math.min(idx, matches.length - 1)]}"]`);
-      if (el) {
-        el.scrollIntoView({ block: "center", behavior: "smooth" });
-        el.classList.add("ring-2", "ring-(--accent)", "rounded-[0.78125rem]");
-      }
-    }
-  }, [idx, matches]);
+    if (!matchId) return;
+    const el = document.querySelector(`[data-item-id="${CSS.escape(matchId)}"]`);
+    if (!el) return;
+    el.scrollIntoView({ block: "center", behavior: "smooth" });
+    el.classList.add("ring-2", "ring-(--accent)", "rounded-[0.78125rem]");
+    return () => el.classList.remove("ring-2", "ring-(--accent)", "rounded-[0.78125rem]");
+  }, [matchId]);
 
   const close = () => {
-    document.querySelectorAll("[data-item-id].ring-2").forEach((el) => el.classList.remove("ring-2", "ring-(--accent)", "rounded-[0.78125rem]"));
     setUi({ findOpen: false });
   };
   const step = (d) => {
@@ -688,8 +688,8 @@ function MessageList({ conv }) {
   const turns = conv?.turns || [];
   const showReasoning = conv?.thread?.source === "kimi";
   const activeTurnId = conv?.activeTurnId;
-  const activeItems = turns.find((turn) => turn.id === activeTurnId)?.items || [];
-  const nativeLiveActivity = [...activeItems].reverse().find((item) => item.status === "inProgress");
+  const activeItems = activeTurnId ? turns.findLast((turn) => turn.id === activeTurnId)?.items || [] : [];
+  const nativeLiveActivity = externalActivity && activeItems.findLast((item) => item.status === "inProgress");
   const showExternalActivity = externalActivity
     && !(nativeLiveActivity?.type === "commandExecution"
       && nativeLiveActivity.command === externalActivity.command);
@@ -698,13 +698,10 @@ function MessageList({ conv }) {
 
   // The active TurnView renders its own "Working for Xs" header once the turn
   // has work items; until then the standalone WorkingRow fills in.
-  const hasActiveWork = turns.some((turn) =>
-    turn.id === activeTurnId
-    && (turn.items || []).some((item) =>
-      item.type !== "userMessage"
-      && (showReasoning || item.type !== "reasoning")
-      && !(item.type === "agentMessage" && !item.text),
-    ),
+  const hasActiveWork = activeItems.some((item) =>
+    item.type !== "userMessage"
+    && (showReasoning || item.type !== "reasoning")
+    && !(item.type === "agentMessage" && !item.text),
   );
 
   useEffect(() => {
@@ -713,16 +710,10 @@ function MessageList({ conv }) {
       setExternalActivity(null);
       return;
     }
-    let live = true;
-    const refresh = () => api.rolloutActivity(file)
-      .then((item) => live && setExternalActivity(item))
-      .catch(() => live && setExternalActivity(null));
-    refresh();
-    const timer = setInterval(refresh, 400);
-    return () => {
-      live = false;
-      clearInterval(timer);
-    };
+    return whileVisible(() => {
+      setExternalActivity(null);
+      return api.watchRolloutActivity(file, setExternalActivity);
+    });
   }, [conv?.readOnly, conv?.thread?.path]);
 
   useEffect(() => {
@@ -746,10 +737,10 @@ function MessageList({ conv }) {
     setStickBottom(el.scrollTop + el.clientHeight > el.scrollHeight - 80);
   };
 
-  const scrollToBottom = () => {
+  const scrollToBottom = React.useCallback(() => {
     setStickBottom(true);
     if (ref.current) ref.current.scrollTop = ref.current.scrollHeight;
-  };
+  }, []);
 
   return (
     <div className="relative flex min-h-0 flex-1 flex-col">
@@ -767,19 +758,20 @@ function MessageList({ conv }) {
                 turnDiff={turnIndex === turns.length - 1 ? conv.diff : null}
               />
             ))}
-            {activeTurnId && !hasActiveWork && <WorkingRow conv={conv} />}
+            {activeTurnId && !hasActiveWork && !conv.plan && <WorkingRow conv={conv} />}
             {showExternalActivity && <WorklogActionRow item={externalActivity} live />}
           </div>
         </div>
       </div>
       {!conv?.readOnly && (
         <BottomArea
-          conv={conv}
+          plan={conv.plan}
+          goal={conv.goal}
           onScrollToBottom={!stickBottom ? scrollToBottom : null}
         />
       )}
       {useStore((s) => s.ui.findOpen) && <FindBar conv={conv} />}
-      <MessageRail turns={turns} scrollRef={ref} />
+      <MessageRail turns={turns} />
       <div className="pointer-events-none absolute inset-x-0 top-0 h-4 bg-gradient-to-b from-(--surface) to-transparent" />
       {!conv?.readOnly && outputsOpen && (
         <React.Suspense fallback={null}>
@@ -790,7 +782,8 @@ function MessageList({ conv }) {
   );
 }
 
-function TurnView({ turn, streaming, latest, showReasoning, turnDiff }) {
+// Stream updates replace the changed turn and preserve all other references.
+const TurnView = React.memo(function TurnView({ turn, streaming, latest, showReasoning, turnDiff }) {
   const items = turn.items || [];
   const lastAgent = items.reduce((acc, it, i) => (it.type === "agentMessage" ? i : acc), -1);
   const showActions = !streaming && turn.status === "completed" && lastAgent >= 0;
@@ -798,7 +791,7 @@ function TurnView({ turn, streaming, latest, showReasoning, turnDiff }) {
 
   // A localhost web-preview card follows the final message (reference renders
   // one when the reply points at a local preview server).
-  const agentText = items.filter((it) => it.type === "agentMessage").map((it) => it.text || "").join("\n");
+  const agentText = streaming ? "" : items.filter((it) => it.type === "agentMessage").map((it) => it.text || "").join("\n");
   const previewUrl = (agentText.match(/https?:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?(?:\/[^\s)\]>"']*)?/) || [])[0];
   const fileChanges = useMemo(
     () => items
@@ -898,7 +891,7 @@ function TurnView({ turn, streaming, latest, showReasoning, turnDiff }) {
       )}
     </div>
   );
-}
+});
 
 // "Web preview / Website / Open in ⌄" card rendered after a reply that links
 // to a local preview server (reference card).
@@ -955,66 +948,26 @@ const WORK_ITEM_TYPES = new Set([
 
 // Left-edge navigation rail: one tick per user message; click to jump,
 // hover to preview. Matches the reference client's thread rail.
-function MessageRail({ turns, scrollRef }) {
-  const userMsgs = [];
-  for (const turn of turns || []) {
-    const reply = [...(turn.items || [])]
-      .reverse()
-      .find((item) => item.type === "agentMessage" && item.text?.trim());
-    for (const item of turn.items || []) {
-      if (item.type === "userMessage") {
-        const title = itemText(item).replace(/\s+/g, " ").trim();
-        userMsgs.push({
-          id: item.id,
-          title,
-          preview: (reply?.text || "").replace(/`/g, "").replace(/\s+/g, " ").trim(),
-        });
+function MessageRail({ turns }) {
+  const [hovered, setHovered] = useState(null);
+  const { ids, entry } = useMemo(() => {
+    const ids = [];
+    let entry;
+    for (const turn of turns) {
+      for (const item of turn.items || []) {
+        if (item.type !== "userMessage") continue;
+        if (ids.length === hovered) entry = { item, turn };
+        ids.push(item.id);
       }
     }
-  }
-  const [hovered, setHovered] = useState(null);
-  const [selected, setSelected] = useState(null);
-  if (userMsgs.length < 2) return null;
-  const current = selected;
-  const scales = [1, 0.76924, 0.53848, 0.38464, 0.2308];
+    return { ids, entry };
+  }, [turns, hovered]);
+  if (ids.length < 2) return null;
+  const reply = entry?.turn.items.findLast((item) => item.type === "agentMessage" && item.text?.trim());
   return (
     <nav className="absolute top-1/2 left-4 z-20 -translate-y-1/2">
-      <div className="flex max-h-[70vh] w-9 flex-col overflow-y-auto">
-        {userMsgs.map((m, i) => (
-          <button
-            key={m.id ?? i}
-            aria-current={i === current ? "true" : undefined}
-            aria-label={`Jump to user message ${i + 1}`}
-            className="group/navigation-row flex h-2.5 w-9 shrink-0 items-center"
-            onMouseEnter={() => setHovered(i)}
-            onMouseLeave={() => setHovered(null)}
-            onClick={() => {
-              setSelected(i);
-              const el = document.getElementById(`um-${m.id}`);
-              el?.scrollIntoView({ behavior: "smooth", block: "start" });
-            }}
-          >
-            <span className="flex h-0.5 w-[1.875rem] items-center">
-              <span
-                className={cx(
-                  "h-0.5 w-[1.625rem] origin-left transition-[transform,background-color,opacity]",
-                  i === hovered
-                    ? "bg-(--fg) opacity-100"
-                    : i === current
-                      ? "bg-(--fg) opacity-60"
-                      : "bg-(--fg-tertiary) opacity-40",
-                )}
-                style={{
-                  transform: `scaleX(${hovered == null
-                    ? scales.at(-1)
-                    : scales[Math.min(Math.abs(i - hovered), scales.length - 1)]})`,
-                }}
-              />
-            </span>
-          </button>
-        ))}
-      </div>
-      {hovered != null && (
+      <RailMarkers ids={ids} hovered={hovered} setHovered={setHovered} />
+      {entry && (
         <div
           className="pointer-events-none absolute left-9 w-80 -translate-y-1/2 select-none rounded-[0.9375rem] p-2 text-left backdrop-blur-[0.125rem]"
           style={{
@@ -1024,19 +977,65 @@ function MessageRail({ turns, scrollRef }) {
           }}
         >
           <div className="h-5 truncate text-[0.8125rem] leading-5 font-medium">
-            {userMsgs[hovered].title || "Message"}
+            {itemText(entry.item).replace(/\s+/g, " ").trim() || "Message"}
           </div>
           <div
             className="mt-1 h-[3.75rem] overflow-hidden text-[0.8125rem] leading-[1.3125rem] text-(--fg-tertiary)"
             style={{ display: "-webkit-box", WebkitBoxOrient: "vertical", WebkitLineClamp: 3 }}
           >
-            {userMsgs[hovered].preview}
+            {(reply?.text || "").replace(/`/g, "").replace(/\s+/g, " ").trim()}
           </div>
         </div>
       )}
     </nav>
   );
 }
+
+// Only the preview needs reply text. The markers depend on user IDs and hover.
+const RailMarkers = React.memo(function RailMarkers({ ids, hovered, setHovered }) {
+  const [current, setSelected] = useState(null);
+  const scales = [1, 0.76924, 0.53848, 0.38464, 0.2308];
+  return (
+    <div className="flex max-h-[70vh] w-9 flex-col overflow-y-auto">
+      {ids.map((id, i) => (
+        <button
+          key={id ?? i}
+          aria-current={i === current ? "true" : undefined}
+          aria-label={`Jump to user message ${i + 1}`}
+          className="group/navigation-row flex h-2.5 w-9 shrink-0 items-center"
+          onMouseEnter={() => setHovered(i)}
+          onMouseLeave={() => setHovered(null)}
+          onClick={() => {
+            setSelected(i);
+            const el = document.getElementById(`um-${id}`);
+            el?.scrollIntoView({ behavior: "smooth", block: "start" });
+          }}
+        >
+          <span className="flex h-0.5 w-[1.875rem] items-center">
+            <span
+              className={cx(
+                "h-0.5 w-[1.625rem] origin-left transition-[transform,background-color,opacity]",
+                i === hovered
+                  ? "bg-(--fg) opacity-100"
+                  : i === current
+                    ? "bg-(--fg) opacity-60"
+                    : "bg-(--fg-tertiary) opacity-40",
+              )}
+              style={{
+                transform: `scaleX(${hovered == null
+                  ? scales.at(-1)
+                  : scales[Math.min(Math.abs(i - hovered), scales.length - 1)]})`,
+              }}
+            />
+          </span>
+        </button>
+      ))}
+    </div>
+  );
+}, (prev, next) =>
+  prev.hovered === next.hovered && prev.setHovered === next.setHovered
+  && prev.ids.length === next.ids.length
+  && prev.ids.every((id, index) => id === next.ids[index]));
 
 // "Read files, ran commands" — collapsible group of consecutive work items;
 // expands to one row per action (reference worklog rows). Live groups show
@@ -1321,11 +1320,8 @@ function WorkingRow({ conv }) {
   useEffect(() => {
     const startedMs = turn?.startedAt ? turn.startedAt * 1000 : Date.now();
     const tick = () => setElapsed(Math.max(0, Date.now() - startedMs));
-    tick();
-    const t = setInterval(tick, 1000);
-    return () => clearInterval(t);
+    return pollWhileVisible(tick, 1000);
   }, [turn?.startedAt]);
-  if (conv.plan) return null;
   return (
     <div className="flex flex-col items-start gap-2 text-[0.875rem] leading-[1.3125rem]">
       <span className="text-(--conversation-body)">Working{elapsed > 1500 ? ` for ${formatDuration(elapsed)}` : ""}</span>
@@ -1337,7 +1333,7 @@ function WorkingRow({ conv }) {
 // ---------------------------------------------------------------------------
 // Bottom area: gradient fade, plan widget, approvals, composer, footer line.
 // ---------------------------------------------------------------------------
-function BottomArea({ conv, onScrollToBottom }) {
+const BottomArea = React.memo(function BottomArea({ plan, goal, onScrollToBottom }) {
   const t = useT();
   const approvalsAll = useStore((s) => s.approvals);
   const activeThreadId = useStore((s) => s.activeThreadId);
@@ -1359,7 +1355,7 @@ function BottomArea({ conv, onScrollToBottom }) {
         </button>
       )}
       <div className="mx-auto flex w-full max-w-(--thread-content-max-width) flex-col gap-2 px-4">
-        {conv?.plan && <PlanWidget plan={conv.plan} />}
+        {plan && <PlanWidget plan={plan} />}
         {approvals.map((a) => (
           <ApprovalCard key={a.reqId} approval={a} />
         ))}
@@ -1368,15 +1364,15 @@ function BottomArea({ conv, onScrollToBottom }) {
             <Spinner size={13} /> {t("Starting chat…")}
           </div>
         )}
-        {conv?.goal?.objective && <GoalChip goal={conv.goal} />}
+        {goal?.objective && <GoalChip goal={goal} />}
       </div>
       <div className="mx-auto w-full max-w-[48rem]">
         <Composer />
       </div>
-      <GoalDialog open={goalDialogOpen} goal={conv?.goal} />
+      <GoalDialog open={goalDialogOpen} goal={goal} />
     </div>
   );
-}
+});
 
 // Active goal chip above the composer: objective + status, clear on ✕.
 function GoalChip({ goal }) {

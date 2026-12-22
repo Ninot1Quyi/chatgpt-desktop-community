@@ -11,7 +11,7 @@ import { LucideIcon } from "@app/components/icons.jsx";
 
 const ROW_H = 40; // h-10, fixed so translateY math lines up
 
-// items: [{ id, label, icon? }] — onChange(nextIds: string[])
+// items: [{ id, label, icon?, action? }] — onChange(nextIds: string[])
 export function SortableList({ items, onChange }) {
   const [dragId, setDragId] = useState(null);
   const [insertAt, setInsertAt] = useState(null); // slot among the other rows
@@ -62,6 +62,7 @@ export function SortableList({ items, onChange }) {
             <LucideIcon name="GripVertical" size={14} className="shrink-0 text-(--fg-faint)" />
             {it.icon && <span className="flex h-4 w-4 shrink-0 items-center justify-center">{it.icon}</span>}
             <span className="text-[0.8125rem]">{it.label}</span>
+            {it.action}
           </div>
         );
       })}

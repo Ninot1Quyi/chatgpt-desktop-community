@@ -4,6 +4,9 @@ const b = window.codexBridge;
 export const rpc = (method, params) => b.request(method, params);
 export const respond = (id, result, error) => b.respond(id, result, error);
 export const onNotification = (cb) => b.onNotification(cb);
+export const chatHistoryRead = () => b.chatHistoryRead();
+export const chatHistorySet = (threadId, status) => b.chatHistorySet(threadId, status);
+export const onChatHistoryChanged = (cb) => b.onChatHistoryChanged(cb);
 export const onServerRequest = (cb) => b.onServerRequest(cb);
 export const onStatus = (cb) => b.onStatus(cb);
 export const getStatus = () => b.getStatus();
@@ -12,6 +15,7 @@ export const onHotkeyShown = (cb) => b.onHotkeyShown(cb);
 export const hideHotkey = () => b.hideHotkey();
 export const toggleHotkeyPin = () => b.toggleHotkeyPin();
 export const showMainWindow = () => b.showMainWindow();
+export const hideQuickChat = () => b.hideQuickChat();
 export const toggleQuickChat = () => b.toggleQuickChat();
 export const togglePreventSleep = (on) => b.togglePreventSleep(on);
 export const restartAppServer = () => b.restartAppServer();
@@ -41,7 +45,7 @@ export const agentRuntimeProfileLogout = (runtime) => b.agentRuntimeProfileLogou
 export const agentRuntimeLogin = (runtime) => b.agentRuntimeLogin(runtime);
 export const agentRuntimePluginTargets = (plugin) => b.agentRuntimePluginTargets(plugin);
 export const agentRuntimePluginInstall = (runtime, plugin) => b.agentRuntimePluginInstall(runtime, plugin);
-export const rolloutActivity = (file) => b.rolloutActivity(file);
+export const watchRolloutActivity = (file, cb) => b.watchRolloutActivity(file, cb);
 export const captureWebview = (id) => b.captureWebview(id);
 export const saveTempFile = (dataUrl, prefix, ext) => b.saveTempFile(dataUrl, prefix, ext);
 // Absolute path of a File from <input type=file> / drag-drop / paste

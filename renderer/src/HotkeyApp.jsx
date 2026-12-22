@@ -28,7 +28,8 @@ export default function HotkeyApp() {
   const init = useStore((s) => s.init);
   const activeThreadId = useStore((s) => s.activeThreadId);
   const threads = useStore((s) => s.threads);
-  const { openThread, newChat } = useStore();
+  const openThread = useStore((s) => s.openThread);
+  const newChat = useStore((s) => s.newChat);
   const [pinned, setPinned] = useState(true);
 
   useEffect(() => { init(); }, []);

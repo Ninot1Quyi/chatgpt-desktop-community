@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  archivedHistory,
   createPinnedPatch,
   createProjectOrderPatch,
   createProjectsNavigationState,
@@ -9,8 +10,38 @@ import {
   createThreadProjectAssignmentPatch,
   mostRecentThreadId,
   sameNavLocation,
+  sidebarRuntimeOrder,
   togglePinnedId,
 } from "./state.js";
+
+test("sidebar favorites respect the manual order inside each group and never mutate it", () => {
+  const order = Object.freeze(["kimi", "codex", "claude"]);
+  assert.deepEqual(sidebarRuntimeOrder(order, ["claude", "kimi"]), ["kimi", "claude", "codex"]);
+  assert.deepEqual(sidebarRuntimeOrder(order, ["codex"]), ["codex", "kimi", "claude"]);
+  assert.deepEqual(sidebarRuntimeOrder(order, [...order].reverse()), order);
+  assert.deepEqual(sidebarRuntimeOrder(order, []), ["kimi", "codex", "claude"]);
+});
+
+test("archives use original records, skip missing pages and never merge IDs across providers", async () => {
+  const api = {
+    async rpc(method, { archived, cursor }) {
+      assert.equal(method, "thread/list");
+      if (archived) return { data: [{ id: "native" }, { id: "removed" }] };
+      if (!cursor) return { data: [], nextCursor: "next" };
+      return { data: [{ id: "same" }, { id: "visible" }] };
+    },
+    claudeHistoryList: async () => ({ sessions: [{ id: "claude:same" }, { id: "kimi:other" }] }),
+    kimiHistoryList: async () => ({ sessions: [{ id: "kimi:same" }] }),
+  };
+  const result = await archivedHistory(api, {
+    same: "archived", removed: "removed", missing: "archived",
+    "claude:same": "archived", "kimi:same": "removed", "kimi:other": "archived",
+  });
+  assert.equal(result.failed, false);
+  assert.deepEqual(result.rows.map((row) => row.id).sort(), ["claude:same", "native", "same"]);
+  assert.equal(result.rows.find((row) => row.id === "native").nativeArchive, true);
+  assert.equal(result.rows.find((row) => row.id === "same").nativeArchive, false);
+});
 
 function createHarness(initial = {}) {
   let state;

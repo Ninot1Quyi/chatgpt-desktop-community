@@ -1,23 +1,3 @@
-export async function loadInstalled(rpc) {
-  let result;
-  try {
-    result = await rpc("plugin/installed", {});
-  } catch (error) {
-    // Older app-servers may only support the full catalog.
-    if (error.code !== -32601 && !/method not found|unknown (method|variant)|unsupported method/i.test(error.message)) throw error;
-    result = await rpc("plugin/list", {});
-  }
-
-  const marketplaces = result.marketplaces || [];
-  const plugins = [];
-  for (const mp of marketplaces) {
-    for (const plugin of mp.plugins || []) {
-      if (plugin.installed) plugins.push({ ...plugin, _marketplace: mp.name, _marketplacePath: mp.path });
-    }
-  }
-  return { plugins, marketplaces: marketplaces.filter((mp) => mp.name === "personal") };
-}
-
 export async function loadApps(rpc) {
   const result = await rpc("app/list", { cursor: null, limit: 50, threadId: null, forceRefetch: false });
   return result?.data || result?.apps || [];

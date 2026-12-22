@@ -13,6 +13,8 @@ import {
   LEGACY_PREF_KEYS,
   PREF_KEYS,
   createPreferencesSlice,
+  normalizeRuntimeIds,
+  normalizeRuntimeOrder,
   persist,
   prefValue,
   stored,
@@ -25,7 +27,7 @@ import {
   reconcileExternalTurns,
   removeConversationQueueItem,
 } from "@modules/conversations/state";
-import { createProjectsNavigationState } from "@modules/projects-navigation/state";
+import { belongsToHistory, createProjectsNavigationState, historyListPatch } from "@modules/projects-navigation/state";
 import { createAgentRuntimeState } from "@modules/agent-runtimes/state";
 
 // ---------------------------------------------------------------------------
@@ -83,6 +85,7 @@ export function planLabel(planType) {
 
 const threadPlanKey = (threadId) => `thread.plan.${threadId}`;
 let toastSeq = 0;
+let modelListSeq = 0;
 
 function storedSidebarRatio() {
   const ratio = Number(stored("ui.sidebarRatio", Number.NaN));
@@ -109,7 +112,7 @@ export const useStore = create((set, get) => ({
   loginError: null,
   loginId: null,
   ...createAgentRuntimeState(),
-  ...createProjectsNavigationState(set, get),
+  ...createProjectsNavigationState(set, get, api),
   ...createConversationState(stored),
 
   // ---- ui ----
@@ -158,6 +161,7 @@ export const useStore = create((set, get) => ({
   // boot
   // =======================================================================
   async init() {
+    await get().initChatHistory().catch((error) => get().toast(error.message, "error"));
     // Hydrate persisted prefs from the file backup first (localStorage may
     // have been wiped by a hard kill; the file mirror is authoritative).
     try {
@@ -188,7 +192,8 @@ export const useStore = create((set, get) => ({
           pinnedThreadIds: prefValue(prefs, "pinnedThreadIds", s.pinnedThreadIds),
           pinnedProjectIds: prefValue(prefs, "pinnedProjectIds", s.pinnedProjectIds),
           pinnedProjectPaths: prefValue(prefs, "pinnedProjectPaths", s.pinnedProjectPaths),
-          runtimeOrder: prefValue(prefs, "runtimeOrder", s.runtimeOrder),
+          runtimeOrder: normalizeRuntimeOrder(prefValue(prefs, "runtimeOrder", s.runtimeOrder), RUNTIME_IDS),
+          favoriteRuntimeIds: normalizeRuntimeIds(prefValue(prefs, "favoriteRuntimeIds", s.favoriteRuntimeIds), RUNTIME_IDS),
           _pinsInitialized: s._pinsInitialized
             || PREF_KEYS.pinnedThreadIds in prefs
             || PREF_KEYS.pinnedProjectIds in prefs
@@ -198,7 +203,7 @@ export const useStore = create((set, get) => ({
             || LEGACY_PREF_KEYS.pinnedProjectPaths in prefs,
           ui: { ...s.ui, ...uiPatch },
         }));
-        for (const name of Object.keys(PREF_KEYS)) {
+        for (const name of Object.keys(LEGACY_PREF_KEYS)) {
           if (
             !(PREF_KEYS[name] in prefs) &&
             LEGACY_PREF_KEYS[name] in prefs
@@ -301,8 +306,8 @@ export const useStore = create((set, get) => ({
   async bootstrap() {
     if (get()._booted) return;
     set({ _booted: true });
-    try {
-      const configResult = await api.rpc("config/read", {}).catch(() => null);
+    // Appearance is independent of the account and the chat list.
+    api.rpc("config/read", {}).then((configResult) => {
       const desktopConfig = configResult?.config?.desktop || {};
       const prefersDark =
         get().ui.theme === "dark"
@@ -313,6 +318,8 @@ export const useStore = create((set, get) => ({
           ? desktopConfig.appearanceDarkChromeTheme
           : desktopConfig.appearanceLightChromeTheme,
       );
+    }).catch(() => {});
+    try {
       // Startup should use the app-server's cached account state. Forcing a
       // credential refresh here makes the entire renderer wait on the network
       // before it can leave the account-check screen. Explicit sign-in
@@ -335,32 +342,35 @@ export const useStore = create((set, get) => ({
       forceCredentialRefresh: refreshToken,
     });
     const startedAt = Date.now();
-    const [accountResult, modelsResult] = await Promise.allSettled([
-      api.rpc("account/read", { refreshToken }),
-      api.rpc("model/list", { limit: 100 }),
-    ]);
-    const acct = accountResult.status === "fulfilled" ? accountResult.value : null;
-    const models = modelsResult.status === "fulfilled" ? modelsResult.value : null;
+    const accountRequest = api.rpc("account/read", { refreshToken });
+    // Only the account response is required to decide whether to show sign-in.
+    get().refreshCodexModels().catch((error) => {
+      api.reportDiagnostic("model_list_failed", { message: error?.message || String(error) }, "warn");
+    });
+    let accountError = null;
+    const acct = await accountRequest.catch((error) => {
+      accountError = error?.message || String(error);
+      return null;
+    });
     const account = acct?.account ?? null;
-    const refreshFailed =
-      accountResult.status === "rejected" || modelsResult.status === "rejected";
     api.reportDiagnostic("account_refresh_completed", {
       accountAvailable: !!account,
-      accountError: accountResult.status === "rejected"
-        ? accountResult.reason?.message || String(accountResult.reason)
-        : null,
+      accountError,
       durationMs: Date.now() - startedAt,
-      modelCount: Array.isArray(models?.data) ? models.data.length : 0,
-      modelsError: modelsResult.status === "rejected"
-        ? modelsResult.reason?.message || String(modelsResult.reason)
-        : null,
       requiresOpenaiAuth: acct?.requiresOpenaiAuth ?? null,
-    }, refreshFailed ? "warn" : "info");
+    }, accountError ? "warn" : "info");
     set({
       account,
       accountChecked: true,
       requiresOpenaiAuth: acct?.requiresOpenaiAuth ?? false,
     });
+    return account;
+  },
+
+  async refreshCodexModels() {
+    const seq = ++modelListSeq;
+    const models = await api.rpc("model/list", { limit: 100 });
+    if (seq !== modelListSeq) return;
     if (models?.data) {
       const visible = models.data
         .filter((m) => !m.hidden)
@@ -373,15 +383,16 @@ export const useStore = create((set, get) => ({
         },
         ...(s.runtime === "codex" ? { models: visible } : {}),
       }));
-      const selected = get().modelSelections.codex || (get().runtime === "codex" ? get().model : null);
+      // A late catalog response must not switch the active provider.
+      if (get().runtime !== "codex") return;
+      const selected = get().modelSelections.codex || get().model;
       if (!selected || !visible.some((m) => m.model === selected)) {
         const def = visible.find((m) => m.isDefault) || visible[0];
         if (def) get().setModel(def.model, "codex");
-      } else if (get().runtime === "codex") {
+      } else {
         set({ model: selected });
       }
     }
-    return account;
   },
 
   async refreshRuntimeCatalog() {
@@ -634,78 +645,84 @@ export const useStore = create((set, get) => ({
   // =======================================================================
   // thread list
   // =======================================================================
-  async loadThreads({ append = false } = {}) {
+  async loadThreads({ append = false, refresh = false } = {}) {
     const { threadsCursor, archivedView, searchTerm } = get();
-    api.reportDiagnostic("thread_list_started", {
-      append,
-      archived: archivedView,
-      hasSearch: !!searchTerm,
-    });
-    set({ threadsLoading: true });
+    const request = Symbol();
+    const isCurrent = () => get()._threadListRequest === request
+      && get().archivedView === archivedView && get().searchTerm === searchTerm;
+    api.reportDiagnostic("thread_list_started", { append, archived: archivedView, hasSearch: !!searchTerm });
+    set({ _threadListRequest: request, threadsLoading: true });
     try {
-      const res = await api.rpc("thread/list", {
-        archived: archivedView,
-        limit: 60,
-        sortKey: "updated_at",
-        sortDirection: "desc",
-        useStateDbOnly: true,
-        ...(append && threadsCursor ? { cursor: threadsCursor } : {}),
-        ...(searchTerm ? { searchTerm } : {}),
-      });
-      const data = res?.data ?? [];
+      const rows = new Map(append ? get().threads.map((row) => [row.id, row]) : []);
+      const target = refresh ? get().threads.length : 0;
+      const seen = new Set();
+      let cursor = append ? threadsCursor : null;
+      let added = 0;
+      do {
+        seen.add(cursor);
+        const page = await api.rpc("thread/list", {
+          archived: archivedView,
+          limit: 60,
+          sortKey: "updated_at",
+          sortDirection: "desc",
+          useStateDbOnly: true,
+          ...(cursor ? { cursor } : {}),
+          ...(searchTerm ? { searchTerm } : {}),
+        });
+        if (!isCurrent()) return;
+        for (const row of page?.data || []) {
+          if (get().chatVisibility[row.id] || (!archivedView && !belongsToHistory(row, "codex"))) continue;
+          if (!rows.has(row.id)) added++;
+          rows.set(row.id, row);
+        }
+        cursor = page?.nextCursor ?? null;
+        if (seen.has(cursor)) cursor = null;
+      } while (cursor && (!added || rows.size < target));
+      const data = [...rows.values()];
       set((s) => ({
-        threads: append ? [...s.threads, ...data.filter((t) => !s.threads.some((x) => x.id === t.id))] : data,
-        threadsCursor: res?.nextCursor ?? null,
+        ...(archivedView ? { threads: data } : historyListPatch(s, "codex", data, !append && !searchTerm && !cursor)),
+        threadsCursor: cursor,
         threadsLoading: false,
       }));
-      api.reportDiagnostic("thread_list_completed", {
-        append,
-        count: data.length,
-        hasNextPage: !!res?.nextCursor,
-      });
+      api.reportDiagnostic("thread_list_completed", { append, count: added, hasNextPage: !!cursor });
     } catch (e) {
-      api.reportDiagnostic("thread_list_failed", {
-        append,
-        message: e.message,
-      }, "error");
+      if (!isCurrent()) return;
+      api.reportDiagnostic("thread_list_failed", { append, message: e.message }, "error");
       set({ threadsLoading: false });
-      get().toast(`Failed to load chats: ${e.message}`, "error");
+      if (!refresh) get().toast(`Failed to load chats: ${e.message}`, "error");
     }
   },
 
-  async loadClaudeThreads() {
-    set({ claudeThreadsLoading: true, claudeThreadsError: null });
-    try {
-      const result = await api.claudeHistoryList();
-      set({
-        claudeThreads: result?.sessions || [],
-        claudeConfigDir: result?.configDir || null,
-        claudeThreadsLoading: false,
-      });
-    } catch (error) {
-      set({
-        claudeThreadsLoading: false,
-        claudeThreadsError: error.message,
-      });
-    }
+  loadClaudeThreads() {
+    return get()._loadExternalHistory("claude", api.claudeHistoryList);
   },
 
-  async loadKimiThreads() {
-    set({ kimiThreadsLoading: true, kimiThreadsError: null });
+  loadKimiThreads() {
+    return get()._loadExternalHistory("kimi", api.kimiHistoryList);
+  },
+
+  async _loadExternalHistory(runtime, load) {
+    const request = Symbol();
+    const requestKey = `_${runtime}ListRequest`;
+    const loadingKey = `${runtime}ThreadsLoading`;
+    const errorKey = `${runtime}ThreadsError`;
+    set({ [requestKey]: request, [loadingKey]: true, [errorKey]: null });
     try {
-      const result = await api.kimiHistoryList();
-      set({
-        kimiThreads: result?.sessions || [],
-        kimiConfigDir: result?.configDir || null,
-        kimiThreadsLoading: false,
-      });
+      const result = await load();
+      if (get()[requestKey] !== request) return;
+      set((s) => ({
+        ...historyListPatch(s, runtime, result?.sessions || [], true),
+        [`${runtime}ConfigDir`]: result?.configDir || null,
+        [loadingKey]: false,
+      }));
     } catch (error) {
-      set({ kimiThreadsLoading: false, kimiThreadsError: error.message });
+      if (get()[requestKey] !== request) return;
+      set({ [loadingKey]: false, [errorKey]: error.message });
     }
   },
 
   setArchivedView(v) {
-    set({ archivedView: v, activeThreadId: null });
+    set({ archivedView: v, activeThreadId: null, threads: [], threadsCursor: null });
     get().loadThreads();
   },
 
@@ -718,7 +735,7 @@ export const useStore = create((set, get) => ({
   },
 
   upsertThread(thread) {
-    if (!thread?.id) return;
+    if (!belongsToHistory(thread, "codex") || get().isChatHidden(thread.id) || get().archivedView) return;
     set((s) => {
       const rest = s.threads.filter((t) => t.id !== thread.id);
       const existing = s.threads.find((t) => t.id === thread.id);
@@ -732,6 +749,7 @@ export const useStore = create((set, get) => ({
   // conversation open / create
   // =======================================================================
   async openThread(threadId) {
+    if (get().isChatHidden(threadId)) return;
     const cur = get().activeThreadId;
     if (cur !== threadId && get().ui.navView === "chats" && !get()._navigating) {
       get().pushNavLocation({ type: "thread", threadId });
@@ -787,6 +805,7 @@ export const useStore = create((set, get) => ({
     }));
     try {
       const res = await api.rpc("thread/read", { threadId, includeTurns: true });
+      if (get().isChatHidden(threadId)) return;
       const thread = res?.thread;
       const turns = normalizeTurns(thread?.turns);
       const resumedTurnId = [...turns].reverse().find((turn) => turn.status === "inProgress")?.id ?? null;
@@ -855,6 +874,7 @@ export const useStore = create((set, get) => ({
     }));
     try {
       const result = await api.claudeHistoryRead(threadId);
+      if (get().isChatHidden(threadId)) return;
       const thread = { ...summary, ...(result?.thread || {}), source: "claude", runtime: "claude", readOnly: false };
       set((s) => ({
         claudeThreads: [
@@ -925,6 +945,7 @@ export const useStore = create((set, get) => ({
     }));
     try {
       const result = await api.kimiHistoryRead(threadId);
+      if (get().isChatHidden(threadId)) return;
       const thread = { ...summary, ...(result?.thread || {}), source: "kimi", runtime: "kimi", readOnly: false };
       if (thread.model && get().modelsByRuntime.kimi.some((m) => m.model === thread.model)) {
         get().setModel(thread.model, "kimi");
@@ -1156,7 +1177,7 @@ export const useStore = create((set, get) => ({
             externalRunContexts,
             approvals: s.approvals.filter((approval) => approval.runId !== runId),
             queue: s.queue.map((queued) => queued.threadId === shownId ? { ...queued, threadId: realThreadId } : queued),
-            ...(runtime === "claude"
+            ...(get().isChatHidden(realThreadId) ? {} : runtime === "claude"
               ? {
                   claudeThreads: [thread, ...s.claudeThreads.filter((candidate) => candidate.id !== realThreadId)]
                     .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)),
@@ -1328,55 +1349,6 @@ export const useStore = create((set, get) => ({
       }));
     } catch (e) {
       get().toast(`Rename failed: ${e.message}`, "error");
-    }
-  },
-
-  async archiveThread(threadId) {
-    if (isExternalThreadId(threadId)) {
-      get().toast("This runtime manages its own session metadata", "info");
-      return;
-    }
-    try {
-      await api.rpc("thread/archive", { threadId });
-      set((s) => ({
-        threads: s.threads.filter((t) => t.id !== threadId),
-        activeThreadId: s.activeThreadId === threadId ? null : s.activeThreadId,
-      }));
-      get().toast("Chat archived", "info", {
-        label: "Undo",
-        onClick: () => get().unarchiveThread(threadId),
-      });
-    } catch (e) {
-      get().toast(`Archive failed: ${e.message}`, "error");
-    }
-  },
-
-  async unarchiveThread(threadId) {
-    if (isExternalThreadId(threadId)) {
-      get().toast("This runtime manages its own session metadata", "info");
-      return;
-    }
-    try {
-      await api.rpc("thread/unarchive", { threadId });
-      get().loadThreads();
-    } catch (e) {
-      get().toast(`Unarchive failed: ${e.message}`, "error");
-    }
-  },
-
-  async deleteThread(threadId) {
-    if (isExternalThreadId(threadId)) {
-      get().toast("This runtime manages its own session metadata", "info");
-      return;
-    }
-    try {
-      await api.rpc("thread/delete", { threadId });
-      set((s) => ({
-        threads: s.threads.filter((t) => t.id !== threadId),
-        activeThreadId: s.activeThreadId === threadId ? null : s.activeThreadId,
-      }));
-    } catch (e) {
-      get().toast(`Delete failed: ${e.message}`, "error");
     }
   },
 
@@ -1804,11 +1776,12 @@ export const useStore = create((set, get) => ({
         break;
       }
       case "thread/archived":
-        set((st) => ({ threads: st.threads.filter((t) => t.id !== params.threadId) }));
+      case "thread/deleted":
+        set({ _threadListRequest: null, threadsLoading: false });
+        s.forgetSourceChat(params.threadId);
         break;
       case "thread/unarchived":
-      case "thread/deleted":
-        s.loadThreads();
+        s.loadThreads({ refresh: true });
         break;
       case "turn/started":
         s._mutateConv(params.threadId, (c) => {
