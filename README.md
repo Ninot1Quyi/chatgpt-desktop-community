@@ -48,6 +48,26 @@ The interface is under active development. Protocol changes in `codex app-server
 
 To install and use the app, download a prebuilt version from the [latest release](https://github.com/Ninot1Quyi/chatgpt-desktop-community/releases/latest).
 
+### Uninstalling
+
+Quit ChatGPT Desktop Community, including its tray or menu bar icon. Uninstalling
+keeps your preferences, local archive history, projects and agent conversations.
+
+- **Windows installer** — Open **Uninstall ChatGPT Desktop Community** in the
+  Start menu or uninstall the app from Windows Settings. The standalone helper
+  also opens the registered uninstaller.
+- **Windows portable** — Run **Uninstall ChatGPT Desktop Community Portable.exe**
+  beside the extracted folder. Check the path and move any personal files out
+  first. The entire portable folder goes to the Recycle Bin. On removable drives,
+  remove the extracted folder manually.
+- **macOS** — Open **Uninstall ChatGPT Desktop Community** in the DMG or unpack
+  the standalone uninstaller ZIP. Confirm which application to move to the Trash.
+
+Packaging also writes the standalone tools under `release/<target>/uninstaller/`.
+The Windows tool uses the .NET Framework compiler provided with Windows.
+The Mac tool requires the Xcode command line tools and uses the app's signing
+and notarization configuration.
+
 ### Development
 
 Install dependencies, then choose an explicit build target:

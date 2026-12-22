@@ -35,6 +35,9 @@ test("macOS distribution requires Developer ID signing and notarization", () => 
   assert.equal(distribution.config.mac.hardenedRuntime, true);
   assert.equal(distribution.config.mac.notarize, true);
   assert.equal(distribution.config.mac.strictVerify, true);
+  assert.equal(typeof distribution.config.afterSign, "function");
+  assert.ok(distribution.config.dmg.contents.some((item) =>
+    item.type === "file" && item.path?.endsWith("Uninstall ChatGPT Desktop Community.app")));
   assert.deepEqual(
     distribution.config.mac.binaries.map((entry) => entry.split("/").at(-1)),
     [
@@ -120,6 +123,8 @@ test("release workflow signs, verifies, and cleans macOS credentials", async () 
     /node scripts\/verify-macos-release\.mjs --target=darwin-universal/,
   );
   assert.match(workflow, /Remove macOS signing material/);
+  assert.ok(workflow.includes("/uninstaller/*.exe"));
+  assert.ok(workflow.includes("/uninstaller/*.zip"));
   assert.doesNotMatch(
     workflow,
     /CSC_IDENTITY_AUTO_DISCOVERY:\s*["']?false/,

@@ -82,6 +82,8 @@ jobs:
             release/${{ matrix.target }}/*.zip
             release/${{ matrix.target }}/*.blockmap
             release/${{ matrix.target }}/*.yml
+            release/${{ matrix.target }}/uninstaller/*.exe
+            release/${{ matrix.target }}/uninstaller/*.zip
           if-no-files-found: error
 
       - name: Remove macOS signing material

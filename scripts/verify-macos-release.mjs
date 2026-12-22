@@ -62,20 +62,7 @@ function verifySignedBinary(binaryPath) {
   run("codesign", ["--verify", "--strict", "--verbose=2", binaryPath]);
 }
 
-function verifyMacosRelease() {
-  if (process.platform !== "darwin") {
-    throw new Error("macOS release verification must run on macOS");
-  }
-
-  const target = targetFromArguments(process.argv.slice(2));
-  const outputDirectory = path.join(repoRoot, "release", target);
-  const appDirectory = path.join(outputDirectory, "mac-universal");
-  const appPath = exactlyOne(
-    appDirectory,
-    (entry) => entry.endsWith(".app"),
-    "packaged application",
-  );
-
+function verifyApplication(appPath) {
   run("codesign", ["--verify", "--deep", "--strict", "--verbose=2", appPath]);
   const signature = run("codesign", ["-dv", "--verbose=4", appPath]);
   if (!/^Authority=Developer ID Application:/m.test(signature)) {
@@ -90,6 +77,27 @@ function verifyMacosRelease() {
 
   run("spctl", ["--assess", "--type", "execute", "--verbose=4", appPath]);
   run("xcrun", ["stapler", "validate", appPath]);
+}
+
+function verifyMacosRelease() {
+  if (process.platform !== "darwin") {
+    throw new Error("macOS release verification must run on macOS");
+  }
+
+  const target = targetFromArguments(process.argv.slice(2));
+  const outputDirectory = path.join(repoRoot, "release", target);
+  const appDirectory = path.join(outputDirectory, "mac-universal");
+  const appPath = exactlyOne(
+    appDirectory,
+    (entry) => entry.endsWith(".app"),
+    "packaged application",
+  );
+
+  verifyApplication(appPath);
+  const tools = path.join(outputDirectory, "uninstaller");
+  const helper = exactlyOne(tools, (entry) => entry.endsWith(".app"), "uninstaller");
+  verifyApplication(helper);
+  run("unzip", ["-tq", exactlyOne(tools, (entry) => entry.endsWith(".zip"), "uninstaller ZIP")]);
 
   for (const binary of runtimeBinaries) {
     verifySignedBinary(
