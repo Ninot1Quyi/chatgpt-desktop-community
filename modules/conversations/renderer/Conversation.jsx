@@ -15,8 +15,8 @@ import { ItemView, PlanWidget, ApprovalCard, TurnActionRow, TurnDiffCard } from 
 import { ActivityDisclosure, Menu, Dialog, IconButton, Spinner } from "@app/components/ui.jsx";
 import { IconBranch, IconFolder, IconMore, IconChevronRight, IconChevronDown, IconX, IconFile, IconTerminal, IconGlobe, IconSparkle, IconFolderFilled, IconDots21, IconHeaderSidebar, IconHeaderOutputs, IconHeaderPanelBottom, IconHeaderChevronDown, IconCmdGoal, IconBookOpen, IconCodeSearching, IconEditFiles, IconGoalEdit, IconGoalPause, IconGoalResume, IconGoalTrash, IconGoalChevron, IconListFiles, IconMcpSource, IconRunCommand, IconWebSearch, IconClaude, IconKimi, LucideIcon } from "@app/components/icons.jsx";
 import { panelHook } from "@app/lib/panelHook.js";
+import { runtimeMeta } from "@modules/agent-runtimes";
 import { usePanelStore } from "@modules/workspace-panels/state";
-import { CodexMark } from "@app/components/icons.jsx";
 import {
   revealInFileManager,
   showInFileManager,
@@ -65,7 +65,7 @@ export default function Conversation() {
               </>
             ) : (
               <>
-                <CodexMark size={56} className="text-(--fg) opacity-[0.24]" />
+                <NewChatMark />
                 <div className="mt-5 text-center text-[1.75rem] leading-9 font-medium">
                   {t("What should we build in {project}?", {
                     project: matchProjectName(gs, threadCwdOf(conv)) || basename(threadCwdOf(conv)) || t("this folder"),
@@ -98,6 +98,7 @@ export function ConversationHeaderContent() {
 
 function ThreadHeaderContent() {
   const t = useT();
+  const alias = useStore((s) => s.sidebarEdits.threadNames[s.activeThreadId]);
   const thread = useStore((s) => {
     const id = s.activeThreadId;
     return id ? s.conversations[id]?.thread || s.threads.find((t) => t.id === id) : null;
@@ -114,7 +115,7 @@ function ThreadHeaderContent() {
                 ? <IconKimi size={16} className="text-[#7777e8]" />
                 : <IconFolderFilled size={16} className="text-(--fg-secondary)" />}
           </span>
-          <div className="max-w-[20rem] truncate text-[0.875rem] font-medium">{thread?.name || t("New chat")}</div>
+          <div className="max-w-[20rem] truncate text-[0.875rem] font-medium">{alias || thread?.name || t("New chat")}</div>
           {(thread?.source === "claude" || thread?.source === "kimi") && (
             <span className={cx(
               "shrink-0 rounded-full px-1.5 py-0.5 text-[0.625rem]",
@@ -965,13 +966,16 @@ function MessageRail({ turns }) {
   if (ids.length < 2) return null;
   const reply = entry?.turn.items.findLast((item) => item.type === "agentMessage" && item.text?.trim());
   return (
-    <nav className="absolute top-1/2 left-4 z-20 -translate-y-1/2">
+    <nav
+      className="message-rail absolute top-1/2 z-20 -translate-y-1/2"
+      style={{ height: rem(ids.length * 10) }}
+    >
       <RailMarkers ids={ids} hovered={hovered} setHovered={setHovered} />
       {entry && (
         <div
-          className="pointer-events-none absolute left-9 w-80 -translate-y-1/2 select-none rounded-[0.9375rem] p-2 text-left backdrop-blur-[0.125rem]"
+          className="pointer-events-none absolute left-full w-80 -translate-y-1/2 select-none rounded-[0.9375rem] p-2 text-left backdrop-blur-[0.125rem]"
           style={{
-            top: rem(hovered * 10 + 5),
+            top: `${((hovered + 0.5) / ids.length) * 100}%`,
             background: "color-mix(in srgb, var(--surface-raised) 95%, transparent)",
             boxShadow: "0 0 0 0.03125rem rgb(26 28 31 / 0.08), 0 0.5rem 1rem -0.25rem rgb(0 0 0 / 0.12)",
           }}
@@ -991,18 +995,18 @@ function MessageRail({ turns }) {
   );
 }
 
-// Only the preview needs reply text. The markers depend on user IDs and hover.
+// Equal rows keep every message reachable when the rail hits its height limit.
 const RailMarkers = React.memo(function RailMarkers({ ids, hovered, setHovered }) {
   const [current, setSelected] = useState(null);
   const scales = [1, 0.76924, 0.53848, 0.38464, 0.2308];
   return (
-    <div className="flex max-h-[70vh] w-9 flex-col overflow-y-auto">
+    <div className="grid h-full auto-rows-fr">
       {ids.map((id, i) => (
         <button
           key={id ?? i}
           aria-current={i === current ? "true" : undefined}
           aria-label={`Jump to user message ${i + 1}`}
-          className="group/navigation-row flex h-2.5 w-9 shrink-0 items-center"
+          className="flex min-h-0 w-full min-w-0 items-center"
           onMouseEnter={() => setHovered(i)}
           onMouseLeave={() => setHovered(null)}
           onClick={() => {
@@ -1011,23 +1015,21 @@ const RailMarkers = React.memo(function RailMarkers({ ids, hovered, setHovered }
             el?.scrollIntoView({ behavior: "smooth", block: "start" });
           }}
         >
-          <span className="flex h-0.5 w-[1.875rem] items-center">
-            <span
-              className={cx(
-                "h-0.5 w-[1.625rem] origin-left transition-[transform,background-color,opacity]",
-                i === hovered
-                  ? "bg-(--fg) opacity-100"
-                  : i === current
-                    ? "bg-(--fg) opacity-60"
-                    : "bg-(--fg-tertiary) opacity-40",
-              )}
-              style={{
-                transform: `scaleX(${hovered == null
-                  ? scales.at(-1)
-                  : scales[Math.min(Math.abs(i - hovered), scales.length - 1)]})`,
-              }}
-            />
-          </span>
+          <span
+            className={cx(
+              "h-0.5 w-[1.625rem] origin-left transition-[transform,background-color,opacity]",
+              i === hovered
+                ? "bg-(--fg) opacity-100"
+                : i === current
+                  ? "bg-(--fg) opacity-60"
+                  : "max-h-[50%] bg-(--fg-tertiary) opacity-40",
+            )}
+            style={{
+              transform: `scaleX(${hovered == null
+                ? scales.at(-1)
+                : scales[Math.min(Math.abs(i - hovered), scales.length - 1)]})`,
+            }}
+          />
         </button>
       ))}
     </div>
@@ -1504,8 +1506,7 @@ function GoalDialog({ open, goal }) {
 }
 
 // ---------------------------------------------------------------------------
-// Home screen: dimmed Codex mark + prompt + suggestion cards centered in the
-// middle area; the composer is anchored at the bottom (reference layout).
+// New chat home screen.
 // ---------------------------------------------------------------------------
 // Match a cwd to a known project's display name (longest rootPath wins).
 // Returns null outside every project — the reference home then drops the
@@ -1525,6 +1526,15 @@ function matchProjectName(gs, cwd) {
   return best?.name || null;
 }
 
+function NewChatMark() {
+  const runtime = useStore((s) => s.runtime);
+  const agent = runtimeMeta(runtime) ?? runtimeMeta("codex");
+  return agent.icon(56, cx(
+    agent.id === "codex" && "text-(--fg)!",
+    agent.id === "claude" ? "opacity-40" : "opacity-[0.24]",
+  ));
+}
+
 function Home() {
   const t = useT();
   const cwd = useStore((s) => s.cwd);
@@ -1534,12 +1544,12 @@ function Home() {
   useEffect(() => {
     let live = true;
     setHasGit(false);
-    if (!cwd) return undefined;
+    if (!cwd || !project) return undefined;
     api.rpc("command/exec", { command: ["git", "rev-parse", "--is-inside-work-tree"], cwd, timeoutMs: 8000 })
       .then((r) => { if (live) setHasGit(String(r?.stdout ?? "").trim() === "true"); })
       .catch(() => {});
     return () => { live = false; };
-  }, [cwd]);
+  }, [cwd, project]);
   // reference rules: a matched project always puts its name in the heading;
   // git projects say "build in", anything else "work on"
   const projectMarker = "\u0000project\u0000";
@@ -1563,74 +1573,15 @@ function Home() {
   );
   return (
     <div className="relative flex min-h-0 w-full flex-1 flex-col overflow-y-auto">
-      <div className="flex min-h-0 w-full flex-1 flex-col pt-6">
-        <div className="flex min-h-fit grow basis-0 items-end justify-center pb-24">
-          <div className="relative mx-auto flex w-full min-w-0 justify-center px-5">
-            <div className="flex min-h-28 w-full items-end justify-center">
-              <div className="flex w-full flex-col items-center gap-6">
-                <CodexMark size={56} className="text-(--fg) opacity-[0.24]" />
-                <div className="flex max-w-full min-w-0 items-end justify-center whitespace-pre-wrap text-center text-[1.75rem] leading-[2.1rem] font-normal select-none">
-                  <span className="inline-block max-w-full">{title}</span>
-                </div>
-              </div>
-            </div>
-            <div
-              className="absolute inset-x-[1.8125rem] top-full mt-8 min-w-0"
-              style={{ containerType: "inline-size" }}
-            >
-              <HomeSuggestions />
-            </div>
-          </div>
+      <div className="my-auto flex shrink-0 flex-col items-center gap-6 px-5 py-6">
+        <NewChatMark />
+        <div className="max-w-full whitespace-pre-wrap text-center text-[1.75rem] leading-[2.1rem] font-normal select-none">
+          {title}
         </div>
-        <div className="flex min-h-fit min-w-0 shrink-0 grow basis-0 flex-col justify-end">
-          <div className="mx-auto w-full max-w-[48rem] px-4 pb-4">
-            <Composer centered />
-          </div>
-        </div>
+      </div>
+      <div className="mx-auto w-full max-w-[48rem] shrink-0 px-4 pb-4">
+        <Composer centered />
       </div>
     </div>
   );
 }
-
-function HomeSuggestions() {
-  const show = useStore((s) => s.ui.suggestedPrompts !== false);
-  return show ? <SuggestionCards /> : null;
-}
-
-// Starter suggestions, like the reference home screen. Clicking one seeds
-// the composer with a matching prompt.
-function SuggestionCards() {
-  const t = useT();
-  const sendMessage = useStore((s) => s.sendMessage);
-  const cards = [
-    { icon: <IconTelescope />, color: "#0169cc", text: "Explore and understand code", prompt: "Explore this repository and explain how it works: architecture, key modules, and entry points." },
-    { icon: <IconHammer />, color: "#b06dff", text: "Build a new feature, app, or tool", prompt: "Help me build something new in this project. Ask what I want to make, then plan and implement it." },
-    { icon: <IconReviewCheck />, color: "#40c977", text: "Review code and suggest changes", prompt: "Review the recent changes and the most important files in this project. Suggest concrete improvements." },
-    { icon: <IconBug />, color: "#fb6a22", text: "Fix issues and failures", prompt: "Find likely bugs in this project (failing tests, obvious defects, error-prone code) and propose minimal fixes." },
-  ];
-  return (
-    <div className="home-suggestion-grid mt-1 grid gap-3">
-      {cards.map((c) => (
-        <button
-          key={c.text}
-          className="flex h-full min-h-[6.5rem] w-full min-w-0 flex-col rounded-[1.25rem] bg-(--surface) px-4 py-3 text-left shadow-[0_0_0_0.5px_var(--border-heavy),0_2px_4px_-1px_rgb(0_0_0/0.1)] outline-none transition-colors hover:bg-(--surface-hover)"
-          onClick={() => sendMessage(c.prompt)}
-        >
-          <span className="flex h-6 w-full items-center justify-between gap-2">
-            <span className="flex size-6 shrink-0 items-center justify-start" style={{ color: c.color }}>
-              {c.icon}
-            </span>
-          </span>
-          <span className="mt-auto flex min-h-10 w-full flex-col justify-end">
-            <span className="text-[0.8125rem] leading-5 font-medium text-(--fg)">{t(c.text)}</span>
-          </span>
-        </button>
-      ))}
-    </div>
-  );
-}
-
-const IconTelescope = () => <LucideIcon name="Telescope" size={18} />;
-const IconHammer = () => <LucideIcon name="Hammer" size={18} />;
-const IconReviewCheck = () => <LucideIcon name="ListChecks" size={18} />;
-const IconBug = () => <LucideIcon name="Bug" size={18} />;

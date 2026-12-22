@@ -10,6 +10,7 @@ import {
   createThreadProjectAssignmentPatch,
   mostRecentThreadId,
   sameNavLocation,
+  sidebarExpandedRuntime,
   sidebarRuntimeOrder,
   togglePinnedId,
 } from "./state.js";
@@ -33,26 +34,67 @@ test("archives use original records, skip missing pages and never merge IDs acro
     claudeHistoryList: async () => ({ sessions: [{ id: "claude:same" }, { id: "kimi:other" }] }),
     kimiHistoryList: async () => ({ sessions: [{ id: "kimi:same" }] }),
   };
-  const result = await archivedHistory(api, {
+  const entries = {
     same: "archived", removed: "removed", missing: "archived",
     "claude:same": "archived", "kimi:same": "removed", "kimi:other": "archived",
-  });
+  };
+  const result = await archivedHistory(api, entries, "codex");
   assert.equal(result.failed, false);
-  assert.deepEqual(result.rows.map((row) => row.id).sort(), ["claude:same", "native", "same"]);
+  assert.deepEqual(result.rows.map((row) => row.id).sort(), ["native", "same"]);
   assert.equal(result.rows.find((row) => row.id === "native").nativeArchive, true);
   assert.equal(result.rows.find((row) => row.id === "same").nativeArchive, false);
+  const claude = await archivedHistory(api, entries, "claude");
+  assert.deepEqual(claude.rows.map((row) => row.id), ["claude:same"]);
+  const kimi = await archivedHistory(api, entries, "kimi");
+  assert.deepEqual(kimi.rows, []);
 });
 
-function createHarness(initial = {}) {
+test("opening Kimi archives only reads Kimi and never trusts another provider's flags", async () => {
+  const calls = [];
+  const api = {
+    rpc: () => calls.push("codex"),
+    claudeHistoryList: () => calls.push("claude"),
+    kimiHistoryList: async () => {
+      calls.push("kimi");
+      return { sessions: [{ id: "kimi:a", nativeArchive: true }, { id: "claude:a" }] };
+    },
+  };
+  const entries = { a: "archived", "claude:a": "archived", "kimi:a": "archived" };
+  const { rows } = await archivedHistory(api, entries, "kimi");
+  assert.deepEqual(calls, ["kimi"]);
+  assert.deepEqual(rows.map((row) => [row.id, row.nativeArchive]), [["kimi:a", false]]);
+  await archivedHistory(api, {}, "kimi");
+  assert.deepEqual(calls, ["kimi"]);
+});
+
+test("leaving a large archive stops paging after the first visible results", async () => {
+  const controller = new AbortController();
+  const calls = [];
+  const api = { rpc: async (_, options) => {
+    calls.push(options);
+    return { data: [{ id: "first" }], nextCursor: "next" };
+  } };
+  const result = await archivedHistory(api, {}, "codex", {
+    signal: controller.signal,
+    onPreview: () => controller.abort(),
+  });
+  assert.equal(calls.length, 1);
+  assert.equal(result.rows[0].id, "first");
+});
+
+function createHarness(initial = {}, api) {
   let state;
   const get = () => state;
   const set = (patch) => {
     const next = typeof patch === "function" ? patch(state) : patch;
     state = { ...state, ...next };
   };
-  const slice = createProjectsNavigationState(set, get);
+  const slice = createProjectsNavigationState(set, get, api);
   state = {
     activeThreadId: null,
+    kimiThreads: [],
+    claudeThreads: [],
+    conversations: {},
     ui: { navView: "chats" },
     setUi(patch) {
       set((s) => ({ ui: { ...s.ui, ...patch } }));
@@ -66,6 +108,55 @@ function createHarness(initial = {}) {
   };
   return { get: () => state };
 }
+
+test("archiving the active chat keeps a non-favorite agent open while clearing the selection", async () => {
+  for (const runtime of ["kimi", "claude", "codex"]) {
+    const prefix = runtime === "codex" ? "" : `${runtime}:`;
+    const list = runtime === "codex" ? "threads" : `${runtime}Threads`;
+    const id = prefix + "current";
+    const other = prefix + "other";
+    const entries = {};
+    let revision = 0;
+    const h = createHarness({
+      runtime,
+      favoriteRuntimeIds: [runtime === "codex" ? "kimi" : "codex"],
+      [list]: [{ id }, { id: other }],
+      toast(message, type) {
+        if (type === "error") assert.fail(message);
+      },
+    }, {
+      async chatHistorySet(key, status) {
+        entries[key] = status;
+        return { entries: { ...entries }, revision: ++revision };
+      },
+    });
+    assert.equal(sidebarExpandedRuntime(h.get()), null);
+    h.get().openThread(id);
+    const selected = sidebarExpandedRuntime(h.get());
+    assert.equal(selected, runtime);
+    assert.ok(await h.get().archiveThread(other));
+    assert.equal(h.get().activeThreadId, id);
+    assert.equal(sidebarExpandedRuntime(h.get(), id, selected), selected);
+    assert.ok(await h.get().archiveThread(id));
+    assert.equal(h.get().activeThreadId, null);
+    assert.equal(sidebarExpandedRuntime(h.get(), id, selected), runtime);
+  }
+});
+
+test("archiving respects manual browsing and collapse, while ordinary navigation follows selection", () => {
+  const h = createHarness({ runtime: "kimi", favoriteRuntimeIds: ["codex"] });
+  h.get().openThread("kimi:a");
+  h.get().forgetSourceChat("kimi:a");
+  for (const expanded of [null, "claude", "kimi"]) {
+    assert.equal(sidebarExpandedRuntime(h.get(), "kimi:a", expanded), expanded);
+  }
+  h.get().openThread("kimi:b");
+  const next = sidebarExpandedRuntime(h.get(), null, "claude");
+  assert.equal(next, "kimi");
+  h.get().openNavLocation({ type: "view", navView: "chats" });
+  assert.equal(sidebarExpandedRuntime(h.get(), "kimi:b", next), null);
+  assert.equal(sidebarExpandedRuntime({ ...h.get(), favoriteRuntimeIds: [] }), "kimi");
+});
 
 test("navigation locations compare by page or thread identity", () => {
   assert.equal(

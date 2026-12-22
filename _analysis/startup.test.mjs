@@ -5,15 +5,21 @@ import { runInNewContext } from "node:vm";
 import { buildSync } from "esbuild";
 import { rendererAliases, resolveTarget } from "../build/targets.mjs";
 
-const bundle = buildSync({
+const { metafile, outputFiles } = buildSync({
   entryPoints: ["renderer/src/store.js"],
   alias: rendererAliases(resolveTarget("win32-x64")),
   bundle: true,
+  metafile: true,
   write: false,
   platform: "node",
   packages: "external",
   loader: { ".css": "empty", ".svg": "empty" },
-}).outputFiles[0].text;
+});
+
+test("hot updates to renderer components cannot invalidate the initialized store", () => {
+  const components = Object.keys(metafile.inputs).filter((file) => file.endsWith(".jsx"));
+  assert.deepEqual(components, []);
+});
 
 function createStore(request, overrides = {}, localStorage) {
   const module = { exports: {} };
@@ -24,7 +30,7 @@ function createStore(request, overrides = {}, localStorage) {
     prefsWrite: async () => {},
     ...overrides,
   };
-  runInNewContext(bundle, {
+  runInNewContext(outputFiles[0].text, {
     module,
     require: createRequire(import.meta.url),
     window: { codexBridge },
@@ -34,6 +40,33 @@ function createStore(request, overrides = {}, localStorage) {
   });
   return module.exports.useStore;
 }
+
+test("sidebar edits and pins persist locally without patching the source agent's project file", async () => {
+  const saved = new Map();
+  const storage = {
+    getItem: (key) => saved.get(key) ?? null,
+    setItem: (key, value) => saved.set(key, value),
+  };
+  const writes = [];
+  const boot = () => createStore(() => writes.push("rpc"), { gsPatch: () => writes.push("gs") }, storage);
+  const state = boot().getState();
+  state.togglePinnedThread("claude:1");
+  state.togglePinnedProjectId("a");
+  state.setSidebarEdit("projectNames", "a", "Local title");
+  state.setSidebarEdit("moves", "claude:1", { id: "claude:other" });
+  state.setSidebarEdit("hiddenProjects", "a", true);
+  await state.renameThread("claude:1", "Local name");
+  const reloaded = boot().getState();
+  assert.equal(reloaded.pinnedThreadIds[0], "claude:1");
+  assert.equal(reloaded.pinnedProjectIds[0], "a");
+  assert.equal(reloaded.sidebarEdits.projectNames.a, "Local title");
+  assert.equal(reloaded.sidebarEdits.threadNames["claude:1"], "Local name");
+  assert.equal(reloaded.sidebarEdits.moves["claude:1"].id, "claude:other");
+  assert.equal(reloaded.sidebarEdits.hiddenProjects.a, true);
+  reloaded.setSidebarEdit("hiddenProjects", "a", null);
+  assert.equal(boot().getState().sidebarEdits.hiddenProjects.a, undefined);
+  assert.deepEqual(writes, []);
+});
 
 test("multiple favorite agents survive a reload independently of drag order and chat selection", () => {
   const saved = new Map();
@@ -116,6 +149,36 @@ test("late model catalogs respect the selected provider and the latest refresh",
   assert.equal(state.modelsByRuntime.codex[0].model, "new");
   assert.equal(state.runtime, "claude");
   assert.equal(state.model, "claude-model");
+});
+
+test("a delayed external catalog cannot undo a successful retry or a model switch", async () => {
+  const first = Promise.withResolvers();
+  const second = Promise.withResolvers();
+  const requests = [first, second];
+  const store = createStore(async () => ({ data: [{ model: "gpt" }] }), {
+    agentRuntimeCatalog: () => requests.shift().promise,
+  });
+  store.setState({
+    runtime: "kimi",
+    model: "k3",
+    externalAuth: { kimi: { loggedIn: true }, claude: { loggedIn: true } },
+  });
+  const state = store.getState();
+  const startup = state.refreshRuntimeCatalog();
+  const retry = state.refreshRuntimeCatalog();
+  second.resolve({
+    kimi: { available: true, models: [{ model: "k3" }] },
+    claude: { available: true, models: [{ model: "sonnet" }] },
+  });
+  await retry;
+  assert.equal(state.setModel("sonnet", "claude"), true);
+  first.resolve({ kimi: { available: false, models: [] } });
+  await startup;
+  await state.refreshCodexModels();
+  assert.equal(store.getState().runtime, "claude");
+  assert.equal(store.getState().model, "sonnet");
+  assert.equal(state.setModel("gpt", "codex"), true);
+  assert.equal(state.setModel("k3", "kimi"), true);
 });
 
 test("streaming preserves history and unchanged item identities for memoized message rows", () => {

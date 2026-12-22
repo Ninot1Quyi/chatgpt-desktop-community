@@ -67,7 +67,11 @@ test("settings link only to supported sections and the external account page", (
   assert.match(settings, /api\.openExternal\("https:\/\/chatgpt\.com\/#settings"\)/);
   assert.doesNotMatch(navigation, /id: "(experiments|pets|appshots|browser|computer|git|environments|worktrees)"/);
   assert.doesNotMatch(settings, /settings\.openDestination|thread\/delete/);
-  assert.match(settings, /thread\/unarchive/);
+  const history = read("modules/settings/renderer/sections/HistorySection.jsx");
+  assert.match(history, /thread\/unarchive/);
+  assert.doesNotMatch(history, /thread\/delete/);
+  assert.ok(ids.includes("archived") && ids.includes("removed-projects"));
+  assert.doesNotMatch(read("modules/projects-navigation/renderer/Sidebar.jsx"), /Restore removed projects|canRestore/);
 });
 
 test("settings keep the connected controls without their inactive preferences", () => {

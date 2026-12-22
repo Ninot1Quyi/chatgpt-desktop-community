@@ -8,7 +8,8 @@ import { cx } from "@app/lib/cx.js";
 import { useT } from "@app/i18n.jsx";
 import { basename } from "@app/lib/time.js";
 import { cssPixelsToRem, rem } from "@app/lib/cssUnits.js";
-import { Menu } from "@app/components/ui.jsx";
+import { Menu, Spinner } from "@app/components/ui.jsx";
+import { RUNTIMES } from "@modules/agent-runtimes";
 import { usePanelStore } from "@modules/workspace-panels/state";
 import { loadInstalled } from "@modules/projects-navigation/plugin-rpc";
 import {
@@ -997,27 +998,6 @@ function HomeContextBar() {
   const wrapRef = useRef(null);
 
   useEffect(() => {
-    let alive = true;
-    setBranch(null);
-    if (!cwd) return undefined;
-    api
-      .rpc("command/exec", {
-        command: ["git", "rev-parse", "--abbrev-ref", "HEAD"],
-        cwd,
-        timeoutMs: 8000,
-      })
-      .then((res) => {
-        if (!alive) return;
-        const out = String(res?.stdout ?? res?.output ?? "")
-          .split("\n")[0]
-          .trim();
-        setBranch(out && out !== "HEAD" ? out : null);
-      })
-      .catch(() => {});
-    return () => { alive = false; };
-  }, [cwd]);
-
-  useEffect(() => {
     if (!open) return undefined;
     const onDown = (e) => { if (wrapRef.current && !wrapRef.current.contains(e.target)) setOpen(false); };
     const onKey = (e) => { if (e.key === "Escape") setOpen(false); };
@@ -1044,6 +1024,28 @@ function HomeContextBar() {
     }
     return best?.p || null;
   }, [gs, cwd]);
+
+  const projectCwd = project ? cwd : null;
+  useEffect(() => {
+    let alive = true;
+    setBranch(null);
+    if (!projectCwd) return undefined;
+    api
+      .rpc("command/exec", {
+        command: ["git", "rev-parse", "--abbrev-ref", "HEAD"],
+        cwd: projectCwd,
+        timeoutMs: 8000,
+      })
+      .then((res) => {
+        if (!alive) return;
+        const out = String(res?.stdout ?? res?.output ?? "")
+          .split("\n")[0]
+          .trim();
+        setBranch(out && out !== "HEAD" ? out : null);
+      })
+      .catch(() => {});
+    return () => { alive = false; };
+  }, [projectCwd]);
 
   const projects = useMemo(
     () => Object.entries(gs?.["local-projects"] || {})
@@ -1471,16 +1473,16 @@ function ModelChip() {
   const modelName = rawModelName.replace(/^Claude\s+/i, "");
   const chipName = `${providerName} · ${modelName}`;
   const locked = !!activeThreadId && !activeThreadId.startsWith("local-thread:");
-  const modelGroups = ["codex", "claude", "kimi"]
-    .filter((id) => (!locked || id === runtime)
-      && connected[id]
-      && runtimeCatalog[id]?.available !== false
-      && (modelsByRuntime[id] || []).length > 0)
-    .map((id) => ({
+  const modelGroups = open ? RUNTIMES
+    .filter(({ id }) => (!locked || id === runtime) && connected[id])
+    .map(({ id, label }) => ({
       id,
-      label: id === "claude" ? "Claude Code" : id === "kimi" ? "Kimi Code" : "Codex",
-      models: modelsByRuntime[id] || [],
-    }));
+      label,
+      source: id === "codex" ? "codex" : "external",
+      models: runtimeCatalog[id]?.available === false
+        ? []
+        : (modelsByRuntime[id] || []).filter((m) => !m.hidden),
+    })) : [];
 
   React.useLayoutEffect(() => {
     const el = ref.current;
@@ -1544,6 +1546,19 @@ function ModelMenu({ anchor, onClose, models, modelGroups, runtime, current, mod
   const t = useT();
   const ref = useRef(null);
   const [fly, setFly] = useState(null); // {kind, topViewport}
+  const [refreshing, setRefreshing] = useState({});
+  const refreshModels = async (source) => {
+    const state = useStore.getState();
+    setRefreshing((s) => ({ ...s, [source]: true }));
+    try {
+      if (source === "codex") await state.refreshCodexModels();
+      else await state.refreshRuntimeCatalog();
+    } catch {
+      state.toast(t("Could not load this list."), "error");
+    } finally {
+      setRefreshing((s) => ({ ...s, [source]: false }));
+    }
+  };
   const closeTimer = useRef(null);
   const W = 224;
   const position = () => {
@@ -1653,12 +1668,26 @@ function ModelMenu({ anchor, onClose, models, modelGroups, runtime, current, mod
         >
           {fly.kind === "model" && (
             <>
+              {!modelGroups.length && (
+                <div className="px-2 py-1 text-[0.8125rem] text-(--fg-tertiary)">{t("Unavailable")}</div>
+              )}
               {modelGroups.map((group) => (
                 <div key={group.id}>
                   <div className="flex items-center justify-between px-2 pb-1 pt-2 text-[0.6875rem] font-medium uppercase tracking-wide text-(--fg-faint)">
                     <span>{group.label}</span>
+                    {!group.models.length && (
+                      <button
+                        role="menuitem"
+                        className="flex items-center gap-1 rounded px-1 text-[0.8125rem] text-(--fg-secondary) hover:bg-(--sidebar-row-active)"
+                        disabled={refreshing[group.source]}
+                        onClick={() => refreshModels(group.source)}
+                      >
+                        {refreshing[group.source] && <Spinner size={12} />}
+                        {t("Retry")}
+                      </button>
+                    )}
                   </div>
-                  {group.models.filter((m) => !m.hidden).map((m) => (
+                  {group.models.map((m) => (
                     <FlyOption
                       key={`${group.id}:${m.model}`}
                       label={shortModelName(m.displayName || m.model)}
@@ -1710,7 +1739,7 @@ function FlyPanel({ kind, anchorTop, containerTop, containerLeft, containerWidth
   const [h, setH] = useState(0);
   React.useLayoutEffect(() => {
     setH(ref.current?.offsetHeight || 0);
-  }, [kind]);
+  }, [kind, children]);
   // place to the right unless it would overflow the window's right edge
   const rightFits = containerLeft + containerWidth + 1 + width <= window.innerWidth - 8;
   const left = rightFits ? containerWidth + 1 : -width - 1;

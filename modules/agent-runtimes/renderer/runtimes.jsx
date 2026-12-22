@@ -6,20 +6,21 @@
 //   1. add its store slices (`<id>Threads`, `<id>ThreadsLoading`,
 //      `<id>ThreadsError`, `<id>ConfigDir`) plus a `load<Id>Threads` action
 //      in store.js;
-//   2. add one entry below.
+//   2. register its ID in state.js and add its presentation below.
 // Sidebar, Settings, and search pick it up with no further changes.
 import React from "react";
 import { cx } from "@app/lib/cx.js";
 import { CodexMark, IconClaude, IconKimi } from "@app/components/icons.jsx";
+import { RUNTIME_IDS } from "./state.js";
 
-export const RUNTIMES = [
-  {
-    id: "codex",
+export { RUNTIME_IDS };
+
+const metadata = {
+  codex: {
     label: "Codex",
     icon: (size = 14, className) => <CodexMark size={size} className={cx("text-(--fg-secondary)", className)} />,
   },
-  {
-    id: "claude",
+  claude: {
     label: "Claude Code",
     icon: (size = 14, className) => <IconClaude size={size} className={cx("text-[#d97757]", className)} />,
     // store slices backing this source (see store.js)
@@ -31,8 +32,7 @@ export const RUNTIMES = [
     },
     loaderName: "loadClaudeThreads",
   },
-  {
-    id: "kimi",
+  kimi: {
     label: "Kimi Code",
     icon: (size = 14, className) => <IconKimi size={size} className={className} />,
     stateKeys: {
@@ -43,9 +43,9 @@ export const RUNTIMES = [
     },
     loaderName: "loadKimiThreads",
   },
-];
+};
 
-export const RUNTIME_IDS = RUNTIMES.map((r) => r.id);
+export const RUNTIMES = RUNTIME_IDS.map((id) => ({ id, ...metadata[id] }));
 
 // Sources with their own history store slices (everything except Codex).
 export const EXTERNAL_RUNTIMES = RUNTIMES.filter((r) => r.stateKeys);

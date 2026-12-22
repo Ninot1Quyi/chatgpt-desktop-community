@@ -102,6 +102,15 @@ export function sidebarRuntimeOrder(order, favorites) {
   ];
 }
 
+// Hiding the active chat clears the conversation, but it is not navigation.
+// Keep the group the user was browsing, including an explicit manual collapse.
+export function sidebarExpandedRuntime(state, previousThreadId, expandedRuntime) {
+  const { activeThreadId, archivedView, runtime, favoriteRuntimeIds } = state;
+  if (archivedView) return "codex";
+  if (previousThreadId && !activeThreadId && state.isChatHidden(previousThreadId)) return expandedRuntime;
+  return activeThreadId || !favoriteRuntimeIds.length ? runtime : null;
+}
+
 export function togglePinnedId(ids, id) {
   if (!id) return ids || [];
   const current = Array.isArray(ids) ? ids : [];

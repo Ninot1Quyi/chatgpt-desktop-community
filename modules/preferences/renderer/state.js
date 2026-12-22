@@ -3,6 +3,7 @@ import * as api from "@app/api.js";
 export const PREF_KEYS = Object.freeze({
   runtimeOrder: "community.runtimeOrder",
   favoriteRuntimeIds: "community.favoriteRuntimeIds",
+  sidebarEdits: "community.sidebarEdits",
   pinnedThreadIds: "community.pinnedThreadIds",
   pinnedProjectIds: "community.pinnedProjectIds",
   pinnedProjectPaths: "community.pinnedProjectPaths",
@@ -62,6 +63,15 @@ export function normalizeRuntimeOrder(order, runtimeIds) {
   return [...new Set([...normalizeRuntimeIds(order, runtimeIds), ...runtimeIds])];
 }
 
+export function normalizeSidebarEdits(value) {
+  const edits = {};
+  for (const key of ["projectNames", "threadNames", "hiddenProjects", "moves"]) {
+    const map = value?.[key];
+    edits[key] = map && typeof map === "object" && !Array.isArray(map) ? map : {};
+  }
+  return edits;
+}
+
 export function createPreferencesSlice(set, get, {
   externalProjectId,
   isProjectPathInside,
@@ -73,6 +83,7 @@ export function createPreferencesSlice(set, get, {
   return {
     runtimeOrder: normalizeRuntimeOrder(storedWithLegacy("runtimeOrder", runtimeIds), runtimeIds),
     favoriteRuntimeIds: normalizeRuntimeIds(stored(PREF_KEYS.favoriteRuntimeIds, []), runtimeIds),
+    sidebarEdits: normalizeSidebarEdits(stored(PREF_KEYS.sidebarEdits, null)),
     pinnedThreadIds: storedWithLegacy("pinnedThreadIds", []),
     pinnedProjectIds: storedWithLegacy("pinnedProjectIds", []),
     pinnedProjectPaths: storedWithLegacy("pinnedProjectPaths", []),
@@ -82,6 +93,23 @@ export function createPreferencesSlice(set, get, {
       || hasStored(LEGACY_PREF_KEYS.pinnedThreadIds)
       || hasStored(LEGACY_PREF_KEYS.pinnedProjectIds)
       || hasStored(LEGACY_PREF_KEYS.pinnedProjectPaths),
+
+    setSidebarEdit(key, id, value) {
+      const edits = get().sidebarEdits;
+      if (!id || !Object.hasOwn(edits, key)) return;
+      const entries = { ...edits[key] };
+      if (value == null) delete entries[id];
+      else entries[id] = value;
+      const sidebarEdits = { ...edits, [key]: entries };
+      set({ sidebarEdits });
+      persist(PREF_KEYS.sidebarEdits, sidebarEdits);
+    },
+
+    setPinOrder(key, ids) {
+      if (key !== "pinnedThreadIds" && key !== "pinnedProjectIds") return;
+      set({ [key]: ids });
+      persist(PREF_KEYS[key], ids);
+    },
 
     togglePinnedProject(cwd, requestedRuntime = null) {
       if (!cwd) return;
@@ -125,8 +153,7 @@ export function createPreferencesSlice(set, get, {
       const next = current.includes(projectId)
         ? current.filter((id) => id !== projectId)
         : [...current, projectId];
-      set({ pinnedProjectIds: next });
-      persist(PREF_KEYS.pinnedProjectIds, next);
+      get().setPinOrder("pinnedProjectIds", next);
     },
 
     togglePinnedThread(threadId) {
@@ -135,8 +162,7 @@ export function createPreferencesSlice(set, get, {
       const next = current.includes(threadId)
         ? current.filter((id) => id !== threadId)
         : [...current, threadId];
-      set({ pinnedThreadIds: next });
-      persist(PREF_KEYS.pinnedThreadIds, next);
+      get().setPinOrder("pinnedThreadIds", next);
     },
 
     toggleFavoriteRuntime(id) {

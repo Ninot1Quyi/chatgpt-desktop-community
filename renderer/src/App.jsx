@@ -389,6 +389,7 @@ function CommandMenu() {
   const open = useStore((state) => state.ui.commandMenuOpen);
   const setUi = useStore((state) => state.setUi);
   const threads = useStore((state) => state.threads);
+  const threadNames = useStore((state) => state.sidebarEdits.threadNames);
   const externalThreads = EXTERNAL_RUNTIMES.map((runtime) =>
     useStore((state) => state[runtime.stateKeys.threads]));
   const openThread = useStore((state) => state.openThread);
@@ -405,7 +406,7 @@ function CommandMenu() {
 
   const filtered = [...threads, ...externalThreads.flat()]
     .filter((thread) => {
-      const text = `${thread.name || ""} ${thread.preview || ""} ${thread.cwd || ""}`;
+      const text = `${threadNames[thread.id] || thread.name || ""} ${thread.preview || ""} ${thread.cwd || ""}`;
       return text.toLowerCase().includes(query.toLowerCase());
     })
     .slice(0, 12);
@@ -486,7 +487,7 @@ function CommandMenu() {
                   ? meta.icon(14, "shrink-0")
                   : <IconChat size={14} className="shrink-0 text-(--fg-tertiary)" />}
                 <span className="truncate">
-                  {thread.name || (thread.preview || "").split("\n")[0] || t("New chat")}
+                  {threadNames[thread.id] || thread.name || (thread.preview || "").split("\n")[0] || t("New chat")}
                 </span>
                 {meta && (
                   <span className="ml-auto shrink-0 text-[0.625rem] text-(--fg-faint)">

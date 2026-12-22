@@ -16,42 +16,51 @@ export function belongsToHistory(thread, runtime) {
 
 // Resolve IDs against the original lists on demand. A local archive must not
 // revive a deleted source session or duplicate a native Codex archive.
-export async function archivedHistory(api, entries) {
-  const local = new Set(Object.keys(entries).filter((id) => entries[id] === "archived"));
+export async function archivedHistory(api, entries, runtime, { signal, onPreview } = {}) {
+  const remaining = new Set(Object.keys(entries).filter((id) =>
+    entries[id] === "archived" && historyRuntime(id) === runtime));
   const rows = new Map();
+  const snapshot = () => [...rows.values()].sort((a, b) => b.updatedAt - a.updatedAt);
+  function add(row, nativeArchive) {
+    if (!nativeArchive && rows.has(row.id)) return;
+    rows.set(row.id, {
+      id: row.id, name: row.name || (row.preview || "").split("\n", 1)[0].trim(),
+      cwd: row.cwd || "", updatedAt: row.updatedAt || 0, nativeArchive,
+    });
+  }
   async function codex(archived) {
-    const remaining = new Set([...local].filter((id) => historyRuntime(id) === "codex"));
     const seen = new Set();
     let cursor;
-    while ((archived || remaining.size) && !seen.has(cursor)) {
+    while (!signal?.aborted && (archived || remaining.size) && !seen.has(cursor)) {
       seen.add(cursor);
       const page = await api.rpc("thread/list", {
         sortKey: "updated_at", archived, limit: 100, useStateDbOnly: true, ...(cursor ? { cursor } : {}),
       });
+      if (signal?.aborted) return;
       for (const row of page?.data || []) {
-        if (historyRuntime(row.id) !== "codex" || entries[row.id] === "removed") continue;
+        if (!row.id || historyRuntime(row.id) !== "codex" || entries[row.id] === "removed") continue;
+        if (row.runtime && row.runtime !== "codex") continue;
+        if (row.source === "kimi" || row.source === "claude") continue;
         if (!archived && (!remaining.has(row.id) || !belongsToHistory(row, "codex"))) continue;
         remaining.delete(row.id);
-        if (archived || !rows.has(row.id)) rows.set(row.id, { ...row, nativeArchive: archived });
+        add(row, archived);
       }
+      if (!cursor && rows.size) onPreview?.(snapshot());
       cursor = page?.nextCursor;
       if (!cursor) break;
     }
   }
-  async function external(runtime, load) {
-    if (![...local].some((id) => historyRuntime(id) === runtime)) return;
-    const result = await load();
+  async function external() {
+    if (!remaining.size || signal?.aborted) return;
+    const result = runtime === "claude" ? await api.claudeHistoryList() : await api.kimiHistoryList();
+    if (signal?.aborted) return;
     for (const row of result.sessions || []) {
-      if (local.has(row.id) && belongsToHistory(row, runtime)) rows.set(row.id, row);
+      if (remaining.has(row.id) && belongsToHistory(row, runtime)) add(row, false);
     }
   }
-  const results = await Promise.allSettled([
-    codex(true), codex(false), external("claude", api.claudeHistoryList), external("kimi", api.kimiHistoryList),
-  ]);
-  return {
-    rows: [...rows.values()].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)),
-    failed: results.some((result) => result.status === "rejected"),
-  };
+  if (!Object.hasOwn(lists, runtime)) return { rows: [], failed: true };
+  const results = await Promise.allSettled(runtime === "codex" ? [codex(true), codex(false)] : [external()]);
+  return { rows: snapshot(), failed: results.some((result) => result.status === "rejected") };
 }
 
 function withoutChats(state, ids) {

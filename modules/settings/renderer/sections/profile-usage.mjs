@@ -14,7 +14,8 @@ function toDateOnly(value) {
   if (typeof value === "string") {
     const match = value.match(/^(\d{4})-(\d{2})-(\d{2})$/);
     if (match) {
-      return new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
+      const date = new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
+      return dateKey(date) === value ? date : null;
     }
   }
   const date = value instanceof Date ? value : new Date(value);
@@ -40,20 +41,29 @@ export function normalizeUsageBuckets(usage) {
     .sort((a, b) => a.date - b.date);
 }
 
-export function buildTokenSeries(usage, mode, now = new Date()) {
-  const normalized = normalizeUsageBuckets(usage);
-  const byDay = new Map(normalized.map((bucket) => [bucket.key, bucket.tokens]));
-  const today = toDateOnly(now) || toDateOnly(new Date());
-  const days = [];
-  for (let i = 13; i >= 0; i -= 1) {
-    const date = daysBefore(today, i);
-    const key = dateKey(date);
-    days.push({
-      key,
-      label: date.toLocaleDateString("en-US", { month: "short", day: "numeric" }),
-      tokens: byDay.get(key) || 0,
-    });
+function monthlySeries(buckets, today, language) {
+  const totals = new Map();
+  const first = new Date(today.getFullYear(), today.getMonth() - 11, 1);
+  for (const bucket of buckets) {
+    if (bucket.date < first || bucket.date > today) continue;
+    const key = bucket.key.slice(0, 7);
+    totals.set(key, (totals.get(key) || 0) + bucket.tokens);
   }
+  const month = new Intl.DateTimeFormat(language, { month: "short" });
+  const monthYear = new Intl.DateTimeFormat(language, { month: "short", year: "numeric" });
+  return Array.from({ length: 12 }, (_, i) => {
+    const date = new Date(first.getFullYear(), first.getMonth() + i, 1);
+    const key = dateKey(date).slice(0, 7);
+    // A missing month is different from a reported zero.
+    const tokens = totals.get(key) ?? null;
+    return { key, label: month.format(date), fullLabel: monthYear.format(date), tokens, value: tokens ?? 0 };
+  });
+}
+
+export function buildTokenSeries(usage, mode, now = new Date(), language = "en-US") {
+  const normalized = normalizeUsageBuckets(usage);
+  const today = toDateOnly(now) || toDateOnly(new Date());
+  if (mode === "monthly") return monthlySeries(normalized, today, language);
 
   if (mode === "weekly") {
     const weeks = [];
@@ -74,12 +84,18 @@ export function buildTokenSeries(usage, mode, now = new Date()) {
     return weeks;
   }
 
+  const byDay = new Map(normalized.map((bucket) => [bucket.key, bucket.tokens]));
   let cumulative = 0;
-  return days.map((day) => {
-    cumulative += day.tokens;
+  return Array.from({ length: 14 }, (_, i) => {
+    const date = daysBefore(today, 13 - i);
+    const key = dateKey(date);
+    const tokens = byDay.get(key) || 0;
+    cumulative += tokens;
     return {
-      ...day,
-      value: mode === "cumulative" ? cumulative : day.tokens,
+      key,
+      label: date.toLocaleDateString("en-US", { month: "short", day: "numeric" }),
+      tokens,
+      value: mode === "cumulative" ? cumulative : tokens,
     };
   });
 }

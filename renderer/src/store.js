@@ -5,16 +5,18 @@ import { applyAppearance, setDesktopAppearance } from "./lib/appearance.js";
 import { DEFAULT_LANGUAGE } from "./lib/i18n.mjs";
 import {
   RUNTIME_IDS,
+  createAgentRuntimeState,
   externalProjectId,
   isProjectPathInside,
   normalizeProjectPath,
-} from "@modules/agent-runtimes";
+} from "@modules/agent-runtimes/state";
 import {
   LEGACY_PREF_KEYS,
   PREF_KEYS,
   createPreferencesSlice,
   normalizeRuntimeIds,
   normalizeRuntimeOrder,
+  normalizeSidebarEdits,
   persist,
   prefValue,
   stored,
@@ -28,7 +30,6 @@ import {
   removeConversationQueueItem,
 } from "@modules/conversations/state";
 import { belongsToHistory, createProjectsNavigationState, historyListPatch } from "@modules/projects-navigation/state";
-import { createAgentRuntimeState } from "@modules/agent-runtimes/state";
 
 // ---------------------------------------------------------------------------
 // Permission presets → (approvalPolicy, approvalsReviewer, sandbox, sandboxPolicy)
@@ -86,6 +87,7 @@ export function planLabel(planType) {
 const threadPlanKey = (threadId) => `thread.plan.${threadId}`;
 let toastSeq = 0;
 let modelListSeq = 0;
+let runtimeCatalogSeq = 0;
 
 function storedSidebarRatio() {
   const ratio = Number(stored("ui.sidebarRatio", Number.NaN));
@@ -124,7 +126,6 @@ export const useStore = create((set, get) => ({
     rightPanelRatio: stored("ui.rightPanelRatio", 0.28),
     rightExpanded: stored("ui.rightExpanded", false),
     terminalLocation: stored("ui.terminalLocation", "bottom"),
-    suggestedPrompts: stored("ui.suggestedPrompts", true),
     theme: stored("ui.theme", "system"),
     language: stored("ui.language", DEFAULT_LANGUAGE),
     commandMenuOpen: false,
@@ -171,7 +172,7 @@ export const useStore = create((set, get) => ({
           try { localStorage.setItem(k, JSON.stringify(v)); } catch {}
         }
         const uiPatch = {};
-        for (const k of ["sidebarOpen", "sidebarRatio", "rightOpen", "rightTab", "rightPanelRatio", "rightExpanded", "terminalLocation", "suggestedPrompts", "theme", "language"]) {
+        for (const k of ["sidebarOpen", "sidebarRatio", "rightOpen", "rightTab", "rightPanelRatio", "rightExpanded", "terminalLocation", "theme", "language"]) {
           if (`ui.${k}` in prefs) uiPatch[k] = prefs[`ui.${k}`];
         }
         if (
@@ -194,6 +195,7 @@ export const useStore = create((set, get) => ({
           pinnedProjectPaths: prefValue(prefs, "pinnedProjectPaths", s.pinnedProjectPaths),
           runtimeOrder: normalizeRuntimeOrder(prefValue(prefs, "runtimeOrder", s.runtimeOrder), RUNTIME_IDS),
           favoriteRuntimeIds: normalizeRuntimeIds(prefValue(prefs, "favoriteRuntimeIds", s.favoriteRuntimeIds), RUNTIME_IDS),
+          sidebarEdits: normalizeSidebarEdits(prefValue(prefs, "sidebarEdits", s.sidebarEdits)),
           _pinsInitialized: s._pinsInitialized
             || PREF_KEYS.pinnedThreadIds in prefs
             || PREF_KEYS.pinnedProjectIds in prefs
@@ -396,8 +398,10 @@ export const useStore = create((set, get) => ({
   },
 
   async refreshRuntimeCatalog() {
+    const seq = ++runtimeCatalogSeq;
     try {
       const catalog = await api.agentRuntimeCatalog();
+      if (seq !== runtimeCatalogSeq) return;
       const external = {
         claude: catalog?.claude?.models || [],
         kimi: catalog?.kimi?.models || [],
@@ -414,6 +418,7 @@ export const useStore = create((set, get) => ({
       const runtime = get().runtime;
       if (runtime !== "codex") get().setRuntime(runtime, { quiet: true });
     } catch (error) {
+      if (seq !== runtimeCatalogSeq) return;
       get().toast(`Could not load local model providers: ${error.message}`, "error");
     }
   },
@@ -1333,7 +1338,7 @@ export const useStore = create((set, get) => ({
   // =======================================================================
   async renameThread(threadId, name) {
     if (isExternalThreadId(threadId)) {
-      get().toast("This runtime manages its own session metadata", "info");
+      get().setSidebarEdit("threadNames", threadId, name);
       return;
     }
     try {
@@ -2019,7 +2024,7 @@ export const useStore = create((set, get) => ({
     }
     set((s) => {
       const ui = { ...s.ui, ...patch };
-      for (const k of ["sidebarOpen", "sidebarRatio", "rightOpen", "rightTab", "rightPanelRatio", "rightExpanded", "terminalLocation", "suggestedPrompts", "theme", "language"]) {
+      for (const k of ["sidebarOpen", "sidebarRatio", "rightOpen", "rightTab", "rightPanelRatio", "rightExpanded", "terminalLocation", "theme", "language"]) {
         if (k in patch) persist(`ui.${k}`, ui[k]);
       }
       return { ui };

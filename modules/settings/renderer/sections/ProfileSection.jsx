@@ -3,6 +3,7 @@
 import React, { useEffect, useMemo, useState } from "react";
 import * as api from "@app/api.js";
 import { useStore, planLabel } from "@app/store.js";
+import { useLanguage, useT } from "@app/i18n.jsx";
 import { cx } from "@app/lib/cx.js";
 import { Card, Segmented } from "./shared.jsx";
 import { Spinner } from "@app/components/ui.jsx";
@@ -26,6 +27,8 @@ function fmtDuration(sec) {
 }
 
 export default function ProfileSection() {
+  const t = useT();
+  const language = useLanguage();
   const profile = useStore((s) => s.profile);
   const account = useStore((s) => s.account);
   const home = useStore((s) => s.appInfo?.home) || "";
@@ -111,8 +114,10 @@ export default function ProfileSection() {
   const summary = usage?.summary || {};
   const plan = planLabel(account?.planType);
 
-  const series = useMemo(() => buildTokenSeries(usage, mode), [usage, mode]);
-  const rows = useMemo(() => recentUsageRows(usage), [usage]);
+  const series = useMemo(() => buildTokenSeries(usage, mode, new Date(), language), [usage, mode, language]);
+  const dailyRows = useMemo(() => recentUsageRows(usage), [usage]);
+  const monthly = mode === "monthly";
+  const rows = monthly ? series.filter((m) => m.tokens != null).reverse() : dailyRows;
   const maxVal = Math.max(1, ...series.map((m) => m.value));
 
   const stats = [
@@ -188,6 +193,7 @@ export default function ProfileSection() {
               options={[
                 ["daily", "Daily"],
                 ["weekly", "Weekly"],
+                ["monthly", "Monthly"],
                 ["cumulative", "Cumulative"],
               ]}
               onChange={setMode}
@@ -201,16 +207,23 @@ export default function ProfileSection() {
             <div className="py-6 text-center text-[0.75rem] text-(--fg-tertiary)">
               Usage data is not available: {usageError}
             </div>
+          ) : monthly && !rows.length ? (
+            <div className="py-6 text-center text-[0.75rem] text-(--fg-tertiary)">{t("No token records yet.")}</div>
           ) : (
             <>
               <div className="flex h-[7.5rem] items-end gap-1.5">
                 {series.map((m) => (
-                  <div key={m.key} className="flex min-w-0 flex-1 flex-col items-center justify-end self-stretch">
-                    <div
-                      className={cx("w-full rounded-t-sm", m.value > 0 ? "bg-(--accent)" : "bg-(--surface-active)")}
-                      style={{ height: `${Math.max(m.value > 0 ? 4 : 2, (m.value / maxVal) * 100)}%` }}
-                      title={`${m.label}: ${fmtTokens(m.value)} tokens`}
-                    />
+                  <div
+                    key={m.key}
+                    className="flex min-w-0 flex-1 flex-col items-center justify-end self-stretch"
+                    title={`${m.fullLabel || m.label}: ${m.tokens == null ? t("No records") : m.value.toLocaleString(language) + " tokens"}`}
+                  >
+                    {m.tokens != null && (
+                      <div
+                        className={cx("w-full rounded-t-sm", m.value > 0 ? "bg-(--accent)" : "bg-(--surface-active)")}
+                        style={{ height: `${Math.max(m.value > 0 ? 4 : 2, (m.value / maxVal) * 100)}%` }}
+                      />
+                    )}
                   </div>
                 ))}
               </div>
@@ -223,16 +236,19 @@ export default function ProfileSection() {
               </div>
               <div className="mt-4 rounded-xl border border-(--border-light)">
                 <div className="flex items-center justify-between px-3 py-2 text-[0.6875rem] text-(--fg-tertiary)">
-                  <span>Recent daily records</span>
-                  <span>Tokens</span>
+                  <span>{t(monthly ? "Monthly totals" : "Recent daily records")}</span>
+                  <span>{t("Tokens")}</span>
                 </div>
                 {rows.length === 0 ? (
-                  <div className="px-3 py-2 text-[0.75rem] text-(--fg-faint)">No token records yet.</div>
+                  <div className="px-3 py-2 text-[0.75rem] text-(--fg-faint)">{t("No token records yet.")}</div>
                 ) : (
                   rows.map((row) => (
                     <div key={row.key} className="flex items-center justify-between border-t border-(--border-light) px-3 py-2 text-[0.75rem]">
-                      <span className="text-(--fg-secondary)">{row.label}</span>
-                      <span className="font-medium">{fmtTokens(row.tokens)}</span>
+                      <span className="text-(--fg-secondary)">
+                        {row.fullLabel || row.label}
+                        {monthly && row === series.at(-1) && <span className="ml-2 text-(--fg-tertiary)">{t("Month to date")}</span>}
+                      </span>
+                      <span className="font-medium" title={row.tokens.toLocaleString(language)}>{fmtTokens(row.tokens)}</span>
                     </div>
                   ))
                 )}

@@ -12,8 +12,6 @@ import {
   codexRemainingPercent,
   codexResetDate,
 } from "@modules/agent-runtimes";
-import { basename, isPathInside } from "@app/lib/time.js";
-import { archivedHistory, historyRuntime } from "@modules/projects-navigation/state";
 import { RuntimeFavoriteButton } from "@modules/projects-navigation";
 import {
   COMMANDS,
@@ -22,19 +20,12 @@ import {
   isAccelerator,
 } from "@modules/shortcuts";
 import { Spinner } from "@app/components/ui.jsx";
-import {
-  IconArchive,
-  IconChevronDown,
-  IconChevronLeft,
-  IconFolder,
-  IconGear,
-  IconNavPlugins,
-  IconSearch,
-  IconShield,
-  IconSparkle,
-  LucideIcon,
-} from "@app/components/icons.jsx";
+import { IconHeaderBack, IconNavPlugins, IconSearch } from "@app/components/icons.jsx";
 import { runtimeMeta } from "@modules/agent-runtimes";
+import {
+  IconArchive, IconCard, IconConfiguration, IconFolder, IconGear, IconGlobe, IconHook,
+  IconKeyboard, IconMic, IconPalette, IconPersonalization, IconShield, IconUser,
+} from "./SettingsIcons.jsx";
 import { SortableList } from "./SortableList.jsx";
 import { Card, Row, Toggle, Dropdown, Segmented, lsGet, lsSet } from "./sections/shared.jsx";
 import ProfileSection from "./sections/ProfileSection.jsx";
@@ -45,16 +36,7 @@ import PersonalizationSection from "./sections/PersonalizationSection.jsx";
 import PluginsSection from "./sections/PluginsSection.jsx";
 import HooksSection from "./sections/HooksSection.jsx";
 import ConnectionsSection from "./sections/ConnectionsSection.jsx";
-
-
-const IconUser = (p) => <LucideIcon name="UserRound" {...p} />;
-const IconPalette = (p) => <LucideIcon name="Palette" {...p} />;
-const IconMic = (p) => <LucideIcon name="Mic" {...p} />;
-const IconSliders = (p) => <LucideIcon name="SlidersHorizontal" {...p} />;
-const IconKeyboard = (p) => <LucideIcon name="Keyboard" {...p} />;
-const IconCard = (p) => <LucideIcon name="CreditCard" {...p} />;
-const IconHook = (p) => <LucideIcon name="Webhook" {...p} />;
-const IconPlug = (p) => <LucideIcon name="Plug" {...p} />;
+import HistorySection from "./sections/HistorySection.jsx";
 
 // ---------------------------------------------------------------------------
 // Section tree (left column).
@@ -67,8 +49,8 @@ const SECTIONS = [
       { id: "profile", label: "Profile", icon: IconUser },
       { id: "appearance", label: "Appearance", icon: IconPalette },
       { id: "voice", label: "Voice", icon: IconMic },
-      { id: "configuration", label: "Configuration", icon: IconSliders },
-      { id: "personalization", label: "Personalization", icon: IconSparkle },
+      { id: "configuration", label: "Configuration", icon: IconConfiguration },
+      { id: "personalization", label: "Personalization", icon: IconPersonalization },
       { id: "shortcuts", label: "Keyboard shortcuts", icon: IconKeyboard },
       { id: "usage", label: "Usage & billing", icon: IconCard },
       { id: "account", label: "Account", icon: IconShield },
@@ -84,12 +66,15 @@ const SECTIONS = [
     header: "Coding",
     items: [
       { id: "hooks", label: "Hooks", icon: IconHook },
-      { id: "connections", label: "Connections", icon: IconPlug },
+      { id: "connections", label: "Connections", icon: IconGlobe },
     ],
   },
   {
-    header: "Archived",
-    items: [{ id: "archived", label: "Archived chats", icon: IconArchive }],
+    header: "Data & privacy",
+    items: [
+      { id: "archived", label: "Archived chats", icon: IconArchive },
+      { id: "removed-projects", label: "Removed projects", icon: IconFolder },
+    ],
   },
 ];
 
@@ -101,6 +86,9 @@ export default function Settings() {
   const open = useStore((s) => s.ui.settingsOpen);
   const setUi = useStore((s) => s.setUi);
   const [section, setSection] = useState("general");
+  const history = section === "archived" || section === "removed-projects";
+  const scrollRef = React.useRef(null);
+  React.useLayoutEffect(() => { scrollRef.current?.scrollTo(0, 0); }, [section]);
   const [query, setQuery] = useState("");
 
   useEffect(() => {
@@ -145,18 +133,18 @@ export default function Settings() {
       <div className="flex w-[14.375rem] shrink-0 flex-col border-r border-(--border-light) bg-(--surface-under)">
         <div className="app-drag h-[2.875rem] shrink-0" />
         <button
-          className="mx-2 mb-1 flex h-8 shrink-0 items-center gap-1.5 rounded-lg px-2 text-[0.8125rem] text-(--fg-secondary) hover:bg-(--surface-hover) hover:text-(--fg)"
+          className="mx-2 mb-1 flex h-8 shrink-0 items-center gap-2 rounded-lg px-[0.5625rem] text-[0.8125rem] text-(--fg-secondary) hover:bg-(--surface-hover) hover:text-(--fg)"
           onClick={close}
         >
-          <IconChevronLeft size={14} />
+          <IconHeaderBack size="1rem" className="shrink-0 text-(--fg)" />
           {t("Back to app")}
         </button>
         <div className="shrink-0 px-3 pb-2">
           <div className="relative">
-            <IconSearch size={12} className="absolute top-1/2 left-2.5 -translate-y-1/2 text-(--fg-faint)" />
+            <IconSearch className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-(--fg-secondary)" />
             <input
               autoFocus
-              className="h-7 w-full rounded-full border border-(--border-light) bg-(--surface) pr-3 pl-7 text-[0.75rem] outline-none placeholder:text-(--fg-faint) focus:border-(--accent)"
+              className="h-7 w-full rounded-full border border-(--border-light) bg-(--surface) pr-3 pl-[2.125rem] text-[0.75rem] outline-none placeholder:text-(--fg-faint) focus:border-(--accent)"
               placeholder={t("Search settings…")}
               value={query}
               onChange={(e) => setQuery(e.target.value)}
@@ -171,7 +159,7 @@ export default function Settings() {
                 <button
                   key={it.id}
                   className={cx(
-                    "flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-[0.8125rem]",
+                    "flex w-full items-center gap-2 rounded-lg px-[0.5625rem] py-1.5 text-left text-[0.8125rem]",
                     section === it.id
                       ? "bg-(--surface-active) font-medium"
                       : "text-(--fg-secondary) hover:bg-(--surface-hover)"
@@ -185,7 +173,7 @@ export default function Settings() {
                     setSection(it.id);
                   }}
                 >
-                  <it.icon size={15} className="shrink-0 text-(--fg-tertiary)" />
+                  <it.icon className="shrink-0 text-(--fg)" />
                   <span className="min-w-0 flex-1">{t(it.label)}</span>
                   {it.id === "account" && <span className="shrink-0 text-(--fg-faint)">↗</span>}
                 </button>
@@ -201,10 +189,10 @@ export default function Settings() {
       {/* right content */}
       <div className="flex min-w-0 flex-1 flex-col">
         <div className="app-drag h-[2.875rem] shrink-0" />
-        <div className="min-h-0 flex-1 overflow-y-auto">
-          <div className="mx-auto max-w-[40rem] px-8 pt-2 pb-16">
+        <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto">
+          <div className={cx("mx-auto px-8 pt-2 pb-16", history ? "max-w-[52rem]" : "max-w-[40rem]")}>
             <h1 className="mb-5 text-[1.375rem] font-semibold">{active ? t(active.label) : ""}</h1>
-            <SectionContent id={section} />
+            <SectionContent id={section} scrollRef={scrollRef} />
           </div>
         </div>
       </div>
@@ -212,7 +200,7 @@ export default function Settings() {
   );
 }
 
-function SectionContent({ id }) {
+function SectionContent({ id, scrollRef }) {
   switch (id) {
     case "general":
       return <GeneralSection />;
@@ -237,7 +225,8 @@ function SectionContent({ id }) {
     case "connections":
       return <ConnectionsSection />;
     case "archived":
-      return <ArchivedSection />;
+    case "removed-projects":
+      return <HistorySection removed={id === "removed-projects"} scrollRef={scrollRef} />;
     default:
       return null;
   }
@@ -313,12 +302,6 @@ function GeneralSection() {
               { id: "fast", label: "Fast" },
             ]}
             onChange={(v) => useStore.getState().setServiceTier(v === "fast" ? "priority" : null)}
-          />
-        </Row>
-        <Row title="Suggested prompts" desc="Show suggested prompts in new chats">
-          <Toggle
-            on={useStore((s) => s.ui.suggestedPrompts !== false)}
-            onChange={(v) => setUi({ suggestedPrompts: v })}
           />
         </Row>
       </Card>
@@ -730,172 +713,5 @@ function LimitRow({ label, pctLeft, reset }) {
         />
       </div>
     </div>
-  );
-}
-
-// ---------------------------------------------------------------------------
-// Archived chats
-// ---------------------------------------------------------------------------
-function ArchivedSection() {
-  const gs = useStore((s) => s.gs);
-  const language = useStore((s) => s.ui.language);
-  const [threads, setThreads] = useState(null);
-  const [query, setQuery] = useState("");
-  const [project, setProject] = useState("all");
-
-  const translate = useT();
-  const visibility = useStore((s) => s.chatVisibility);
-  const [revision, reload] = React.useReducer((value) => value + 1, 0);
-  const [failed, setFailed] = useState(false);
-  useEffect(() => {
-    window.addEventListener("focus", reload);
-    return () => window.removeEventListener("focus", reload);
-  }, []);
-  useEffect(() => {
-    let live = true;
-    archivedHistory(api, visibility).then(({ rows, failed }) => {
-      if (!live) return;
-      setFailed(failed);
-      setThreads(rows.map((row) => ({
-        id: row.id,
-        title: row.name || (row.preview || "").split("\n")[0].trim() || translate("New chat"),
-        provider: runtimeMeta(historyRuntime(row.id)).label,
-        nativeArchive: row.nativeArchive,
-        updatedAtMs: (row.updatedAt || 0) * 1000,
-        cwd: row.cwd || "",
-      })));
-    });
-    return () => { live = false; };
-  }, [visibility, revision, translate]);
-
-  const restore = async (thread) => {
-    const state = useStore.getState();
-    if (thread.nativeArchive) {
-      try {
-        await api.rpc("thread/unarchive", { threadId: thread.id });
-      } catch (error) {
-        state.toast(error.message, "error");
-        return;
-      }
-      state.refreshHistory("codex");
-      reload();
-    }
-    if (visibility[thread.id] === "archived") state.unarchiveThread(thread.id);
-  };
-
-  const projectName = (cwd) => {
-    const local = gs["local-projects"] || {};
-    // exact root, or nested under a project root
-    for (const p of Object.values(local)) {
-      for (const rp of p.rootPaths || []) {
-        if (isPathInside(cwd, rp)) return p.name || basename(cwd);
-      }
-    }
-    // codex worktrees map back to the project whose root basename matches
-    const m = cwd.match(/[\\/]\.codex[\\/]worktrees[\\/](?:[^\\/]+[\\/])?([^\\/]+)$/);
-    const leaf = m ? m[1] : null;
-    if (leaf) {
-      for (const p of Object.values(local)) {
-        for (const rp of p.rootPaths || []) {
-          const base = basename(rp);
-          if (base && (leaf === base || leaf.startsWith(base))) return p.name || base;
-        }
-      }
-      return leaf;
-    }
-    return basename(cwd) || translate("Other");
-  };
-
-  const q = query.trim().toLowerCase();
-  const filtered = (threads || []).filter(
-    (t) => (project === "all" || projectName(t.cwd) === project)
-      && (!q || `${t.provider} ${t.title}`.toLowerCase().includes(q))
-  );
-  const projects = [...new Set((threads || []).map((t) => projectName(t.cwd)))];
-  const groups = [...filtered.reduce((m, t) => {
-    const name = projectName(t.cwd);
-    if (!m.has(name)) m.set(name, []);
-    m.get(name).push(t);
-    return m;
-  }, new Map()).entries()];
-
-  const fmtDate = (ms) =>
-    new Date(ms).toLocaleString(language, { month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" });
-
-  return (
-    <>
-      <div className="mb-3 flex h-8 items-center gap-2 rounded-full border border-(--border-light) bg-(--input-bg) px-2.5">
-        <IconSearch size={13} className="shrink-0 text-(--fg-faint)" />
-        <input
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          placeholder={translate("Search archived chats")}
-          spellCheck={false}
-          className="min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-(--fg-faint)"
-        />
-      </div>
-      <div className="mb-4 flex items-center gap-2">
-        <span className="relative flex h-7 items-center gap-1.5 rounded-full border border-(--border) pl-3 pr-2 text-[0.8125rem]">
-          <IconFolder size={13} className="text-(--fg-tertiary)" />
-          <select
-            value={project}
-            onChange={(e) => setProject(e.target.value)}
-            className="appearance-none bg-transparent pr-4 text-[0.8125rem] outline-none"
-          >
-            <option value="all">{translate("All projects")}</option>
-            {projects.map((p) => (
-              <option key={p} value={p}>{p}</option>
-            ))}
-          </select>
-          <IconChevronDown size={12} className="pointer-events-none absolute right-2 text-(--fg-tertiary)" />
-        </span>
-      </div>
-      {failed && (
-        <button className="mb-2 text-[0.8125rem] text-(--danger)" onClick={reload}>
-          {translate("Some archives could not be loaded. Retry")}
-        </button>
-      )}
-      {threads === null ? (
-        <div className="flex justify-center py-6 text-(--fg-tertiary)"><Spinner /></div>
-      ) : groups.length === 0 ? (
-        !failed && <div className="px-1 text-[0.8125rem] text-(--fg-tertiary)">{translate("No archived chats")}</div>
-      ) : (
-        groups.map(([name, list]) => (
-          <div key={name} className="mb-6">
-            <div className="mb-2 flex items-center justify-between px-1">
-              <span className="flex items-center gap-1.5 text-[0.8125rem] font-medium text-(--fg-secondary)">
-                <IconFolder size={13} className="text-(--fg-tertiary)" />
-                {name}
-              </span>
-                <span className="text-[0.75rem] text-(--fg-tertiary)">
-                  {translate(list.length === 1 ? "{count} chat" : "{count} chats", { count: list.length })}
-                </span>
-            </div>
-            <div className="divide-y divide-(--border-light) rounded-2xl border border-(--border-light) bg-(--surface-under)">
-              {list.map((t) => (
-                <div key={t.id} className="flex items-center justify-between gap-4 px-4 py-2.5">
-                  <div className="min-w-0 flex-1">
-                    <div className="truncate text-[0.8125rem]">{t.title}</div>
-                    <div className="mt-0.5 text-[0.6875rem] text-(--fg-faint)">{t.provider} · {fmtDate(t.updatedAtMs)}</div>
-                  </div>
-                  <button
-                    className="shrink-0 rounded-lg border border-(--border) px-2.5 py-1 text-[0.75rem] hover:bg-(--surface-hover)"
-                    onClick={() => restore(t)}
-                  >
-                    {translate(t.nativeArchive ? "Restore in Codex" : "Unarchive")}
-                  </button>
-                  <button
-                    className="shrink-0 text-[0.75rem] text-(--danger) hover:underline"
-                    onClick={() => useStore.getState().requestChatRemoval(t)}
-                  >
-                    {translate("Remove from this app")}
-                  </button>
-                </div>
-              ))}
-            </div>
-          </div>
-        ))
-      )}
-    </>
   );
 }

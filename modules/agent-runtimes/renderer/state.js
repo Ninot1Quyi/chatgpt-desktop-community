@@ -1,7 +1,16 @@
+export {
+  externalProjectId,
+  isProjectPathInside,
+  normalizeProjectPath,
+} from "./runtimeProject.js";
+
+// Keep the store independent of React components and their hot updates.
+export const RUNTIME_IDS = ["codex", "claude", "kimi"];
+
 export function createAgentRuntimeState() {
   return {
     runtimeCatalog: {},
-    modelsByRuntime: { codex: [], claude: [], kimi: [] },
+    modelsByRuntime: Object.fromEntries(RUNTIME_IDS.map((id) => [id, []])),
     models: [],
     claudeThreads: [],
     claudeThreadsLoading: false,

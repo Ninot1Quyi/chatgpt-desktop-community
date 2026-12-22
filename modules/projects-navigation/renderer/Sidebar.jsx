@@ -7,8 +7,8 @@ import { cx } from "@app/lib/cx.js";
 import { cssPixelsToRem } from "@app/lib/cssUnits.js";
 import { pollWhileVisible } from "@app/lib/visibility.mjs";
 import { useT } from "@app/i18n.jsx";
-import { isPathInside } from "@app/lib/time.js";
-import { externalProjectId, normalizeProjectPath } from "@modules/agent-runtimes";
+import { buildSidebarProjects, canMoveChat, moveTarget } from "./sidebar-projects.mjs";
+import { historyRuntime } from "./chat-history.mjs";
 import {
   KimiAccountPanel,
   codexRateLimitSections,
@@ -21,7 +21,7 @@ import { Menu, Dialog, Spinner, IconButton } from "@app/components/ui.jsx";
 import { EXTERNAL_RUNTIMES, RUNTIMES, runtimeMeta } from "@modules/agent-runtimes";
 import {
   IconPlus, IconSearch, IconMore, IconGear, IconArchive, IconPencil,
-  IconTrash, IconUndo, IconChevronDown, IconChevronRight, IconFolder, IconFolderFilled, IconClock,
+  IconTrash, IconUndo, IconChevronRight, IconFolder,
   IconUsage, IconInvite, IconLogout, IconBranch, IconX, IconGlobe,
   IconHelpCircle, IconNavNewChat, IconNavPullRequests, IconNavSites, IconNavScheduled, IconNavPlugins,
   IconCircleAlert, IconPin, IconPinFilled, IconQuickChat, IconRefresh, IconHeaderChevronDown,
@@ -33,10 +33,9 @@ import {
 import { isSidebarEmpty } from "./sidebar-empty.mjs";
 import RuntimeFavoriteButton from "./RuntimeFavoriteButton.jsx";
 import {
-  createPinnedPatch,
   createProjectOrderPatch,
   createReorderedIdsPatch,
-  createThreadProjectAssignmentPatch,
+  sidebarExpandedRuntime,
   sidebarRuntimeOrder,
 } from "./state.js";
 import { shouldShowUpdateEntry } from "./update-entry.mjs";
@@ -49,31 +48,21 @@ const NAV_ITEMS = [
 ];
 
 const HELP_URL = "https://developers.openai.com/codex/";
+const SidebarActions = React.createContext(null);
 const SIDEBAR_DRAG_TYPE = "application/x-chatgpt-desktop-sidebar";
 
-function commitGlobalStatePatch(patch, localPatch = {}) {
-  if (!patch) return false;
-  const state = useStore.getState();
-  const nextGs = { ...(state.gs || {}), ...patch };
-  useStore.setState({ ...localPatch, gs: nextGs });
-  gsPatch(patch).then((ok) => {
-    if (!ok) useStore.getState().toast("Could not update sidebar order", "error");
-  }).catch((error) => {
-    useStore.getState().toast(error?.message || "Could not update sidebar order", "error");
-  });
-  return true;
-}
-
 function pinProject(projectId) {
-  const state = useStore.getState();
-  const patch = createPinnedPatch(state.gs, "pinned-project-ids", projectId);
-  commitGlobalStatePatch(patch, { pinnedProjectIds: patch["pinned-project-ids"] });
+  useStore.getState().togglePinnedProjectId(projectId);
 }
 
 function pinThread(threadId) {
+  useStore.getState().togglePinnedThread(threadId);
+}
+
+function reorderPins(key, source, target) {
   const state = useStore.getState();
-  const patch = createPinnedPatch(state.gs, "pinned-thread-ids", threadId);
-  commitGlobalStatePatch(patch, { pinnedThreadIds: patch["pinned-thread-ids"] });
+  const patch = createReorderedIdsPatch(state, key, source, target);
+  if (patch) state.setPinOrder(key, patch[key]);
 }
 
 function readSidebarDrag(event) {
@@ -93,28 +82,21 @@ function writeSidebarDrag(event, payload) {
   event.dataTransfer.setData(SIDEBAR_DRAG_TYPE, JSON.stringify(payload));
 }
 
-function moveProjectBefore(draggedProjectId, targetProjectId, pinnedTarget) {
+function moveProjectBefore(source, target, pinned) {
+  if (pinned) return reorderPins("pinnedProjectIds", source, target);
   const state = useStore.getState();
-  const patch = pinnedTarget
-    ? createReorderedIdsPatch(state.gs, "pinned-project-ids", draggedProjectId, targetProjectId)
-    : createProjectOrderPatch(state.gs, draggedProjectId, targetProjectId);
-  const localPatch = patch?.["pinned-project-ids"]
-    ? { pinnedProjectIds: patch["pinned-project-ids"] }
-    : {};
-  return commitGlobalStatePatch(patch, localPatch);
+  const patch = createProjectOrderPatch(state.gs, source, target);
+  if (!patch) return;
+  useStore.setState({ gs: { ...state.gs, ...patch } });
+  gsPatch(patch).then((ok) => {
+    if (!ok) state.toast("Could not update sidebar order", "error");
+  }).catch((error) => state.toast(error.message, "error"));
 }
 
-function moveThreadBefore(draggedThreadId, targetThreadId) {
-  const state = useStore.getState();
-  const patch = createReorderedIdsPatch(state.gs, "pinned-thread-ids", draggedThreadId, targetThreadId);
-  return commitGlobalStatePatch(patch, patch ? { pinnedThreadIds: patch["pinned-thread-ids"] } : {});
+function moveThreadBefore(source, target) {
+  reorderPins("pinnedThreadIds", source, target);
 }
 
-function moveThreadToProject(threadId, project) {
-  if (!project || project.kind === "remote" || project.kind === "external") return false;
-  const projectId = project.kind === "virtual" ? null : project.id;
-  return commitGlobalStatePatch(createThreadProjectAssignmentPatch(useStore.getState().gs, threadId, projectId));
-}
 // ---------------------------------------------------------------------------
 export default function Sidebar() {
   const t = useT();
@@ -142,17 +124,20 @@ export default function Sidebar() {
   const sidebarOrder = useMemo(() => sidebarRuntimeOrder(runtimeOrder, favorites), [runtimeOrder, favorites]);
 
   const [searchOpen, setSearchOpen] = useState(false);
-  const [renaming, setRenaming] = useState(null); // {id, name}
+  const edits = useStore((s) => s.sidebarEdits);
+  const [action, setAction] = useState(null);
   const [expand, setExpand] = useState({}); // section key -> bool override
-  const [browsing, setBrowsing] = useState(undefined);
+  const [expandedRuntime, setExpandedRuntime] = useState(() => sidebarExpandedRuntime(useStore.getState()));
+  const previousThreadId = useRef(activeThreadId);
   const [collapsedFavorites, setCollapsedFavorites] = useState([]);
   const focused = archivedView ? "codex" : selectedRuntime;
   const searching = !!searchTerm.trim();
-  const defaultRuntime = !favorites.length || activeThreadId || archivedView ? focused : null;
-  const expandedRuntime = browsing === undefined ? defaultRuntime : browsing;
-  useEffect(() => {
-    setBrowsing(undefined);
-  }, [focused, activeThreadId, searching, favorites]);
+  React.useLayoutEffect(() => {
+    const previous = previousThreadId.current;
+    previousThreadId.current = activeThreadId;
+    const state = useStore.getState();
+    setExpandedRuntime((current) => sidebarExpandedRuntime(state, previous, current));
+  }, [focused, activeThreadId, archivedView, favorites]);
   useEffect(() => {
     setCollapsedFavorites((ids) => {
       if (!ids.length) return ids;
@@ -161,65 +146,35 @@ export default function Sidebar() {
   }, [favorites, activeThreadId, focused]);
 
   const model = useMemo(
-    () => buildSidebarModel(threads, gs, pinnedProjectIds, pinnedThreadIds, !archivedView),
-    [threads, gs, pinnedProjectIds, pinnedThreadIds, archivedView],
+    () => buildSidebarProjects("codex", threads, gs, edits,
+      archivedView ? [] : pinnedProjectIds, archivedView ? [] : pinnedThreadIds),
+    [threads, gs, edits, pinnedProjectIds, pinnedThreadIds, archivedView],
   );
-  // Per-source filtered threads + project grouping (registry-driven).
-  const externalSections = useMemo(
-    () => external.map((r) => buildExternalProjects(
-      filterThreadsByQuery(r.threads, searchTerm).filter((thread) => !pinnedThreadIds.includes(thread.id)),
-      gs,
-      r.meta.id,
-    ).filter((project) => !pinnedProjectIds.includes(project.id))),
-    // deps: one thread-list slot per external source + the other inputs
-    [...external.map((r) => r.threads), searchTerm, gs, pinnedThreadIds, pinnedProjectIds],
-  );
-  const sections = external.map((r, i) => ({ ...r, projects: externalSections[i] }));
-  const pinnedExternalProjects = useMemo(
-    () => external.flatMap((r) =>
-      buildExternalProjects(
-        filterThreadsByQuery(r.threads, searchTerm).filter((thread) => !pinnedThreadIds.includes(thread.id)),
-        gs,
-        r.meta.id,
-      )
-    ).filter((project) => pinnedProjectIds.includes(project.id)),
-    [...external.map((r) => r.threads), gs, searchTerm, pinnedThreadIds, pinnedProjectIds],
-  );
-  const codexProjects = useMemo(() => {
-    const projects = [...model.projects];
-    if (model.chats.length) {
-      projects.push({
-        id: "codex:other-chats",
-        kind: "virtual",
-        runtime: "codex",
-        name: "Other chats",
-        path: "",
-        rootPaths: [],
-        threads: model.chats,
-      });
-    }
-    return projects;
-  }, [model.projects, model.chats]);
+  const cwd = useStore((s) => s.cwd);
+  const draftProjectId = useMemo(() => {
+    if (archivedView || activeThreadId || selectedRuntime !== "codex" || navView !== "chats") return null;
+    return model.projectFor({ cwd }).id;
+  }, [model, cwd, archivedView, activeThreadId, selectedRuntime, navView]);
+  const externalGroups = useMemo(() => Object.fromEntries(external.map(({ meta, threads: list }) => [
+    meta.id, buildSidebarProjects(meta.id, list, gs, edits, pinnedProjectIds, pinnedThreadIds, searchTerm),
+  ])), [...external.map((r) => r.threads), gs, edits, pinnedProjectIds, pinnedThreadIds, searchTerm]);
+  const groups = useMemo(() => ({ codex: model, ...externalGroups }), [model, externalGroups]);
+  const codexProjects = model.projects;
+  const sections = external.map((r) => ({ ...r, projects: groups[r.meta.id].projects }));
+  const pinned = useMemo(() => {
+    if (archivedView || !pinnedProjectIds.length) return [];
+    const available = new Map(Object.values(groups).flatMap((group) => group.pinned).map((p) => [p.id, p]));
+    return pinnedProjectIds.map((id) => available.get(id)).filter(Boolean);
+  }, [pinnedProjectIds, groups, archivedView]);
   const pinnedThreads = useMemo(() => {
-    if (archivedView) return [];
-    const allThreads = [...threads, ...external.flatMap((r) => filterThreadsByQuery(r.threads, searchTerm))];
-    const byId = new Map(allThreads.map((thread) => [thread.id, thread]));
-    return pinnedThreadIds.map((id) => byId.get(id)).filter(Boolean);
-  }, [threads, ...external.map((r) => r.threads), pinnedThreadIds, archivedView, searchTerm]);
-  const showPinned = !archivedView
-    && (model.pinned.length > 0 || pinnedExternalProjects.length > 0 || pinnedThreads.length > 0);
-
-  // A chat opened from search or navigation may be inside a collapsed project.
-  const currentKey = useMemo(() => {
-    if (!activeThreadId) return null;
-    const current = (project) => project.threads.some((row) => row.id === activeThreadId);
-    const pinned = model.pinned.find(current) || pinnedExternalProjects.find(current);
-    if (pinned) return `pin:${pinned.id}`;
-    const codex = codexProjects.find(current);
-    if (codex) return `proj:${codex.id}`;
-    const other = externalSections.flat().find(current);
-    return other ? `${other.runtime}:${other.id}` : null;
-  }, [activeThreadId, model.pinned, pinnedExternalProjects, codexProjects, externalSections]);
+    if (archivedView || !pinnedThreadIds.length) return [];
+    return pinnedThreadIds.map((id) => groups[historyRuntime(id)].pinnedThreads.get(id)).filter(Boolean);
+  }, [groups, pinnedThreadIds, archivedView]);
+  const showPinned = !archivedView && (pinned.length > 0 || pinnedThreads.length > 0);
+  const projectKey = (p) => pinnedProjectIds.includes(p.id) ? `pin:${p.id}`
+    : p.runtime === "codex" ? `proj:${p.id}` : `${p.runtime}:${p.id}`;
+  const currentProject = groups[historyRuntime(activeThreadId)].location.get(activeThreadId);
+  const currentKey = currentProject && !pinnedThreadIds.includes(activeThreadId) ? projectKey(currentProject) : null;
   useEffect(() => {
     if (currentKey) setExpand((prev) => {
       if (prev[currentKey] !== false) return prev;
@@ -242,7 +197,7 @@ export default function Sidebar() {
     if (!archivedView && favorites.includes(id)) {
       setCollapsedFavorites((ids) => opening ? ids.filter((item) => item !== id) : [...ids, id]);
     } else {
-      setBrowsing(opening ? id : null);
+      setExpandedRuntime(opening ? id : null);
     }
     if (opening) useStore.getState().refreshHistory(id);
   };
@@ -260,12 +215,26 @@ export default function Sidebar() {
     }
   };
 
-  const onRename = (t) => setRenaming({ id: t.id, name: t.name || t.preview || "" });
+  const moveChat = (id, project) => {
+    if (!canMoveChat(id, project) || !groups[project.runtime].location.has(id)) return;
+    if (groups[project.runtime].location.get(id) === project) return;
+    const state = useStore.getState();
+    const previous = state.sidebarEdits.moves[id];
+    const destination = moveTarget(project);
+    state.setSidebarEdit("moves", id, destination);
+    setExpand((prev) => ({ ...prev, [projectKey(project)]: true }));
+    state.toast(t("Moved to {project}", { project: project.kind === "virtual" ? t(project.name) : project.name }), "info", {
+      label: "Undo",
+      onClick: () => {
+        if (useStore.getState().sidebarEdits.moves[id] === destination) state.setSidebarEdit("moves", id, previous);
+      },
+    });
+  };
   const empty = isSidebarEmpty({
     archivedView,
     externalSections: sections,
     model,
-    pinnedExternalProjects,
+    pinnedExternalProjects: pinned,
     pinnedThreads,
   });
 
@@ -335,117 +304,97 @@ export default function Sidebar() {
         ))}
       </div>
 
-      {/* pinned + projects + chats tree */}
-      <div className="min-h-0 flex-1 overflow-y-auto pb-2" onScroll={onScroll}>
-        {showPinned && (
-          <>
-            <SectionLabel>Pinned</SectionLabel>
-            {pinnedThreads.map((t) => runtimeOfThread(t) === "codex" ? (
-              <ThreadRow
-                key={`pt:${t.id}`}
-                thread={t}
-                active={t.id === activeThreadId}
-                archived={false}
-                onRename={() => onRename(t)}
-              />
-            ) : (
-              <ExternalThreadRow key={`pt:${t.id}`} thread={t} runtime={runtimeOfThread(t)} />
-            ))}
-            {model.pinned.map((p) => (
-              <ProjectSection
-                key={`pin:${p.id}`}
-                project={p}
-                runtime="codex"
-                open={isOpen(`pin:${p.id}`, runtimeOpen("codex"))}
-                onToggle={() => toggleOpen(`pin:${p.id}`, isOpen(`pin:${p.id}`, runtimeOpen("codex")))}
-                archived={false}
-                onRename={onRename}
-              />
-            ))}
-            {pinnedExternalProjects.map((project) => (
-              <ProjectSection
-                key={`pin:${project.id}`}
-                project={project}
-                runtime={project.runtime}
-                open={isOpen(`pin:${project.id}`, runtimeOpen(project.runtime))}
-                onToggle={() => toggleOpen(`pin:${project.id}`, isOpen(`pin:${project.id}`, runtimeOpen(project.runtime)))}
-                archived={false}
-                onRename={() => {}}
-              />
-            ))}
-          </>
-        )}
-
-        {sidebarOrder.map((runtime) => {
-          if (runtime === "codex") {
-            return (
-              <React.Fragment key="codex">
-                <RuntimeHeader
-                  runtime="codex"
-                  label="Codex"
-                  loading={threadsLoading}
-                  open={runtimeOpen("codex")}
-                  onToggle={() => toggleRuntime("codex")}
-                  onRefresh={() => useStore.getState().loadThreads()}
+      <SidebarActions.Provider value={{ setAction, moveChat, groups, draftProjectId }}>
+        <div className="min-h-0 flex-1 overflow-y-auto pb-2" onScroll={onScroll}>
+          {showPinned && (
+            <>
+              <SectionLabel>Pinned</SectionLabel>
+              {pinnedThreads.map((row) => (
+                <ChatRow key={row.id} thread={row} runtime={historyRuntime(row.id)} active={row.id === activeThreadId} />
+              ))}
+              {pinned.map((p) => (
+                <ProjectSection
+                  key={`pin:${p.id}`}
+                  project={p}
+                  runtime={p.runtime}
+                  open={isOpen(`pin:${p.id}`, runtimeOpen(p.runtime))}
+                  onToggle={() => toggleOpen(`pin:${p.id}`, isOpen(`pin:${p.id}`, runtimeOpen(p.runtime)))}
+                  archived={false}
                 />
-                {runtimeOpen("codex") && (
-                  <>
-                    {codexProjects.map((p) => (
-                      <ProjectSection
-                        key={`proj:${p.id}`}
-                        project={p}
-                        runtime="codex"
-                        nested
-                        open={isOpen(`proj:${p.id}`)}
-                        onToggle={() => toggleOpen(`proj:${p.id}`, isOpen(`proj:${p.id}`))}
-                        archived={archivedView}
-                        onRename={onRename}
-                      />
-                    ))}
-                    {!archivedView && codexProjects.length === 0 && !threadsLoading && (
-                      <RuntimeEmpty searching={!!searchTerm.trim()} label="Codex" />
-                    )}
-                  </>
-                )}
-              </React.Fragment>
+              ))}
+            </>
+          )}
+
+          {sidebarOrder.map((runtime) => {
+            if (runtime === "codex") {
+              return (
+                <React.Fragment key="codex">
+                  <RuntimeHeader
+                    runtime="codex"
+                    label="Codex"
+                    loading={threadsLoading}
+                    open={runtimeOpen("codex")}
+                    onToggle={() => toggleRuntime("codex")}
+                    onRefresh={() => useStore.getState().loadThreads()}
+                  />
+                  {runtimeOpen("codex") && (
+                    <>
+                      {codexProjects.map((p) => (
+                        <ProjectSection
+                          key={`proj:${p.id}`}
+                          project={p}
+                          runtime="codex"
+                          nested
+                          open={isOpen(`proj:${p.id}`)}
+                          onToggle={() => toggleOpen(`proj:${p.id}`, isOpen(`proj:${p.id}`))}
+                          archived={archivedView}
+                        />
+                      ))}
+                      {!archivedView && codexProjects.length === 0 && !threadsLoading && (
+                        <RuntimeEmpty searching={!!searchTerm.trim()} label="Codex" />
+                      )}
+                    </>
+                  )}
+                </React.Fragment>
+              );
+            }
+            if (archivedView) return null;
+            const section = sections.find((s) => s.meta.id === runtime);
+            if (!section) return null;
+            return (
+              <RuntimeProjectSection
+                key={runtime}
+                runtime={runtime}
+                label={section.meta.label}
+                projects={section.projects}
+                loading={section.loading}
+                error={section.error}
+                configDir={section.configDir}
+                searching={!!searchTerm.trim()}
+                open={runtimeOpen(runtime)}
+                onToggle={() => toggleRuntime(runtime)}
+                isOpen={isOpen}
+                toggleOpen={toggleOpen}
+              />
             );
-          }
-          if (archivedView) return null;
-          const section = sections.find((s) => s.meta.id === runtime);
-          if (!section) return null;
-          return (
-            <RuntimeProjectSection
-              key={runtime}
-              runtime={runtime}
-              label={section.meta.label}
-              projects={section.projects}
-              loading={section.loading}
-              error={section.error}
-              configDir={section.configDir}
-              searching={!!searchTerm.trim()}
-              open={runtimeOpen(runtime)}
-              onToggle={() => toggleRuntime(runtime)}
-              isOpen={isOpen}
-              toggleOpen={toggleOpen}
-            />
-          );
-        })}
+          })}
 
-        {empty && !threadsLoading && (
-          <div className="px-3 pt-8 text-center text-[0.8125rem] text-(--fg-tertiary)">
-            {archivedView ? t("No archived chats") : t("No chats")}
-          </div>
-        )}
-        {threadsLoading && (
-          <div className="flex justify-center py-3 text-(--fg-tertiary)"><Spinner /></div>
-        )}
-      </div>
+          {empty && !threadsLoading && (
+            <div className="px-3 pt-8 text-center text-[0.8125rem] text-(--fg-tertiary)">
+              {archivedView ? t("No archived chats") : t("No chats")}
+            </div>
+          )}
+          {threadsLoading && (
+            <div className="flex justify-center py-3 text-(--fg-tertiary)"><Spinner /></div>
+          )}
+        </div>
 
-      {/* footer */}
-      <UsageNudge />
-      <Footer archivedView={archivedView} />
+        {/* footer */}
+        <UsageNudge />
+        <Footer archivedView={archivedView} />
 
-      <RenameDialog renaming={renaming} onClose={() => setRenaming(null)} />
+        {action && <SidebarDialog action={action} onClose={() => setAction(null)} />}
+      </SidebarActions.Provider>
     </div>
   );
 }
@@ -486,44 +435,21 @@ function ProjectSection({
   open,
   onToggle,
   archived,
-  onRename,
 }) {
   const t = useT();
+  const { setAction, moveChat, draftProjectId } = React.useContext(SidebarActions);
   const activeThreadId = useStore((s) => s.activeThreadId);
-  const draftAt = useStore((s) => s.draftAt);
-  const navView = useStore((s) => s.ui.navView);
-  const storeCwd = useStore((s) => s.cwd);
-  const selectedRuntime = useStore((s) => s.runtime);
+  const draftHere = project.kind === "local" && draftProjectId === project.id;
+  const draftAt = useStore((s) => draftHere ? s.draftAt : null);
   const pinned = useStore((s) => s.pinnedProjectIds.includes(project.id));
-  const gs = useStore((s) => s.gs);
-  const allLocalProjects = useMemo(
-    () => Object.entries(gs?.["local-projects"] || {}).map(([id, p]) => ({ id, rootPaths: p.rootPaths || [] })),
-    [gs]
-  );
   const [showAll, setShowAll] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [hoverCard, setHoverCard] = useState(false);
   const hoverTimer = useRef(null);
-  const menuBtnRef = useRef(null);
   const rowRef = useRef(null);
   const attention = useStore((s) =>
     s.approvals.some((a) => project.threads.some((t) => t.id === a.threadId))
   );
-
-  // The new-chat draft lives in the best-matching (longest rootPath) project.
-  const draftHere =
-    !archived && runtime === selectedRuntime && !activeThreadId && navView === "chats" && project.kind === "local" &&
-    (() => {
-      let best = null;
-      for (const p of allLocalProjects) {
-        for (const rp of p.rootPaths) {
-          if (rp && isPathInside(storeCwd, rp) && (!best || rp.length > best.len)) {
-            best = { id: p.id, len: rp.length };
-          }
-        }
-      }
-      return best?.id === project.id;
-    })();
 
   // Threads sorted by recency; the draft row slots in at its own recency.
   const rows = useMemo(() => {
@@ -551,12 +477,12 @@ function ProjectSection({
     <div>
       <div
         ref={rowRef}
-        draggable={project.kind !== "virtual"}
+        draggable={project.kind !== "virtual" && (pinned || runtime === "codex")}
         className={cx(
           "group/proj relative mx-2 flex h-[1.875rem] cursor-pointer select-none items-center gap-2 rounded-[0.78125rem] pr-2 hover:bg-(--surface-hover)",
           nested ? "pl-6" : "pl-2",
         )}
-        onDragStart={(event) => writeSidebarDrag(event, { type: "project", projectId: project.id })}
+        onDragStart={(event) => writeSidebarDrag(event, { type: "project", projectId: project.id, runtime })}
         onDragOver={(event) => {
           if (hasSidebarDrag(event)) {
             event.preventDefault();
@@ -568,13 +494,20 @@ function ProjectSection({
           if (!payload) return;
           event.preventDefault();
           event.stopPropagation();
-          if (payload.type === "project") {
+          if (payload.type === "project" && (pinned || payload.runtime === runtime)) {
             moveProjectBefore(payload.projectId, project.id, pinned);
           } else if (payload.type === "thread") {
-            moveThreadToProject(payload.threadId, project);
+            moveChat(payload.threadId, project);
           }
         }}
-        onClick={onToggle}
+        onClick={(event) => {
+          if (event.currentTarget.contains(event.target)) onToggle();
+        }}
+        onContextMenu={(event) => {
+          if (project.kind === "virtual") return;
+          event.preventDefault();
+          setMenuOpen(true);
+        }}
         onMouseEnter={() => { clearTimeout(hoverTimer.current); hoverTimer.current = setTimeout(() => setHoverCard(true), 550); }}
         onMouseLeave={() => { clearTimeout(hoverTimer.current); setHoverCard(false); }}
       >
@@ -607,16 +540,19 @@ function ProjectSection({
             <IconPlus size={14} />
           </button>
         )}
-        <button
-          ref={menuBtnRef}
-          className="hidden h-5 w-5 shrink-0 items-center justify-center rounded text-(--fg-tertiary) hover:bg-(--surface-active) hover:text-(--fg) group-hover/proj:flex"
+        {project.kind !== "virtual" && <button
+          type="button"
+          className="flex h-5 w-5 shrink-0 items-center justify-center rounded text-(--fg-tertiary) hover:bg-(--surface-active) hover:text-(--fg)"
+          aria-label={t("Project actions")}
+          aria-haspopup="menu"
+          aria-expanded={menuOpen}
           title={t("Project actions")}
           onClick={(e) => { e.stopPropagation(); setMenuOpen(true); }}
         >
           <IconMore size={14} />
-        </button>
-        <Menu
-          open={menuOpen}
+        </button>}
+        {menuOpen && <Menu
+          open
           anchor={() => rowRef.current?.getBoundingClientRect()}
           onClose={() => setMenuOpen(false)}
           align="end"
@@ -630,11 +566,16 @@ function ProjectSection({
               icon: <IconPin size={14} />,
               onSelect: () => pinProject(project.id),
             },
+            { id: "rename", label: "Rename project", icon: <IconPencil size={14} />,
+              onSelect: () => setAction({ type: "rename", project }) },
             ...(project.path && project.kind !== "remote"
               ? [{ id: "explorer", label: showInFileManager, icon: <IconFolder size={14} />, onSelect: () => showItemInFolder(project.path) }]
               : []),
+            { sep: true },
+            { id: "remove", label: "Remove project from sidebar", icon: <IconTrash size={14} />, danger: true,
+              onSelect: () => setAction({ type: "remove", project }) },
           ]}
-        />
+        />}
         {hoverCard && !menuOpen && (
           <div
             className="pointer-events-none fixed z-50 w-60 rounded-xl border border-(--border) bg-(--dropdown-bg) px-3 py-2.5"
@@ -668,17 +609,13 @@ function ProjectSection({
                 row.type === "draft" ? (
                   <DraftRow key="draft" />
                 ) : (
-                  runtime === "codex" ? (
-                    <ThreadRow
-                      key={row.t.id}
-                      thread={row.t}
-                      active={row.t.id === activeThreadId}
-                      archived={archived}
-                      onRename={() => onRename(row.t)}
-                    />
-                  ) : (
-                    <ExternalThreadRow key={row.t.id} thread={row.t} runtime={runtime} />
-                  )
+                  <ChatRow
+                    key={row.t.id}
+                    thread={row.t}
+                    runtime={runtime}
+                    active={row.t.id === activeThreadId}
+                    archived={archived}
+                  />
                 )
               )}
               {hidden > 0 && (
@@ -704,36 +641,6 @@ function DraftRow() {
     <div className="mx-2 flex h-[1.875rem] cursor-pointer items-center gap-2 rounded-[0.78125rem] bg-(--sidebar-row-active) pl-8 pr-1 text-(--fg)">
       <span className="min-w-0 flex-1 truncate text-[0.875rem]">{t("New chat")}</span>
     </div>
-  );
-}
-
-// Projectless threads ("Chats" section), capped like projects.
-function ChatList({ threads, archived, onRename }) {
-  const t = useT();
-  const activeThreadId = useStore((s) => s.activeThreadId);
-  const [showAll, setShowAll] = useState(false);
-  const visible = showAll ? threads : threads.slice(0, THREAD_CAP);
-  const hidden = threads.length - visible.length;
-  return (
-    <>
-      {visible.map((t) => (
-        <ThreadRow
-          key={t.id}
-          thread={t}
-          active={t.id === activeThreadId}
-          archived={archived}
-          onRename={() => onRename(t)}
-        />
-      ))}
-      {hidden > 0 && (
-        <button
-          className="mx-2 flex h-[1.875rem] w-[calc(100%-1rem)] items-center pl-8 pr-2 text-left text-[0.8125rem] text-(--fg-tertiary) hover:text-(--fg)"
-          onClick={() => setShowAll(true)}
-        >
-          {t("Show more")}
-        </button>
-      )}
-    </>
   );
 }
 
@@ -833,7 +740,6 @@ function RuntimeProjectSection({
             open={projectOpen}
             onToggle={() => toggleOpen(key, projectOpen)}
             archived={false}
-            onRename={() => {}}
           />
         );
       })}
@@ -850,91 +756,6 @@ function RuntimeProjectSection({
         </button>
       )}
     </>
-  );
-}
-
-function ExternalThreadRow({ thread, runtime }) {
-  const t = useT();
-  const active = useStore((s) => s.activeThreadId === thread.id);
-  const pinned = useStore((s) => s.pinnedThreadIds.includes(thread.id));
-  const [menuOpen, setMenuOpen] = useState(false);
-  const rowRef = useRef(null);
-  useEffect(() => {
-    if (active) rowRef.current?.scrollIntoView({ block: "nearest" });
-  }, [active]);
-  const claude = runtime === "claude";
-  const label = claude ? "Claude" : "Kimi";
-  const title = thread.name || firstLine(thread.preview) || t("{provider} Code session", { provider: label });
-  const age = shortAge(thread.updatedAt || thread.createdAt);
-  const copy = (value, label) => {
-    if (!value) return;
-    navigator.clipboard.writeText(value);
-    useStore.getState().toast(`${label} copied to clipboard`);
-  };
-  return (
-    <div
-      ref={rowRef}
-      className={cx(
-        "group/external relative mx-2 flex h-[1.875rem] cursor-pointer items-center gap-2 rounded-[0.78125rem] pl-8 pr-2",
-        active ? "bg-(--sidebar-row-active) text-(--fg)" : "hover:bg-(--surface-hover)"
-      )}
-      title={`${title}${thread.cwd ? `\n${thread.cwd}` : ""}`}
-      onClick={(event) => {
-        if (event.currentTarget.contains(event.target)) useStore.getState().openThread(thread.id);
-      }}
-      onContextMenu={(event) => {
-        event.preventDefault();
-        setMenuOpen(true);
-      }}
-    >
-      <span className="min-w-0 flex-1 truncate text-[0.875rem] leading-5">{title}</span>
-      {pinned && <IconPinFilled size={12} className="shrink-0 text-(--fg-tertiary) group-hover/external:hidden" />}
-      {age && <span className="shrink-0 text-[0.625rem] text-(--fg-faint) group-hover/external:hidden">{age}</span>}
-      <button
-        className="hidden h-5 w-5 shrink-0 items-center justify-center rounded text-(--fg-tertiary) hover:bg-(--surface-active) hover:text-(--fg) group-hover/external:flex"
-        title={t("{provider} session actions", { provider: label })}
-        onClick={(event) => {
-          event.stopPropagation();
-          setMenuOpen(true);
-        }}
-      >
-        <IconMore size={13} />
-      </button>
-      <Menu
-        open={menuOpen}
-        anchor={() => rowRef.current?.getBoundingClientRect()}
-        align="end"
-        onClose={() => setMenuOpen(false)}
-        items={[
-          {
-            id: "pin",
-            label: pinned ? "Unpin chat" : "Pin chat",
-            icon: <IconPin size={14} />,
-            onSelect: () => pinThread(thread.id),
-          },
-          { id: "archive", label: "Archive chat", icon: <IconArchive size={14} />, onSelect: () => useStore.getState().archiveThread(thread.id) },
-          { id: "remove", label: "Remove from this app", icon: <IconTrash size={14} />, danger: true, onSelect: () => useStore.getState().requestChatRemoval(thread) },
-          { sep: true },
-          {
-            id: "show-transcript",
-            label: showInFileManager,
-            disabled: !thread.path,
-            onSelect: () => thread.path && showItemInFolder(thread.path),
-          },
-          {
-            id: "copy-id",
-            label: "Copy session ID",
-            onSelect: () => copy(thread.sessionId, "Session ID"),
-          },
-          {
-            id: "copy-cwd",
-            label: "Copy working directory",
-            disabled: !thread.cwd,
-            onSelect: () => copy(thread.cwd, "Working directory"),
-          },
-        ]}
-      />
-    </div>
   );
 }
 
@@ -996,29 +817,48 @@ function WordmarkMenu() {
   );
 }
 
-function ThreadRow({ thread, active, archived, onRename }) {
+function ChatRow({ thread, runtime, active, archived = false }) {
+  const { setAction } = React.useContext(SidebarActions);
+  const external = runtime !== "codex";
   const needsInput = useStore((s) => s.approvals.some((a) => a.threadId === thread.id));
   const t = useT();
   const pinned = useStore((s) => s.pinnedThreadIds.includes(thread.id));
   const [menuOpen, setMenuOpen] = useState(false);
   const [hoverCard, setHoverCard] = useState(false);
   const hoverTimer = useRef(null);
-  const btnRef = useRef(null);
-
   const running = thread.status?.type === "active";
-  const title = thread.name || firstLine(thread.preview) || t("New chat");
+  const title = thread.name || firstLine(thread.preview) || (external
+    ? t("{provider} Code session", { provider: runtime === "claude" ? "Claude" : "Kimi" }) : t("New chat"));
+  const age = external && shortAge(thread.updatedAt || thread.createdAt);
+  const copy = (value, label) => {
+    if (!value) return;
+    navigator.clipboard.writeText(value);
+    useStore.getState().toast(`${label} copied to clipboard`);
+  };
 
   const open = (event) => {
     if (event.currentTarget.contains(event.target)) useStore.getState().openThread(thread.id);
   };
-  const menuItems = [
-    { id: "rename", label: "Rename chat", icon: <IconPencil size={14} />, onSelect: onRename },
+  const menuItems = menuOpen && [
+    { id: "rename", label: "Rename chat", icon: <IconPencil size={14} />,
+      onSelect: () => setAction({ type: "rename", thread, title }) },
     {
       id: "pin",
       label: pinned ? "Unpin chat" : "Pin chat",
       icon: <IconPin size={14} />,
       onSelect: () => pinThread(thread.id),
     },
+    { id: "move", label: "Move to project", icon: <IconFolder size={14} />,
+      onSelect: () => setAction({ type: "move", thread, title }) },
+    ...(external ? [
+      { sep: true },
+      { id: "show-transcript", label: showInFileManager, disabled: !thread.path,
+        onSelect: () => thread.path && showItemInFolder(thread.path) },
+      { id: "copy-id", label: "Copy session ID", disabled: !thread.sessionId,
+        onSelect: () => copy(thread.sessionId, "Session ID") },
+      { id: "copy-cwd", label: "Copy working directory", disabled: !thread.cwd,
+        onSelect: () => copy(thread.cwd, "Working directory") },
+    ] : []),
     { sep: true },
     archived
       ? { id: "unarchive", label: "Unarchive chat", icon: <IconUndo size={14} />, onSelect: () => useStore.getState().unarchiveThread(thread.id) }
@@ -1033,6 +873,7 @@ function ThreadRow({ thread, active, archived, onRename }) {
   return (
     <div
       ref={rowRef}
+      title={external ? [title, thread.cwd].filter(Boolean).join("\n") : undefined}
       draggable
       className={cx(
         "group/thr relative mx-2 flex h-[1.875rem] cursor-pointer items-center gap-2 rounded-[0.78125rem] pl-8 pr-1",
@@ -1054,8 +895,11 @@ function ThreadRow({ thread, active, archived, onRename }) {
       }}
       onClick={open}
       onContextMenu={(e) => { e.preventDefault(); setMenuOpen(true); }}
-      onMouseEnter={() => { clearTimeout(hoverTimer.current); hoverTimer.current = setTimeout(() => setHoverCard(true), 550); }}
-      onMouseLeave={() => { clearTimeout(hoverTimer.current); setHoverCard(false); }}
+      onMouseEnter={external ? undefined : () => {
+        clearTimeout(hoverTimer.current);
+        hoverTimer.current = setTimeout(() => setHoverCard(true), 550);
+      }}
+      onMouseLeave={external ? undefined : () => { clearTimeout(hoverTimer.current); setHoverCard(false); }}
     >
       <span className="min-w-0 flex-1 truncate text-[0.875rem] leading-5">{title}</span>
       {pinned && <IconPinFilled size={12} className="shrink-0 text-(--fg-tertiary) group-hover/thr:hidden" />}
@@ -1064,7 +908,7 @@ function ThreadRow({ thread, active, archived, onRename }) {
         ? <Spinner size={12} className="shrink-0 text-(--fg-tertiary)" />
         : <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-(--accent)" />
       )}
-      {/* hover actions: pin + archive grouped flush right (like the reference client) */}
+      {age && <span className="shrink-0 text-[0.625rem] text-(--fg-faint) group-hover/thr:hidden">{age}</span>}
       <span className="hidden shrink-0 items-center gap-0.5 group-hover/thr:flex">
         <button
           className="flex h-5 w-5 shrink-0 items-center justify-center rounded text-(--fg-tertiary) hover:bg-(--surface-active) hover:text-(--fg)"
@@ -1081,14 +925,25 @@ function ThreadRow({ thread, active, archived, onRename }) {
           <IconArchive size={13} />
         </button>
       </span>
-      <Menu
-        open={menuOpen}
+      <button
+        type="button"
+        className="flex h-5 w-5 shrink-0 items-center justify-center rounded text-(--fg-tertiary) hover:bg-(--surface-active) hover:text-(--fg)"
+        title={t("Chat actions")}
+        aria-label={t("Chat actions")}
+        aria-haspopup="menu"
+        aria-expanded={menuOpen}
+        onClick={(event) => { event.stopPropagation(); setMenuOpen(true); }}
+      >
+        <IconMore size={14} />
+      </button>
+      {menuOpen && <Menu
+        open
         anchor={() => rowRef.current?.getBoundingClientRect()}
         items={menuItems}
         onClose={() => setMenuOpen(false)}
         align="end"
-      />
-      {hoverCard && !menuOpen && <ThreadHoverCard thread={thread} title={title} anchor={rowRef} />}
+      />}
+      {!external && hoverCard && !menuOpen && <ThreadHoverCard thread={thread} title={title} anchor={rowRef} />}
     </div>
   );
 }
@@ -1096,20 +951,8 @@ function ThreadRow({ thread, active, archived, onRename }) {
 // Floating card shown when hovering a thread row (reference: title + age on
 // the first row, then project and repo rows).
 function ThreadHoverCard({ thread, title, anchor }) {
-  const project = useStore((s) => {
-    const gs = s.gs || {};
-    const local = gs["local-projects"] || {};
-    const asn = gs["thread-project-assignments"]?.[thread.id];
-    if (asn && local[asn.projectId]) return local[asn.projectId].name;
-    const cwd = thread.cwd || "";
-    let best = null;
-    for (const p of Object.values(local)) {
-      for (const rp of p.rootPaths || []) {
-        if (rp && isPathInside(cwd, rp) && (!best || rp.length > best.len)) best = { name: p.name, len: rp.length };
-      }
-    }
-    return best?.name || null;
-  });
+  const group = React.useContext(SidebarActions).groups.codex.location.get(thread.id);
+  const project = group?.kind === "virtual" ? null : group?.name;
   const repo = (() => {
     const origin = thread.gitInfo?.originUrl || "";
     if (origin) return origin.replace(/\.git$/, "").split("/").pop();
@@ -1581,198 +1424,118 @@ function CodexUsage() {
 }
 
 // ---------------------------------------------------------------------------
-function RenameDialog({ renaming, onClose }) {
+function SidebarDialog({ action, onClose }) {
   const t = useT();
-  const [value, setValue] = useState("");
-  React.useEffect(() => { if (renaming) setValue(renaming.name); }, [renaming]);
-  if (!renaming) return null;
-  const submit = () => {
-    const v = value.trim();
-    if (v) useStore.getState().renameThread(renaming.id, v);
+  const { groups, moveChat } = React.useContext(SidebarActions);
+  const { type, thread, project, title } = action;
+  const [value, setValue] = useState(type === "rename" ? project?.name || title : "");
+  const cancel = (
+    <button type="button" className="rounded-lg px-3 py-1.5 text-[0.8125rem] text-(--fg-secondary) hover:bg-(--surface-hover)" onClick={onClose}>
+      {t("Cancel")}
+    </button>
+  );
+  if (type === "rename") {
+    const submit = (event) => {
+      event.preventDefault();
+      const name = value.trim();
+      if (!name) return;
+      const state = useStore.getState();
+      if (project) state.setSidebarEdit("projectNames", project.id, name);
+      else state.renameThread(thread.id, name);
+      onClose();
+    };
+    return (
+      <Dialog open title={project ? "Rename project" : "Rename chat"} onClose={onClose}>
+        <form onSubmit={submit}>
+          <div className="mb-1 text-xs text-(--fg-tertiary)">
+            {project || historyRuntime(thread.id) !== "codex"
+              ? t("Only the name shown in this app will change.") : t("This name will also change in Codex.")}
+          </div>
+          <input
+            autoFocus
+            className="mt-2 w-full rounded-lg border border-(--border) bg-(--surface) px-3 py-2 text-[0.8125rem] outline-none focus:border-(--accent)"
+            placeholder={t("Add a title…")}
+            value={value}
+            onFocus={(event) => event.target.select()}
+            onChange={(event) => setValue(event.target.value)}
+          />
+          <div className="mt-4 flex justify-end gap-2">
+            {cancel}
+            <button type="submit" disabled={!value.trim()} className="rounded-lg bg-(--accent) px-3 py-1.5 text-[0.8125rem] font-medium text-(--accent-fg) hover:opacity-90 disabled:opacity-50">
+              {t("Save")}
+            </button>
+          </div>
+        </form>
+      </Dialog>
+    );
+  }
+  if (type === "remove") {
+    const remove = () => {
+      const state = useStore.getState();
+      state.setSidebarEdit("hiddenProjects", project.id, true);
+      state.toast("Project removed from sidebar", "info", {
+        label: "Undo", onClick: () => state.setSidebarEdit("hiddenProjects", project.id, null),
+      });
+      onClose();
+    };
+    return (
+      <Dialog open title="Remove project from sidebar?" onClose={onClose}>
+        <div className="mb-2 truncate text-[0.875rem] font-medium">{project.name}</div>
+        <div className="text-[0.8125rem] text-(--fg-secondary)">
+          {t("Chats will stay under Other chats for this agent. Pinned chats stay pinned. Files on disk are kept.")}
+        </div>
+        <div className="mt-4 flex justify-end gap-2">
+          {cancel}
+          <button type="button" onClick={remove} className="rounded-lg bg-(--danger) px-3 py-1.5 text-[0.8125rem] font-medium text-white hover:opacity-90">
+            {t("Remove")}
+          </button>
+        </div>
+      </Dialog>
+    );
+  }
+  const group = groups[historyRuntime(thread.id)];
+  const current = group.location.get(thread.id);
+  const query = value.trim().toLowerCase();
+  const label = (p) => p.kind === "virtual" ? t(p.name) : p.name;
+  const filtered = group.destinations.filter((p) => [label(p), p.path].some((text) => text?.toLowerCase().includes(query)));
+  const choose = (p) => {
+    moveChat(thread.id, p);
     onClose();
   };
   return (
-    <Dialog open title="Rename chat" onClose={onClose}>
-      <div className="mb-1 text-xs text-(--fg-tertiary)">{t("Keep it short and recognizable.")}</div>
+    <Dialog open title="Move to project" onClose={onClose}>
+      <div className="mb-1 truncate text-[0.875rem] font-medium">{title}</div>
+      <div className="mb-3 text-xs text-(--fg-secondary)">{t("Moving a chat does not change its working directory.")}</div>
       <input
         autoFocus
-        className="mt-2 w-full rounded-lg border border-(--border) bg-(--surface) px-3 py-2 text-[0.8125rem] outline-none focus:border-(--accent)"
-        placeholder={t("Add a title…")}
+        type="search"
+        className="mb-2 w-full rounded-lg border border-(--border) bg-(--surface) px-3 py-2 text-[0.8125rem] outline-none focus:border-(--accent)"
+        placeholder={t("Search projects")}
         value={value}
-        onChange={(e) => setValue(e.target.value)}
-        onKeyDown={(e) => { if (e.key === "Enter") submit(); }}
+        onChange={(event) => setValue(event.target.value)}
       />
-      <div className="mt-4 flex justify-end gap-2">
-        <button className="rounded-lg px-3 py-1.5 text-[0.8125rem] text-(--fg-secondary) hover:bg-(--surface-hover)" onClick={onClose}>{t("Cancel")}</button>
-        <button className="rounded-lg bg-(--accent) px-3 py-1.5 text-[0.8125rem] font-medium text-(--accent-fg) hover:opacity-90" onClick={submit}>{t("Save")}</button>
+      <div className="max-h-[45vh] overflow-y-auto">
+        {filtered.map((p) => (
+          <button
+            type="button"
+            key={p.id}
+            disabled={p === current}
+            onClick={() => choose(p)}
+            className="flex w-full items-center gap-2 rounded-lg px-2 py-2 text-left text-[0.8125rem] hover:bg-(--surface-hover) disabled:opacity-60"
+          >
+            <IconFolder size={15} className="shrink-0 text-(--fg-tertiary)" />
+            <span className="min-w-0 flex-1">
+              <span className="block truncate">{label(p)}</span>
+              {p.path && <span className="block truncate text-xs text-(--fg-tertiary)">{displayPath(p.path)}</span>}
+            </span>
+            {p === current && <span className="text-xs">{t("Current")}</span>}
+          </button>
+        ))}
+        {!filtered.length && <div className="p-3 text-center text-[0.8125rem] text-(--fg-tertiary)">{t("No matching projects")}</div>}
       </div>
+      <div className="mt-3 flex justify-end">{cancel}</div>
     </Dialog>
   );
-}
-
-// ---------------------------------------------------------------------------
-// Build the sidebar model from threads + the shared codex global state
-// (%USERPROFILE%\.codex\.codex-global-state.json) — the same source the official desktop
-// app uses, so both apps render the same projects/pins/order.
-// ---------------------------------------------------------------------------
-function buildSidebarModel(
-  threads,
-  gs,
-  pinnedProjectIds = [],
-  pinnedThreadIds = [],
-  excludePinned = false,
-) {
-  const local = gs?.["local-projects"] || {};
-  const remote = gs?.["remote-projects"] || [];
-  const order = gs?.["project-order"] || [];
-  const pinnedIds = pinnedProjectIds;
-  // Pinned threads live in the Pinned section only, never duplicated under
-  // their project / the chats list. In the archived view the Pinned section
-  // is hidden, so pinned archived threads stay listed in place.
-  const pinnedThreadSet = new Set(excludePinned ? pinnedThreadIds : []);
-  const assignments = gs?.["thread-project-assignments"] || {};
-  const hostNames = {};
-  for (const c of gs?.["codex-managed-remote-connections"] || []) {
-    if (c.hostId && c.displayName) hostNames[c.hostId] = c.displayName;
-  }
-
-  const projects = new Map(); // id -> project
-  for (const [id, p] of Object.entries(local)) {
-    projects.set(id, {
-      id,
-      kind: "local",
-      name: p.name || "Project",
-      path: (p.rootPaths || [])[0] || "",
-      rootPaths: p.rootPaths || [],
-      branch: null,
-      hostName: null,
-      threads: [],
-    });
-  }
-  for (const rp of remote) {
-    if (!rp?.id) continue;
-    projects.set(rp.id, {
-      id: rp.id,
-      kind: "remote",
-      name: rp.label || rp.remotePath || "Remote",
-      path: rp.remotePath || "",
-      rootPaths: [],
-      branch: null,
-      hostName: hostNames[rp.hostId] || null,
-      threads: [],
-    });
-  }
-
-  const localList = [...projects.values()].filter((p) => p.kind === "local");
-  const matchProject = (t) => {
-    const a = assignments[t.id];
-    if (a && projects.has(a.projectId)) return a.projectId;
-    const cwd = t.cwd || "";
-    if (!cwd) return null;
-    let best = null; // longest rootPath wins (exact match or parent dir)
-    for (const p of localList) {
-      for (const rp of p.rootPaths) {
-        if (!rp) continue;
-        if (isPathInside(cwd, rp)) {
-          if (!best || rp.length > best.len) best = { id: p.id, len: rp.length };
-        }
-      }
-    }
-    return best?.id || null;
-  };
-
-  const chats = [];
-  for (const t of threads) {
-    if (pinnedThreadSet.has(t.id)) continue;
-    const pid = matchProject(t);
-    if (pid) {
-      const p = projects.get(pid);
-      p.threads.push(t);
-      if (!p.branch) {
-        const b = t.gitInfo?.branch;
-        if (b && b !== "main" && b !== "master") p.branch = b;
-      }
-    } else {
-      chats.push(t);
-    }
-  }
-
-  const byRecency = (a, b) => (b.updatedAt || 0) - (a.updatedAt || 0);
-  for (const p of projects.values()) p.threads.sort(byRecency);
-  chats.sort(byRecency);
-
-  const orderedIds = [...order, ...[...projects.keys()].filter((id) => !order.includes(id))];
-  const pinnedSet = new Set(pinnedIds);
-  const pinned = pinnedIds.map((id) => projects.get(id)).filter(Boolean);
-  const rest = orderedIds.map((id) => projects.get(id)).filter((p) => p && !pinnedSet.has(p.id));
-  return { pinned, projects: rest, chats };
-}
-
-function filterThreadsByQuery(list, searchTerm) {
-  const query = searchTerm.trim().toLowerCase();
-  if (!query) return list;
-  return list.filter((thread) =>
-    `${thread.name || ""} ${thread.preview || ""} ${thread.cwd || ""}`.toLowerCase().includes(query)
-  );
-}
-
-function buildExternalProjects(threads, gs, runtime) {
-  const localProjects = Object.entries(gs?.["local-projects"] || {}).map(([id, project]) => ({
-    id,
-    name: project.name || "Project",
-    rootPaths: project.rootPaths || [],
-  }));
-  const projects = new Map();
-
-  for (const thread of threads) {
-    const cwd = thread.cwd || "";
-    let matched = null;
-    for (const project of localProjects) {
-      for (const rootPath of project.rootPaths) {
-        if (rootPath && isPathInside(cwd, rootPath) && (!matched || rootPath.length > matched.rootPath.length)) {
-          matched = { project, rootPath };
-        }
-      }
-    }
-
-    const normalizedCwd = normalizeProjectPath(cwd);
-    const fallbackName = normalizedCwd.split(/[\\/]/).filter(Boolean).at(-1) || "Other sessions";
-    const key = matched
-      ? `project:${matched.project.id}`
-      : normalizedCwd ? `cwd:${normalizedCwd.toLowerCase()}` : "other";
-    if (!projects.has(key)) {
-      projects.set(key, {
-        id: matched
-          ? externalProjectId(runtime, normalizedCwd, matched.project.id)
-          : normalizedCwd ? externalProjectId(runtime, normalizedCwd) : `${runtime}:other`,
-        kind: normalizedCwd ? "external" : "virtual",
-        runtime,
-        name: matched?.project.name || fallbackName,
-        path: matched?.rootPath || normalizedCwd,
-        rootPaths: matched?.project.rootPaths || (normalizedCwd ? [normalizedCwd] : []),
-        branch: null,
-        hostName: null,
-        threads: [],
-      });
-    }
-    projects.get(key).threads.push(thread);
-  }
-
-  const byRecency = (a, b) => (b.updatedAt || 0) - (a.updatedAt || 0);
-  for (const project of projects.values()) project.threads.sort(byRecency);
-  return [...projects.values()].sort((a, b) =>
-    (b.threads[0]?.updatedAt || 0) - (a.threads[0]?.updatedAt || 0)
-  );
-}
-
-function runtimeOfThread(thread) {
-  if (thread?.runtime === "claude" || thread?.source === "claude" || thread?.id?.startsWith("claude:")) {
-    return "claude";
-  }
-  if (thread?.runtime === "kimi" || thread?.source === "kimi" || thread?.id?.startsWith("kimi:")) {
-    return "kimi";
-  }
-  return "codex";
 }
 
 function firstLine(s) {

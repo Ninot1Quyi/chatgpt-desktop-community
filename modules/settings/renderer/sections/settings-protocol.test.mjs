@@ -40,6 +40,49 @@ test("token activity keeps Daily, Weekly, and Cumulative semantics distinct", ()
   assert.equal(cumulative.at(-1).value, 60);
 });
 
+test("monthly activity sums the last twelve calendar months through today, including leap day", () => {
+  const usage = {
+    dailyUsageBuckets: [
+      { startDate: "2023-03-31", tokens: 999 },
+      { startDate: "2023-04-01", tokens: 1 },
+      { startDate: "2023-12-31", tokens: 5 },
+      { startDate: "2024-01-01", tokens: 0 },
+      { startDate: "2024-02-29", tokens: 14 },
+      { startDate: "2024-02-01", tokens: 9 },
+      { startDate: "2024-02-30", tokens: 999 },
+      { startDate: "2024-03-01", tokens: 3 },
+      { startDate: "2024-03-13", tokens: 4 },
+      { startDate: "2024-03-14", tokens: 999 },
+    ],
+  };
+  const now = new Date(2024, 2, 13, 11);
+  const months = buildTokenSeries(usage, "monthly", now);
+  assert.equal(months.length, 12);
+  assert.deepEqual(months.filter((m) => m.tokens != null).map((m) => [m.key, m.value]), [
+    ["2023-04", 1], ["2023-12", 5], ["2024-01", 0], ["2024-02", 23], ["2024-03", 7],
+  ]);
+  assert.equal(months.at(-1).fullLabel, "Mar 2024");
+  assert.equal(buildTokenSeries(usage, "monthly", now, "zh-CN").at(-1).fullLabel, "2024年3月");
+  assert.ok(buildTokenSeries({}, "monthly", now).every((m) => m.tokens === null));
+});
+
+test("monthly activity uses the local month at year boundaries and never rolls over from the 31st", () => {
+  const previousTz = process.env.TZ;
+  process.env.TZ = "America/Los_Angeles";
+  try {
+    const dailyUsageBuckets = [
+      { startDate: "2026-01-01T06:30:00Z", tokens: 5 },
+      { startDate: "2026-01-01", tokens: 2 },
+      { startDate: "2026-01-31", tokens: 9 },
+    ];
+    const months = buildTokenSeries({ dailyUsageBuckets }, "monthly", new Date(2026, 0, 31));
+    assert.deepEqual(months.slice(-2).map((m) => [m.key, m.tokens]), [["2025-12", 5], ["2026-01", 11]]);
+  } finally {
+    if (previousTz === undefined) delete process.env.TZ;
+    else process.env.TZ = previousTz;
+  }
+});
+
 test("token activity uses local calendar days across daylight saving changes", () => {
   const previousTz = process.env.TZ;
   process.env.TZ = "America/New_York";
