@@ -55,6 +55,12 @@ jobs:
             Accept: "application/vnd.github+json",
           };
 
+          // The relay stores the site's category as the first line, before any visitor text.
+          const issueTypes = new Map([
+            ["来自项目主页 · 使用异常", "Bug"],
+            ["来自项目主页 · 功能建议", "Feature"],
+          ]);
+
           // If a previous run stopped after publishing, acknowledge the existing issue.
           async function findPrevious(report, marker) {
             if (report.attempts === 1) return null;
@@ -78,11 +84,16 @@ jobs:
             }
             const hash = createHash("sha256").update(report.id).digest("hex");
             const marker = "<!-- site-feedback:" + hash + " -->";
+            const type = issueTypes.get(report.body.split(/\r?\n/, 1)[0]);
             const issue = await findPrevious(report, marker) || await send(issues, githubHeaders, {
               title: report.title,
               body: report.body + "\n\n" + marker,
+              type,
             });
             if (!Number.isSafeInteger(issue.number)) throw Error("GitHub did not return an issue number");
+            if (type && issue.type?.name !== type) {
+              console.log("::warning::GitHub did not confirm " + type + " for issue #" + issue.number);
+            }
             const ack = await send(relay + "/ack", siteHeaders, { id: report.id, number: issue.number });
             if (!ack.acknowledged) throw Error("Feedback receipt not updated");
             console.log("Confirmed issue #" + issue.number);
