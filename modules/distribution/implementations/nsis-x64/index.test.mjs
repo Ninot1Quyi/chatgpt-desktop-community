@@ -39,6 +39,12 @@ test("portable archive ships a separate uninstaller and omits updater metadata",
   assert.ok(entries.includes(helper));
   const exe = await fs.readFile(tool);
   assert.equal(exe.toString("ascii", 0, 2), "MZ");
+  const versions = execFileSync("powershell.exe", [
+    "-NoProfile", "-NonInteractive", "-Command",
+    "$v = [Diagnostics.FileVersionInfo]::GetVersionInfo($env:UNINSTALLER_PATH); $v.ProductVersion; $v.FileVersion",
+  ], { encoding: "utf8", windowsHide: true, env: { ...process.env, UNINSTALLER_PATH: tool } });
+  assert.deepEqual(versions.trim().split(/\r?\n/), ["9.8.7", "9.8.7"]);
+  assert.ok(!entries.some((entry) => entry.endsWith(".cs")));
   assert.deepEqual(
     execFileSync(tar, ["-xOf", archive, helper]),
     exe,

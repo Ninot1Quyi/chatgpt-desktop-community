@@ -15,16 +15,25 @@ function run(executable, args) {
   });
 }
 
-async function buildUninstaller(outputDir) {
+async function buildUninstaller(outputDir, stagingRoot, version) {
   const toolsDir = path.join(outputDir, "uninstaller");
   const tool = path.join(toolsDir, "ChatGPT-Desktop-Community-Uninstall-win32-x64.exe");
   await fs.mkdir(toolsDir, { recursive: true });
+  const versionFile = path.join(stagingRoot, "Version.cs");
+  const numericVersion = JSON.stringify(version.split(/[-+]/, 1)[0]);
+  await fs.writeFile(versionFile, [
+    "using System.Reflection;",
+    `[assembly: AssemblyVersion(${numericVersion})]`,
+    `[assembly: AssemblyFileVersion(${numericVersion})]`,
+    `[assembly: AssemblyInformationalVersion(${JSON.stringify(version)})]`,
+  ].join("\n"));
   const compiler = path.join(process.env.SystemRoot, "Microsoft.NET", "Framework64", "v4.0.30319", "csc.exe");
   await run(compiler, [
     "/nologo", "/target:winexe", "/platform:x64", "/optimize+", "/codepage:65001",
     "/reference:Microsoft.VisualBasic.dll", `/out:${tool}`,
     `/win32icon:${path.resolve("assets/community-icon.ico")}`,
     fileURLToPath(new URL("./Uninstall.cs", import.meta.url)),
+    versionFile,
   ]);
   return tool;
 }
@@ -38,8 +47,6 @@ async function createPortableArchive({ outputDir, version }) {
   );
   await fs.access(sourceDir);
   await fs.access(updateConfig);
-  const tool = await buildUninstaller(outputDir);
-  await fs.rm(archive, { force: true });
 
   const stagingRoot = await fs.mkdtemp(path.join(outputDir, ".portable-stage-"));
   const portableRoot = path.join(stagingRoot, "ChatGPT Desktop Community");
@@ -49,11 +56,13 @@ async function createPortableArchive({ outputDir, version }) {
     "tar.exe",
   );
   try {
+    const tool = await buildUninstaller(outputDir, stagingRoot, version);
     await fs.cp(sourceDir, portableRoot, { recursive: true });
     await fs.rm(path.join(portableRoot, "resources", "app-update.yml"));
     // Keep the helper outside the directory it moves to the Recycle Bin.
     const helper = "Uninstall ChatGPT Desktop Community Portable.exe";
     await fs.copyFile(tool, path.join(stagingRoot, helper));
+    await fs.rm(archive, { force: true });
     await run(tar, [
       "-a",
       "-c",
@@ -64,10 +73,10 @@ async function createPortableArchive({ outputDir, version }) {
       "ChatGPT Desktop Community",
       helper,
     ]);
+    return [archive, tool];
   } finally {
     await fs.rm(stagingRoot, { recursive: true, force: true });
   }
-  return [archive, tool];
 }
 
 export function createDistribution({ product, target, version = "0.0.0" }) {
