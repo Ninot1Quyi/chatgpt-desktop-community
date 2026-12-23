@@ -1,0 +1,91 @@
+name: Publish website feedback
+
+on:
+  schedule:
+    - cron: "3-59/5 * * * *"
+  workflow_dispatch:
+
+permissions:
+  issues: write
+  id-token: write
+
+concurrency:
+  group: site-feedback
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.repository == 'Ninot1Quyi/chatgpt-desktop-community' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - name: Transfer queued reports to GitHub Issues
+        env:
+          ISSUE_TOKEN: ${{ github.token }}
+        run: |
+          node --input-type=module <<'NODE'
+          import { createHash } from "node:crypto";
+          import { setTimeout as delay } from "node:timers/promises";
+
+          const relay = "https://lightsoftware.heyusun1.chatgpt.site/api/relay";
+          const issues = "https://api.github.com/repos/Ninot1Quyi/chatgpt-desktop-community/issues";
+          const tokenUrl = new URL(process.env.ACTIONS_ID_TOKEN_REQUEST_URL);
+          tokenUrl.searchParams.set("audience", relay);
+          async function send(url, headers, payload) {
+            const response = await fetch(url, {
+              method: payload ? "POST" : "GET",
+              redirect: "error",
+              headers: { "Content-Type": "application/json", ...headers },
+              body: payload ? JSON.stringify(payload) : undefined,
+              signal: AbortSignal.timeout(15000),
+            });
+            if (!response.ok || !response.headers.get("content-type")?.includes("json")) {
+              throw Error(new URL(url).pathname + " returned HTTP " + response.status);
+            }
+            return response.json();
+          }
+          const { value } = await send(tokenUrl, {
+            Authorization: "Bearer " + process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN,
+          });
+          if (!value) throw Error("GitHub did not issue a workflow identity");
+          console.log("::add-mask::" + value);
+          const siteHeaders = { "X-Feedback-Identity": value };
+          const githubHeaders = {
+            Authorization: "Bearer " + process.env.ISSUE_TOKEN,
+            Accept: "application/vnd.github+json",
+          };
+
+          // If a previous run stopped after publishing, acknowledge the existing issue.
+          async function findPrevious(report, marker) {
+            if (report.attempts === 1) return null;
+            const since = new Date((report.created - 600) * 1000).toISOString();
+            for (let page = 1; page <= 20; page++) {
+              const url = new URL(issues);
+              url.search = new URLSearchParams({ state: "all", since, page, per_page: 100 });
+              const results = await send(url, githubHeaders);
+              const match = results.find(item => item.user?.login === "github-actions[bot]" && item.body?.endsWith(marker));
+              if (match) return match;
+              if (results.length < 100) return null;
+            }
+            throw Error("Issue history check incomplete. Review the queue before retrying.");
+          }
+
+          for (let i = 0; i < 10; i++) {
+            const { report } = await send(relay + "/take", siteHeaders, {});
+            if (!report) {
+              console.log("Feedback queue checked, no more reports ready.");
+              break;
+            }
+            const hash = createHash("sha256").update(report.id).digest("hex");
+            const marker = "<!-- site-feedback:" + hash + " -->";
+            const issue = await findPrevious(report, marker) || await send(issues, githubHeaders, {
+              title: report.title,
+              body: report.body + "\n\n" + marker,
+            });
+            if (!Number.isSafeInteger(issue.number)) throw Error("GitHub did not return an issue number");
+            const ack = await send(relay + "/ack", siteHeaders, { id: report.id, number: issue.number });
+            if (!ack.acknowledged) throw Error("Feedback receipt not updated");
+            console.log("Confirmed issue #" + issue.number);
+            await delay(1200);
+          }
+          NODE
