@@ -304,15 +304,7 @@ function usePanelCwd() {
 }
 
 function usePanelRuntime() {
-  return useStore((s) => {
-    const threadId = s.activeThreadId;
-    const conv = threadId ? s.conversations[threadId] : null;
-    const thread = conv?.thread;
-    if (thread?.runtime) return thread.runtime;
-    if (thread?.source === "claude" || threadId?.startsWith("claude:")) return "claude";
-    if (thread?.source === "kimi" || threadId?.startsWith("kimi:")) return "kimi";
-    return s.runtime || "codex";
-  });
+  return useStore((s) => s.runtime || "codex");
 }
 
 // Review tab only exists for git working directories (reference behavior).

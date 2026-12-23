@@ -1,6 +1,7 @@
 // Floating summary of changes, files, agents and sources for the current thread.
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { useStore } from "@app/store.js";
+import { activeCodexId } from "@modules/conversations/state";
 import * as api from "@app/api.js";
 import { basename } from "@app/lib/time.js";
 import { pollWhileVisible } from "@app/lib/visibility.mjs";
@@ -19,7 +20,7 @@ export default function OutputsPanel() {
   const conv = useStore((s) => (s.activeThreadId ? s.conversations[s.activeThreadId] : null));
   const cwd = conv?.thread?.cwd || useStore.getState().cwd || "";
   const git = useGitInfo(cwd, conv);
-  const procs = useBackgroundTerminals(conv?.thread?.id);
+  const procs = useBackgroundTerminals(useStore(activeCodexId));
   const { outputs, sources, agents } = useConversationItems(conv);
   const [agentsOpen, setAgentsOpen] = useState(false);
 

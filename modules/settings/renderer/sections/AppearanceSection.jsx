@@ -3,6 +3,7 @@
 // and persists via lib/appearance.js.
 import React, { useState } from "react";
 import { useStore } from "@app/store.js";
+import { useT } from "@app/i18n.jsx";
 import { cx } from "@app/lib/cx.js";
 import { Card, Row, Toggle, Dropdown, Segmented, lsGet, lsSet } from "./shared.jsx";
 import {
@@ -11,12 +12,15 @@ import {
   FOREGROUNDS,
   UI_FONTS,
   CODE_FONTS,
+  applyMotion,
   readAppearance,
   writeAppearance,
 } from "@app/lib/appearance.js";
 
 export default function AppearanceSection() {
+  const t = useT();
   const theme = useStore((s) => s.ui.theme);
+  const followAgentTheme = useStore((s) => s.ui.followAgentTheme === true);
   const setUi = useStore((s) => s.setUi);
   const [prefs, setPrefs] = useState(() => readAppearance());
   const update = (patch) => setPrefs(writeAppearance(patch));
@@ -31,11 +35,14 @@ export default function AppearanceSection() {
             value={theme}
             options={[
               ["system", "System"],
-              ["light", "Light"],
-              ["dark", "Dark"],
+              ["light", "Light mode"],
+              ["dark", "Dark mode"],
             ]}
             onChange={(v) => setUi({ theme: v })}
           />
+        </Row>
+        <Row title="Match agent colors" desc="Change the workspace colors with the active agent. When off, only the sidebar name changes.">
+          <Toggle label={t("Match agent colors")} on={followAgentTheme} onChange={(v) => setUi({ followAgentTheme: v })} />
         </Row>
         <div className="px-4 py-3.5">
           <div className="rounded-xl border border-(--border-light) bg-(--surface) p-4">
@@ -51,7 +58,7 @@ export default function AppearanceSection() {
                     .catch(() => {});
                 }}
               >
-                Copy theme
+                {t("Copy theme")}
               </button>
               <button
                 className="rounded-lg border border-(--border) px-2.5 py-1 text-[0.75rem] hover:bg-(--surface-hover)"
@@ -67,7 +74,7 @@ export default function AppearanceSection() {
                   } catch {}
                 }}
               >
-                Import
+                {t("Import")}
               </button>
             </div>
           </div>
@@ -191,16 +198,5 @@ function applyPointer(on) {
     document.head.appendChild(st);
   } else if (!on) {
     document.getElementById("pref-pointer-style")?.remove();
-  }
-}
-function applyMotion(v) {
-  document.documentElement.classList.toggle("pref-reduce-motion", v === "on");
-  if (v === "on" && !document.getElementById("pref-motion-style")) {
-    const st = document.createElement("style");
-    st.id = "pref-motion-style";
-    st.textContent = "html.pref-reduce-motion * { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }";
-    document.head.appendChild(st);
-  } else {
-    document.getElementById("pref-motion-style")?.remove();
   }
 }

@@ -142,6 +142,76 @@
   --sidebar-width-target: 17.1875rem;
   --radius-composer: 1.5625rem;
   --conversation-item-gap: 1rem;
+  --agent-fade: 640ms;
+  --agent-transition: var(--agent-fade) cubic-bezier(0.37, 0, 0.63, 1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root:not(.pref-full-motion) { --agent-fade: 0ms; }
+}
+
+:root.pref-reduce-motion { --agent-fade: 0ms; }
+html.pref-reduce-motion * {
+  animation-duration: 0.01ms !important;
+  transition-duration: 0.01ms !important;
+}
+
+/* The name and icon fade through the midpoint to avoid overlapping glyphs.
+   Only these small elements interpolate a custom property. */
+@property --agent-presence {
+  syntax: "<number>";
+  inherits: false;
+  initial-value: 1;
+}
+
+.agent-mark > span {
+  grid-area: 1 / 1;
+  opacity: max(0, var(--agent-presence) * 2 - 1);
+  transition: --agent-presence var(--agent-transition), visibility var(--agent-transition);
+}
+
+.agent-mark > [aria-hidden="true"] {
+  --agent-presence: 0;
+  visibility: hidden;
+}
+
+/* Codex keeps the user's unchanged desktop palette. The other agents use
+   the same neutral surfaces with a hint of warmth or coolness. */
+:root {
+  --base-surface: var(--surface);
+  --base-under: var(--surface-under);
+  --base-input: var(--input-bg);
+  --base-row: var(--sidebar-row-active);
+  --base-bubble: var(--bubble-user);
+}
+
+body[data-agent-theme="claude"] {
+  --accent: #a05947;
+}
+body[data-agent-theme="kimi"] {
+  --accent: #326f78;
+}
+.dark body[data-agent-theme="claude"] { --accent: #e6ad97; }
+.dark body[data-agent-theme="kimi"] { --accent: #8acacb; }
+
+body:is([data-agent-theme="claude"], [data-agent-theme="kimi"]) {
+  --surface: color-mix(in srgb, var(--accent) 1.5%, var(--base-surface));
+  --surface-under: color-mix(in srgb, var(--accent) 3%, var(--base-under));
+  --input-bg: color-mix(in srgb, var(--accent) 0.75%, var(--base-input));
+  --accent-strong: var(--accent);
+  --accent-soft: color-mix(in srgb, var(--accent) 12%, transparent);
+  --sidebar-row-active: color-mix(in srgb, var(--base-row) 80%, var(--accent-soft));
+  --bubble-user: color-mix(in srgb, var(--base-bubble) 80%, var(--accent-soft));
+}
+
+.dark body:is([data-agent-theme="claude"], [data-agent-theme="kimi"]) {
+  --accent-fg: #111111;
+}
+
+/* Transition painted colors locally. Animating inherited theme variables
+   forces a style recalculation throughout long conversations on every frame. */
+body[data-agent-theme] [data-agent-surface] {
+  transition: background-color var(--agent-transition);
 }
 
 html,

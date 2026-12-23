@@ -6,6 +6,14 @@ export function historyRuntime(id) {
   return "codex";
 }
 
+// Keep a linked chat intact. Re-enable its sources to replay the full history.
+export function hasChatProviders(id, providers, handoffs) {
+  if (!providers || id?.startsWith("local-thread:")) return true;
+  if (providers[historyRuntime(id)] !== "enabled") return false;
+  const link = handoffs?.[id];
+  return !link || Object.keys(link.sessions).every((agent) => providers[agent] === "enabled");
+}
+
 export function belongsToHistory(thread, runtime) {
   if (!thread?.id || historyRuntime(thread.id) !== runtime) return false;
   if (thread.runtime && thread.runtime !== runtime) return false;
@@ -82,7 +90,8 @@ function withoutChats(state, ids) {
 export function historyListPatch(state, runtime, rows, complete) {
   const key = lists[runtime];
   const sourceHidden = new Set(state.sourceHidden);
-  const visible = rows.filter((row) => belongsToHistory(row, runtime) && !state.chatVisibility[row.id]);
+  const visible = rows.filter((row) => belongsToHistory(row, runtime)
+    && !state.chatVisibility[row.id] && !state.sessionOwners?.[row.id]);
   const ids = new Set(visible.map((row) => row.id));
   for (const id of ids) sourceHidden.delete(id);
   const missing = new Set();
@@ -151,7 +160,9 @@ export function createChatHistoryState(set, get, api) {
       applySnapshot(await api.chatHistoryRead());
     },
     isChatHidden(id) {
-      return !!get().chatVisibility[id] || get().sourceHidden.has(id);
+      const state = get();
+      return !!state.chatVisibility[id] || state.sourceHidden.has(id)
+        || !hasChatProviders(id, state.providers, state.handoffs);
     },
     forgetSourceChat(id) {
       const state = get();

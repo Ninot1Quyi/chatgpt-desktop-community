@@ -6,11 +6,14 @@ import { useStore, PERMISSIONS, normalizePermission, runtimeConnected } from "@a
 import * as api from "@app/api.js";
 import { cx } from "@app/lib/cx.js";
 import { useT } from "@app/i18n.jsx";
+import { activeCodexId, canSwitchAgent } from "./handoff.mjs";
 import { basename } from "@app/lib/time.js";
 import { cssPixelsToRem, rem } from "@app/lib/cssUnits.js";
 import { Menu, Spinner } from "@app/components/ui.jsx";
 import { RUNTIMES } from "@modules/agent-runtimes";
 import { usePanelStore } from "@modules/workspace-panels/state";
+import { selectProjectCatalog } from "@modules/projects-navigation/state";
+import { RepositoryDialog } from "@modules/projects-navigation";
 import { loadInstalled } from "@modules/projects-navigation/plugin-rpc";
 import {
   PluginIcon,
@@ -148,6 +151,7 @@ function Composer({ centered = false, quick = false }) {
   const activeThreadId = useStore((s) => s.activeThreadId);
   const threadCwd = useStore((s) => s.conversations[s.activeThreadId]?.thread?.cwd);
   const running = useStore((s) => !!s.conversations[s.activeThreadId]?.activeTurnId);
+  const loading = useStore((s) => !!s.activeThreadId && !s.conversations[s.activeThreadId]?.loaded);
   const mode = useStore((s) => s.mode);
   const queueAll = useStore((s) => s.queue);
   const permission = useStore((s) => s.permission);
@@ -218,7 +222,7 @@ function Composer({ centered = false, quick = false }) {
   const imageFileRef = useRef(null);
   const anyFileRef = useRef(null);
 
-  const canSend = text.trim().length > 0 || images.length > 0 || files.length > 0 || mentions.length > 0;
+  const canSend = !loading && (text.trim().length > 0 || images.length > 0 || files.length > 0 || mentions.length > 0);
 
   useEffect(() => {
     if (quick) return;
@@ -382,6 +386,7 @@ function Composer({ centered = false, quick = false }) {
   // "/" commands — same set, order (alphabetical), labels, icons, and
   // context filtering as the reference composer menu.
   const isThread = !!activeThreadId;
+  const codexId = useStore(activeCodexId);
   const slashCommands = menu?.kind !== "slash" ? [] : [
     !isThread && {
       id: "chat", label: "Chat", desc: "Don't work in a project", icon: <LucideIcon name="MessageSquareDashed" size={16} />,
@@ -396,17 +401,18 @@ function Composer({ centered = false, quick = false }) {
       id: "compact",
       label: "Compact",
       desc: running ? "Wait for the current turn to finish" : "Compact this chat's context",
-      disabled: running,
+      disabled: running || !codexId,
       disabledMessage: "Wait for the current turn to finish",
       icon: <LucideIcon name="ListCollapse" size={16} />,
       run: async () => {
-        await api.rpc("thread/compact/start", { threadId: activeThreadId });
+        await api.rpc("thread/compact/start", { threadId: codexId });
         useStore.getState().toast("Compacting context…");
       } },
     isThread && {
       id: "continue", label: "Continue in new chat", desc: "Fork this chat into a new one", icon: <IconCmdFork size={16} />,
+      disabled: !codexId,
       run: async () => {
-        const r = await api.rpc("thread/fork", { threadId: activeThreadId });
+        const r = await api.rpc("thread/fork", { threadId: codexId });
         if (r?.thread?.id) useStore.getState().openThread(r.thread.id);
       } },
     { id: "fast", label: "Fast", desc: useStore.getState().serviceTier ? "Turn off Fast and return to standard speed" : "Turn on Fast for quicker responses", icon: <IconCmdFast size={16} />,
@@ -416,6 +422,7 @@ function Composer({ centered = false, quick = false }) {
         s.toast(s.serviceTier ? "Fast mode on" : "Fast mode off");
       } },
     { id: "goal", label: "Goal", desc: "Set a goal to keep pursuing", icon: <IconCmdGoal size={16} />,
+      disabled: isThread && !codexId,
       run: () => useStore.getState().setUi({ goalDialogOpen: true }) },
     { id: "init", label: "Init", desc: "Create an AGENTS.md file with project instructions", icon: <IconCmdInit size={16} />,
       run: () => doSendRef.current?.("Create an AGENTS.md file with project instructions") },
@@ -679,6 +686,7 @@ function Composer({ centered = false, quick = false }) {
       {!activeThreadId && <HomeContextBar />}
 
       <div
+        data-agent-surface=""
         className="relative rounded-[1.5625rem] bg-(--input-bg) p-2 font-normal backdrop-blur-lg"
         style={{ boxShadow: "var(--shadow-composer)" }}
       >
@@ -991,7 +999,8 @@ function HomeContextBar() {
   const t = useT();
   const cwd = useStore((s) => s.cwd);
   const pickCwd = useStore((s) => s.pickCwd);
-  const gs = useStore((s) => s.gs);
+  const catalog = useStore(selectProjectCatalog);
+  const [choosing, setChoosing] = useState(null);
   const [branch, setBranch] = useState(null);
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
@@ -1009,22 +1018,8 @@ function HomeContextBar() {
     };
   }, [open]);
 
-  // Match the cwd to a known project (longest rootPath wins, like the sidebar).
-  const project = useMemo(() => {
-    const norm = (p) => (p || "").replace(/\\/g, "/");
-    const dir = norm(cwd);
-    let best = null;
-    for (const p of Object.values(gs?.["local-projects"] || {})) {
-      for (const rp of p.rootPaths || []) {
-        const r = norm(rp);
-        if (r && (dir === r || dir.startsWith(r + "/")) && (!best || r.length > best.len)) {
-          best = { p, len: r.length };
-        }
-      }
-    }
-    return best?.p || null;
-  }, [gs, cwd]);
-
+  const match = catalog.match(cwd);
+  const project = match?.hidden ? null : match;
   const projectCwd = project ? cwd : null;
   useEffect(() => {
     let alive = true;
@@ -1047,39 +1042,31 @@ function HomeContextBar() {
     return () => { alive = false; };
   }, [projectCwd]);
 
-  const projects = useMemo(
-    () => Object.entries(gs?.["local-projects"] || {})
-      .map(([id, p]) => ({ id, name: p.name || "Project", path: (p.rootPaths || [])[0] || "" }))
-      .filter((p) => p.path)
-      .sort((a, b) => a.name.localeCompare(b.name)),
-    [gs]
-  );
-
-  // Remove a project from the shared local-projects state (same file the
-  // official client reads, so it disappears from both apps' sidebars).
-  const removeProject = (id) => {
-    const s = useStore.getState();
-    const local = { ...(s.gs?.["local-projects"] || {}) };
-    delete local[id];
-    useStore.setState({ gs: { ...s.gs, "local-projects": local } });
-    api.gsPatch({ "local-projects": local });
-  };
   const q = query.trim().toLowerCase();
-  const filtered = q ? projects.filter((p) => p.name.toLowerCase().includes(q)) : projects;
+  const filtered = open && catalog.visible.filter((p) => p.kind === "local" && p.path &&
+    (!q || [p.name, ...p.rootPaths].some((v) => v.toLowerCase().includes(q))));
+  const selectProject = (p) => {
+    setOpen(false);
+    if (p.rootPaths.length > 1) setChoosing(p);
+    else useStore.getState().setCwd(p.path);
+  };
 
   const chipCls = "flex h-7 items-center gap-1.5 rounded-full px-2 text-[0.8125rem] leading-[1.125rem] text-(--fg-secondary)";
   const iconCls = "opacity-70";
   return (
-    <div className="relative z-0 mx-[0.8125rem] -mb-[1.125rem] flex items-center gap-2 rounded-t-[1.25rem] bg-(--surface-under) px-1.5 pt-1.5 pb-[1.6875rem] dark:bg-(--surface-fog)">
+    <div data-agent-surface="" className="relative z-0 mx-[0.8125rem] -mb-[1.125rem] flex items-center gap-2 rounded-t-[1.25rem] bg-(--surface-under) px-1.5 pt-1.5 pb-[1.6875rem] dark:bg-(--surface-fog)">
       <div ref={wrapRef} className="relative">
         <div className="group/projchip relative inline-flex min-w-0 rounded-full">
           <button
-            title={project ? (project.rootPaths || [])[0] : t("Select project")}
+            title={project ? cwd : t("Select project")}
             onClick={() => { setOpen(!open); setQuery(""); }}
             className={cx(chipCls, "hover:bg-(--surface-hover)")}
           >
             <IconFolder size={13} className={cx(iconCls, project && "group-hover/projchip:invisible")} />
-            <span className="max-w-[13.75rem] truncate">{project ? project.name : t("Select project")}</span>
+            <span className="max-w-[13.75rem] truncate">
+              {project ? project.name : t("Select project")}
+              {project?.rootPaths.length > 1 && ` · ${basename(cwd)}`}
+            </span>
           </button>
           {project && (
             // official behavior: hovering the chip covers the folder icon with a
@@ -1118,7 +1105,8 @@ function HomeContextBar() {
                 <div key={p.id} className="group/projrow relative">
                   <button
                     className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 pr-7 text-left text-[0.8125rem] hover:bg-(--surface-hover)"
-                    onClick={() => { useStore.getState().setCwd(p.path); setOpen(false); }}
+                    title={p.path}
+                    onClick={() => selectProject(p)}
                   >
                     <IconFolder size={14} className="shrink-0 text-(--fg-tertiary)" />
                     <span className="min-w-0 flex-1 truncate">{p.name}</span>
@@ -1126,7 +1114,7 @@ function HomeContextBar() {
                   <button
                     title={t("Remove {project}", { project: p.name })}
                     className="absolute top-1/2 right-1.5 flex h-5 w-5 -translate-y-1/2 items-center justify-center rounded text-(--fg-tertiary) opacity-0 group-hover/projrow:opacity-100 hover:bg-(--surface-active) hover:text-(--fg)"
-                    onClick={(e) => { e.stopPropagation(); removeProject(p.id); }}
+                    onClick={(e) => { e.stopPropagation(); useStore.getState().setProjectHidden(p, true); }}
                   >
                     <IconX size={12} />
                   </button>
@@ -1148,6 +1136,10 @@ function HomeContextBar() {
           </div>
         )}
       </div>
+      {choosing && (
+        <RepositoryDialog project={choosing} onClose={() => setChoosing(null)}
+          onChoose={(path) => useStore.getState().setCwd(path)} />
+      )}
       {project && (
         <>
           <span className={chipCls}>
@@ -1441,7 +1433,7 @@ function ModelChip() {
   const modelsByRuntime = useStore((s) => s.modelsByRuntime);
   const runtimeCatalog = useStore((s) => s.runtimeCatalog);
   const runtime = useStore((s) => s.runtime);
-  const activeThreadId = useStore((s) => s.activeThreadId);
+  const canSwitch = useStore(canSwitchAgent);
   const model = useStore((s) => s.model);
   const effort = useStore((s) => s.effort);
   const serviceTier = useStore((s) => s.serviceTier);
@@ -1472,9 +1464,8 @@ function ModelChip() {
   const rawModelName = shortModelName(current?.displayName || model) || "Model";
   const modelName = rawModelName.replace(/^Claude\s+/i, "");
   const chipName = `${providerName} · ${modelName}`;
-  const locked = !!activeThreadId && !activeThreadId.startsWith("local-thread:");
   const modelGroups = open ? RUNTIMES
-    .filter(({ id }) => (!locked || id === runtime) && connected[id])
+    .filter(({ id }) => (canSwitch || id === runtime) && connected[id])
     .map(({ id, label }) => ({
       id,
       label,

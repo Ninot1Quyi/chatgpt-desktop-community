@@ -1,5 +1,7 @@
 import { createChatHistoryState } from "./chat-history.mjs";
-export { archivedHistory, belongsToHistory, historyListPatch, historyRuntime } from "./chat-history.mjs";
+import { rootKey, selectProjectCatalog } from "./sidebar-projects.mjs";
+export { selectProjectCatalog };
+export { archivedHistory, belongsToHistory, hasChatProviders, historyListPatch, historyRuntime } from "./chat-history.mjs";
 
 export function createProjectsNavigationState(set, get, api) {
   return {
@@ -13,6 +15,71 @@ export function createProjectsNavigationState(set, get, api) {
     navFwd: [],
     _navigating: false,
     gs: {},
+
+    addLocalProject(path) {
+      if (!rootKey(path)) return;
+      const state = get();
+      const known = selectProjectCatalog(state).roots.get(rootKey(path));
+      if (known?.hidden) state.setProjectHidden(known, false);
+      if (!known || known.id.startsWith("folder:")) {
+        state.updateProjectLayout({ folders: [...state.projectLayout.folders, path] });
+      }
+    },
+
+    linkRepository(id, path) {
+      const state = get();
+      const catalog = selectProjectCatalog(state);
+      const owner = catalog.resolve(id);
+      const key = rootKey(path);
+      if (!owner?.path || owner.kind !== "local" || !key || catalog.roots.get(key) === owner) return false;
+      state.updateProjectLayout({ links: [...state.projectLayout.links, { from: owner.path, to: path }] });
+      return true;
+    },
+
+    unlinkRepository(link) {
+      const { projectLayout, updateProjectLayout } = get();
+      updateProjectLayout({ links: projectLayout.links.filter((l) => l.from !== link.from || l.to !== link.to) });
+    },
+
+    setProjectHidden(project, hidden) {
+      get().setSidebarEdit("hiddenProjects", `shared:${project.id}`, hidden || null);
+    },
+
+    toggleFavoriteProject(id) {
+      const state = get();
+      const p = selectProjectCatalog(state).resolve(id);
+      if (!p || p.kind === "virtual") return;
+      const favorites = state.projectLayout.favorites.filter((key) => !p.aliases.includes(key));
+      if (!p.favorite) favorites.push(id);
+      state.updateProjectLayout({ favorites });
+    },
+
+    setProjectOrder(ids) {
+      const state = get();
+      state.updateProjectLayout({ order: [...ids, ...state.projectLayout.order] });
+    },
+
+    togglePinnedProject(cwd) {
+      if (!cwd) return;
+      const state = get();
+      const catalog = selectProjectCatalog(state);
+      const project = catalog.projectFor({ cwd, id: state.activeThreadId });
+      if (project !== catalog.other) return state.togglePinnedProjectId(project.id);
+      state.addLocalProject(cwd);
+      get().togglePinnedProjectId(selectProjectCatalog(get()).match(cwd)?.id);
+    },
+
+    togglePinnedProjectId(id) {
+      const state = get();
+      const catalog = selectProjectCatalog(state);
+      const p = catalog.resolve(id);
+      if (!p || p.kind === "virtual") return;
+      const ids = state.pinnedProjectIds.filter((key) => !p.aliases.includes(key));
+      const paths = state.pinnedProjectPaths.filter((path) => catalog.match(path) !== p);
+      if (paths.length !== state.pinnedProjectPaths.length) state.setPinOrder("pinnedProjectPaths", paths);
+      if (!p.pinned) ids.push(id);
+      state.setPinOrder("pinnedProjectIds", ids);
+    },
 
     currentNavLocation() {
       const { activeThreadId, ui } = get();
@@ -93,24 +160,6 @@ export function mostRecentThreadId(navBack, activeThreadId) {
     ?.threadId || null;
 }
 
-// Favorites affect presentation only. Keep the saved drag order unchanged.
-export function sidebarRuntimeOrder(order, favorites) {
-  if (!favorites.length) return order;
-  return [
-    ...order.filter((id) => favorites.includes(id)),
-    ...order.filter((id) => !favorites.includes(id)),
-  ];
-}
-
-// Hiding the active chat clears the conversation, but it is not navigation.
-// Keep the group the user was browsing, including an explicit manual collapse.
-export function sidebarExpandedRuntime(state, previousThreadId, expandedRuntime) {
-  const { activeThreadId, archivedView, runtime, favoriteRuntimeIds } = state;
-  if (archivedView) return "codex";
-  if (previousThreadId && !activeThreadId && state.isChatHidden(previousThreadId)) return expandedRuntime;
-  return activeThreadId || !favoriteRuntimeIds.length ? runtime : null;
-}
-
 export function togglePinnedId(ids, id) {
   if (!id) return ids || [];
   const current = Array.isArray(ids) ? ids : [];
@@ -128,40 +177,6 @@ export function createReorderedIdsPatch(gs, key, draggedId, targetId) {
   const ids = Array.isArray(gs?.[key]) ? gs[key] : [];
   if (!ids.includes(draggedId) || !ids.includes(targetId)) return null;
   return { [key]: moveBefore(ids, draggedId, targetId) };
-}
-
-export function createProjectOrderPatch(gs, draggedProjectId, targetProjectId) {
-  if (!draggedProjectId || !targetProjectId || draggedProjectId === targetProjectId) {
-    return null;
-  }
-  const projectIds = [
-    ...Object.keys(gs?.["local-projects"] || {}),
-    ...(gs?.["remote-projects"] || []).map((project) => project?.id).filter(Boolean),
-  ];
-  const order = unique([...(gs?.["project-order"] || []), ...projectIds]);
-  if (!order.includes(draggedProjectId) || !order.includes(targetProjectId)) {
-    return null;
-  }
-  const withoutDragged = order.filter((id) => id !== draggedProjectId);
-  const targetIndex = withoutDragged.indexOf(targetProjectId);
-  if (targetIndex < 0) return null;
-  withoutDragged.splice(targetIndex, 0, draggedProjectId);
-  return { "project-order": withoutDragged };
-}
-
-export function createThreadProjectAssignmentPatch(gs, threadId, projectId) {
-  if (!threadId) return null;
-  const assignments = { ...(gs?.["thread-project-assignments"] || {}) };
-  if (projectId) {
-    assignments[threadId] = { ...(assignments[threadId] || {}), projectId };
-  } else {
-    delete assignments[threadId];
-  }
-  return { "thread-project-assignments": assignments };
-}
-
-function unique(list) {
-  return [...new Set(list.filter(Boolean))];
 }
 
 function moveBefore(ids, draggedId, targetId) {

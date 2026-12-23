@@ -2,7 +2,8 @@ import * as api from "@app/api.js";
 
 export const PREF_KEYS = Object.freeze({
   runtimeOrder: "community.runtimeOrder",
-  favoriteRuntimeIds: "community.favoriteRuntimeIds",
+  providers: "community.providers",
+  projectLayout: "community.projectLayout",
   sidebarEdits: "community.sidebarEdits",
   pinnedThreadIds: "community.pinnedThreadIds",
   pinnedProjectIds: "community.pinnedProjectIds",
@@ -72,17 +73,22 @@ export function normalizeSidebarEdits(value) {
   return edits;
 }
 
-export function createPreferencesSlice(set, get, {
-  externalProjectId,
-  isProjectPathInside,
-  normalizeProjectPath,
-  runtimeForThread,
-  runtimeIds,
-  samePath,
-}) {
+export function normalizeProjectLayout(value) {
+  const strings = (list) => Array.isArray(list)
+    ? [...new Set(list.filter((id) => typeof id === "string" && id))] : [];
+  return {
+    order: strings(value?.order),
+    favorites: strings(value?.favorites),
+    folders: strings(value?.folders),
+    links: Array.isArray(value?.links) ? value.links.filter((link) =>
+      typeof link?.from === "string" && typeof link.to === "string" && link.from && link.to) : [],
+  };
+}
+
+export function createPreferencesSlice(set, get, { runtimeIds }) {
   return {
     runtimeOrder: normalizeRuntimeOrder(storedWithLegacy("runtimeOrder", runtimeIds), runtimeIds),
-    favoriteRuntimeIds: normalizeRuntimeIds(stored(PREF_KEYS.favoriteRuntimeIds, []), runtimeIds),
+    projectLayout: normalizeProjectLayout(stored(PREF_KEYS.projectLayout, null)),
     sidebarEdits: normalizeSidebarEdits(stored(PREF_KEYS.sidebarEdits, null)),
     pinnedThreadIds: storedWithLegacy("pinnedThreadIds", []),
     pinnedProjectIds: storedWithLegacy("pinnedProjectIds", []),
@@ -106,54 +112,15 @@ export function createPreferencesSlice(set, get, {
     },
 
     setPinOrder(key, ids) {
-      if (key !== "pinnedThreadIds" && key !== "pinnedProjectIds") return;
+      if (!["pinnedThreadIds", "pinnedProjectIds", "pinnedProjectPaths"].includes(key)) return;
       set({ [key]: ids });
       persist(PREF_KEYS[key], ids);
     },
 
-    togglePinnedProject(cwd, requestedRuntime = null) {
-      if (!cwd) return;
-      const globalState = get().gs || {};
-      const localProjects = globalState["local-projects"] || {};
-      let hit = null;
-      let hitRootLength = -1;
-      for (const entry of Object.entries(localProjects)) {
-        for (const rootPath of entry[1].rootPaths || []) {
-          if (
-            isProjectPathInside(cwd, rootPath) &&
-            normalizeProjectPath(rootPath).length > hitRootLength
-          ) {
-            hit = entry;
-            hitRootLength = normalizeProjectPath(rootPath).length;
-          }
-        }
-      }
-      const activeThreadId = get().activeThreadId;
-      const runtime = requestedRuntime
-        || (activeThreadId
-          ? runtimeForThread(get().activeConversation?.()?.thread, activeThreadId)
-          : get().runtime);
-      if (runtime === "claude" || runtime === "kimi") {
-        return get().togglePinnedProjectId(
-          externalProjectId(runtime, cwd, hit?.[0] || null),
-        );
-      }
-      if (hit) return get().togglePinnedProjectId(hit[0]);
-      const current = get().pinnedProjectPaths;
-      const next = current.some((candidate) => samePath(candidate, cwd))
-        ? current.filter((candidate) => !samePath(candidate, cwd))
-        : [...current, cwd];
-      set({ pinnedProjectPaths: next });
-      persist(PREF_KEYS.pinnedProjectPaths, next);
-    },
-
-    togglePinnedProjectId(projectId) {
-      if (!projectId) return;
-      const current = get().pinnedProjectIds;
-      const next = current.includes(projectId)
-        ? current.filter((id) => id !== projectId)
-        : [...current, projectId];
-      get().setPinOrder("pinnedProjectIds", next);
+    updateProjectLayout(patch) {
+      const projectLayout = normalizeProjectLayout({ ...get().projectLayout, ...patch });
+      set({ projectLayout });
+      persist(PREF_KEYS.projectLayout, projectLayout);
     },
 
     togglePinnedThread(threadId) {
@@ -163,20 +130,6 @@ export function createPreferencesSlice(set, get, {
         ? current.filter((id) => id !== threadId)
         : [...current, threadId];
       get().setPinOrder("pinnedThreadIds", next);
-    },
-
-    toggleFavoriteRuntime(id) {
-      if (!runtimeIds.includes(id)) return;
-      const current = get().favoriteRuntimeIds;
-      const next = current.includes(id) ? current.filter((item) => item !== id) : [...current, id];
-      set({ favoriteRuntimeIds: next });
-      persist(PREF_KEYS.favoriteRuntimeIds, next);
-    },
-
-    setRuntimeOrder(order) {
-      const next = normalizeRuntimeOrder(order, runtimeIds);
-      set({ runtimeOrder: next });
-      persist(PREF_KEYS.runtimeOrder, next);
     },
   };
 }

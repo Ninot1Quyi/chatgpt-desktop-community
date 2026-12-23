@@ -1787,7 +1787,9 @@ export function PluginDetailView({ plugin, onBack, onChanged, onUninstalled }) {
   const toast = (m, k) => useStore.getState().toast(m, k);
   const [currentPlugin, setCurrentPlugin] = useState(plugin);
   const [detail, setDetail] = useState(null); // plugin/read result
-  const [targets, setTargets] = useState([]);
+  const providers = useStore((s) => s.providers);
+  const [allTargets, setTargets] = useState([]);
+  const targets = allTargets.filter(({ id }) => providers[id] === "enabled");
   const [targetsLoading, setTargetsLoading] = useState(true);
   const [busyTargets, setBusyTargets] = useState(() => new Set());
   const [installAllBusy, setInstallAllBusy] = useState(false);
@@ -1850,6 +1852,7 @@ export function PluginDetailView({ plugin, onBack, onChanged, onUninstalled }) {
     activePlugin.source?.path,
     activePlugin.installPath,
     activePlugin.root,
+    providers,
   ]);
 
   const reload = (candidate = activePlugin) =>
@@ -1868,7 +1871,7 @@ export function PluginDetailView({ plugin, onBack, onChanged, onUninstalled }) {
       const result = await api.agentRuntimePluginTargets(
         pluginInstallDescriptor(candidate),
       );
-      const next = result?.targets || [];
+      const next = (result?.targets || []).filter(({ id }) => useStore.getState().providers[id] === "enabled");
       setTargets(next);
       return next;
     } finally {

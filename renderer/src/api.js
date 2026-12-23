@@ -29,10 +29,14 @@ export const reportDiagnostic = (event, context = {}, level = "info") =>
 export const getDiagnosticsInfo = () => b.diagnosticsInfo();
 export const openDiagnosticsLogs = () => b.diagnosticsOpenLogs();
 export const claudeHistoryList = () => b.claudeHistoryList();
-export const claudeHistoryRead = (sessionId) => b.claudeHistoryRead(sessionId);
+export const claudeHistoryRead = (sessionId, ifVersion) => b.claudeHistoryRead(sessionId, ifVersion);
 export const kimiHistoryList = () => b.kimiHistoryList();
-export const kimiHistoryRead = (sessionId) => b.kimiHistoryRead(sessionId);
-export const agentRuntimeCatalog = () => b.agentRuntimeCatalog();
+export const kimiHistoryRead = (sessionId, ifVersion) => b.kimiHistoryRead(sessionId, ifVersion);
+export const agentRuntimeCatalog = (refresh) => b.agentRuntimeCatalog(refresh);
+export const providerStatus = () => b.providerStatus?.();
+export const checkProviders = () => b.checkProviders();
+export const upgradeProvider = (agent, version) => b.upgradeProvider(agent, version);
+export const onProviderChanged = (cb) => b.onProviderChanged?.(cb);
 export const agentRuntimeSend = (request) => b.agentRuntimeSend(request);
 export const onAgentRuntimeEvent = (cb) => b.onAgentRuntimeEvent(cb);
 export const agentRuntimeCancel = (runId) => b.agentRuntimeCancel(runId);

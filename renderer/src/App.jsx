@@ -1,9 +1,9 @@
 import React, { useEffect, useState } from "react";
 import DesktopShell from "@modules/desktop-shell";
 import { COMMANDS, bindingsFor, matchAccel } from "@modules/shortcuts";
-import { mostRecentThreadId } from "@modules/projects-navigation/state";
+import { hasChatProviders, mostRecentThreadId } from "@modules/projects-navigation/state";
 import * as api from "./api.js";
-import { useStore, runtimeConnected } from "./store.js";
+import { useStore, runtimeConnected, selectAgentTheme } from "./store.js";
 import { cx } from "./lib/cx.js";
 import { panelHook } from "./lib/panelHook.js";
 import { pollWhileVisible } from "./lib/visibility.mjs";
@@ -11,6 +11,7 @@ import {
   EXTERNAL_RUNTIMES,
   RUNTIMES,
   RUNTIME_IDS,
+  hasExternalProvider,
   runtimeMeta,
 } from "@modules/agent-runtimes";
 import { Dialog, Toasts, Spinner } from "./components/ui.jsx";
@@ -19,6 +20,19 @@ import { reportDiagnostic } from "@modules/diagnostics";
 import { useT } from "./i18n.jsx";
 
 const Settings = React.lazy(() => import("@modules/settings"));
+
+// Keep the palette independent of sidebar visibility and the conversation tree.
+function AgentTheme() {
+  const agent = useStore(selectAgentTheme);
+  React.useInsertionEffect(() => {
+    // Replace the old palette in one step. A layout read between cleanup and
+    // setup would otherwise start the transition from the default colors.
+    if (agent) document.body.dataset.agentTheme = agent;
+    else delete document.body.dataset.agentTheme;
+  }, [agent]);
+  React.useInsertionEffect(() => () => { delete document.body.dataset.agentTheme; }, []);
+  return null;
+}
 
 export default function App() {
   const init = useStore((state) => state.init);
@@ -46,6 +60,7 @@ export default function App() {
       timer = setTimeout(() => {
         const state = useStore.getState();
         for (const runtime of RUNTIME_IDS) {
+          if (state.providers[runtime] !== "enabled") continue;
           if (runtime !== "codex" || runtimeConnected(state, runtime)) state.refreshHistory(runtime);
         }
       }, 180);
@@ -198,10 +213,11 @@ export default function App() {
   if (!accountChecked || !externalAuthChecked) {
     return <BootScreen status="checking-account" />;
   }
-  if (!anyConnected) return <AuthScreen />;
+  if (!anyConnected && !settingsOpen) return <AuthScreen />;
 
   const overlays = (
     <>
+      <AgentTheme />
       <CommandMenu />
       {settingsOpen && (
         <React.Suspense fallback={null}>
@@ -294,8 +310,13 @@ function BootScreen({ status }) {
 function AuthScreen() {
   const t = useT();
   const loginError = useStore((state) => state.loginError);
+  const providers = useStore((state) => state.providers);
+  const enabled = RUNTIMES.filter(({ id }) => providers[id] === "enabled");
 
-  useEffect(() => pollWhileVisible(() => useStore.getState().refreshExternalAuth(), 4000), []);
+  useEffect(() => {
+    if (!hasExternalProvider(providers)) return;
+    return pollWhileVisible(() => useStore.getState().refreshExternalAuth(), 4000);
+  }, [providers]);
 
   return (
     <div className="app-drag flex h-full w-full items-center justify-center bg-(--surface)">
@@ -305,12 +326,16 @@ function AuthScreen() {
         </div>
         <h1 className="text-[1.375rem] font-semibold">ChatGPT Desktop Community</h1>
         <p className="mt-2 max-w-[21.25rem] text-[0.8125rem] leading-5 text-(--fg-tertiary)">
-          {t("Sign in with any provider below to use its account and models.")}
+          {t(enabled.length ? "Sign in with any provider below to use its account and models." : "Enable a provider to start chatting.")}
         </p>
         <div className="mt-6 flex w-full flex-col gap-2">
-          {RUNTIMES.map((runtime) => (
+          {enabled.map((runtime) => (
             <AuthVendorRow key={runtime.id} meta={runtime} />
           ))}
+          <button type="button" className="mt-2 text-[0.8125rem] text-(--accent) hover:underline"
+            onClick={() => useStore.getState().setUi({ settingsOpen: true, settingsSection: "providers" })}>
+            {t("Manage providers")}
+          </button>
         </div>
         {loginError && (
           <div className="mt-4 text-[0.75rem] leading-5 text-(--danger)">
@@ -390,6 +415,8 @@ function CommandMenu() {
   const setUi = useStore((state) => state.setUi);
   const threads = useStore((state) => state.threads);
   const threadNames = useStore((state) => state.sidebarEdits.threadNames);
+  const providers = useStore((state) => state.providers);
+  const handoffs = useStore((state) => state.handoffs);
   const externalThreads = EXTERNAL_RUNTIMES.map((runtime) =>
     useStore((state) => state[runtime.stateKeys.threads]));
   const openThread = useStore((state) => state.openThread);
@@ -406,6 +433,7 @@ function CommandMenu() {
 
   const filtered = [...threads, ...externalThreads.flat()]
     .filter((thread) => {
+      if (!hasChatProviders(thread.id, providers, handoffs)) return false;
       const text = `${threadNames[thread.id] || thread.name || ""} ${thread.preview || ""} ${thread.cwd || ""}`;
       return text.toLowerCase().includes(query.toLowerCase());
     })

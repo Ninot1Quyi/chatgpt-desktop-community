@@ -18,8 +18,12 @@ export default function WinMenuBar() {
 
   const newChat = () => {
     const s = useStore.getState();
-    s.setUi({ navView: "chats" });
+    s.setUi({ settingsOpen: false, navView: "chats" });
     s.newChat();
+  };
+  const togglePanel = (key) => {
+    const { ui, setUi } = useStore.getState();
+    setUi({ settingsOpen: false, [key]: !ui[key] });
   };
   const setUi = (patch) => useStore.getState().setUi(patch);
 
@@ -52,9 +56,9 @@ export default function WinMenuBar() {
       id: "view",
       label: "View",
       items: [
-        { id: "sidebar", label: "Toggle sidebar", hint: "Ctrl+B", onSelect: () => setUi({ sidebarOpen: !useStore.getState().ui.sidebarOpen }) },
-        { id: "sidePanel", label: "Toggle side panel", hint: "Ctrl+Alt+B", onSelect: () => setUi({ rightOpen: !useStore.getState().ui.rightOpen }) },
-        { id: "bottomPanel", label: "Toggle bottom panel", hint: "Ctrl+J", onSelect: () => setUi({ bottomOpen: !useStore.getState().ui.bottomOpen }) },
+        { id: "sidebar", label: "Toggle sidebar", hint: "Ctrl+B", onSelect: () => togglePanel("sidebarOpen") },
+        { id: "sidePanel", label: "Toggle side panel", hint: "Ctrl+Alt+B", onSelect: () => togglePanel("rightOpen") },
+        { id: "bottomPanel", label: "Toggle bottom panel", hint: "Ctrl+J", onSelect: () => togglePanel("bottomOpen") },
         { sep: true },
         { id: "zoomIn", label: "Zoom in", hint: "Ctrl+=", onSelect: () => api.viewZoom("in") },
         { id: "zoomOut", label: "Zoom out", hint: "Ctrl+-", onSelect: () => api.viewZoom("out") },

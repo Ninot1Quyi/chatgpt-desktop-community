@@ -64,7 +64,29 @@ function startLogin({ args, binary, runtime }) {
   return { started: true };
 }
 
+function startUpgrade({ runtime, binary }, options) {
+  options?.progress({ step: "terminal" });
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "community-upgrade-"));
+  const launcher = path.join(directory, "upgrade.command");
+  const command = runtime === "kimi" ? "upgrade" : "update";
+  fs.writeFileSync(launcher, [
+    "#!/bin/zsh",
+    `${shellQuote(binary)} ${command}`,
+    'read -k 1 "?Press any key to close..."',
+    'rm -f -- "$0"',
+    'rmdir -- "$0:h"',
+  ].join("\n"), { mode: 0o700 });
+  return new Promise((resolve, reject) => {
+    const child = spawn("/usr/bin/open", [launcher], { stdio: "ignore" });
+    child.once("error", reject);
+    child.once("close", (code) => code === 0 ? resolve() : reject(new Error("Could not open Terminal")));
+  });
+}
+
 module.exports = {
+  codexPackageKey: `darwin-${process.arch}`,
+  tarBinary: "/usr/bin/tar",
+  startUpgrade,
   resolveClaudeBinary,
   resolveKimiBinary,
   startLogin,

@@ -41,7 +41,7 @@ export default function DesktopShell({ overlays }) {
     <div className="app-shell-root desktop-shell-macos relative h-full w-full overflow-hidden">
       <div className="flex h-full w-full">
         <SidebarColumn />
-        <div className="flex min-w-0 flex-1 flex-col bg-(--surface) pt-[2.875rem]">
+        <div data-agent-surface="" className="flex min-w-0 flex-1 flex-col bg-(--surface) pt-[2.875rem]">
           {ui.navView === "chats" ? <Conversation /> : <NavViews />}
           {ui.bottomOpen && (
             <div className="slide-in-up h-[17.5rem] shrink-0 border-t border-(--border-light)">

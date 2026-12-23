@@ -36,6 +36,7 @@ const {
 } = require("@modules/desktop-shell");
 const {
   registerAgentRuntimeHandlers,
+  createManagedCodex,
 } = require("@modules/agent-runtimes");
 const { registerRolloutActivity } = require("./rollout-activity");
 const { initUpdater } = require("@modules/updater");
@@ -110,6 +111,18 @@ protocol.registerSchemesAsPrivileged([
 // ---------------------------------------------------------------------------
 // AppServerBridge — spawns `codex app-server`, speaks newline-delimited JSON.
 // ---------------------------------------------------------------------------
+// Use Chromium's system proxy for large Codex downloads, without cookies.
+const fetchCodexPackage = (url, options) => net.fetch(url, {
+  ...options, credentials: "omit", bypassCustomProtocolHandlers: true,
+});
+
+const managedCodex = createManagedCodex({
+  directory: app.getPath("userData"),
+  host: agentRuntimeHost,
+  fetchImpl: fetchCodexPackage,
+  pinned: !!process.env.CODEX_CLI_PATH,
+});
+
 class AppServerBridge {
   constructor() {
     this.proc = null;
@@ -121,6 +134,7 @@ class AppServerBridge {
     this.userAgent = null;
     this.binary = null;
     this.binaryCandidates = [];
+    this.activeTurns = new Set();
     this.lastError = null;
   }
 
@@ -129,7 +143,15 @@ class AppServerBridge {
       homePath: app.getPath("home"),
     });
     this.binaryCandidates = resolution.candidates;
-    return resolution.binary;
+    if (!managedCodex.fallback) return managedCodex.choose(resolution.binary);
+    return managedCodex.selected || resolution.binary;
+  }
+
+  retryOriginal() {
+    if (!managedCodex.selected || app.isQuitting) return;
+    console.warn("[bridge] Updated Codex failed to start, reverting to original runtime");
+    managedCodex.disable();
+    this.restartSoon();
   }
 
   start() {
@@ -178,16 +200,19 @@ class AppServerBridge {
       this.proc = null;
       this.failAll(new Error(`Failed to spawn codex app-server: ${err.message}`));
       this.broadcastStatus();
+      this.retryOriginal();
     });
     this.proc.on("exit", (code, signal) => {
       console.log(`[bridge] app-server exited code=${code} signal=${signal}`);
       const wasReady = this.status === "ready";
+      this.activeTurns.clear();
       this.proc = null;
       this.status = "crashed";
       this.lastError = `app-server exited (code ${code})`;
       this.failAll(new Error(`app-server exited (code ${code})`));
       this.broadcastStatus();
       if (wasReady) this.restartSoon();
+      else this.retryOriginal();
     });
     this.handshake();
   }
@@ -232,6 +257,7 @@ class AppServerBridge {
       reject: (err) => {
         clearTimeout(timer);
         console.error("[bridge] initialize failed:", err.message);
+        if (managedCodex.selected) this.killProcess();
         this.status = "crashed";
         this.lastError = err.message;
         this.broadcastStatus();
@@ -294,6 +320,8 @@ class AppServerBridge {
       return;
     }
     if (msg.method) {
+      if (msg.method === "turn/started") this.activeTurns.add(msg.params?.threadId);
+      if (msg.method === "turn/completed") this.activeTurns.delete(msg.params?.threadId);
       if (msg.method === "account/rateLimits/updated" || msg.method === "account/updated") {
         invalidateCodexRateLimits();
       }
@@ -606,7 +634,7 @@ ipcMain.handle("window:open-thread", (_e, { threadId }) => {
   return true;
 });
 
-registerPreferenceHandlers({
+const preferences = registerPreferenceHandlers({
   fs,
   ipcMain,
   legacyPreferencePaths,
@@ -717,9 +745,18 @@ ipcMain.handle("app:info", () => ({
 registerAgentRuntimeHandlers({
   app,
   BrowserWindow,
+  preferences,
   host: agentRuntimeHost,
   ipcMain,
   session,
+  updates: {
+    managed: managedCodex,
+    codexBinary: () => bridge.binary || bridge.resolveBinary(),
+    codexBusy: () => bridge.activeTurns.size > 0 || [...bridge.pending.values()].some((p) => p.method === "turn/start"),
+    publish: (status) => bridge.broadcast("provider:changed", status),
+    fetchImpl: globalThis.fetch,
+    logFailure: (data) => diagnostics.log("error", "provider", "update_failed", data),
+  },
 });
 registerRolloutActivity(ipcMain, path.join(app.getPath("home"), ".codex", "sessions"));
 

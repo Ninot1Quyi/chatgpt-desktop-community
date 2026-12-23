@@ -16,6 +16,18 @@ const fakeHost = {
   resolveKimiBinary: () => "kimi",
 };
 
+test("disabled providers are not probed or offered as plugin targets", async () => {
+  const result = await getPluginInstallTargets({
+    enabled: (id) => id === "codex",
+    plugin: { name: "demo-plugin" },
+    host: {
+      resolveClaudeBinary: () => assert.fail("unexpected Claude probe"),
+      resolveKimiBinary: () => assert.fail("unexpected Kimi probe"),
+    },
+  });
+  assert.deepEqual(result.targets.map((target) => target.id), ["codex"]);
+});
+
 function jsonResponse(value) {
   return {
     ok: true,

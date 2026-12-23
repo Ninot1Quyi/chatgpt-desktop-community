@@ -78,6 +78,21 @@ test("lists and parses indexed Kimi Code sessions", async (t) => {
   assert.equal(listed.sessions[0].runtime, "kimi");
 
   const result = await readKimiSession({ configDir, sessionId: SESSION_ID });
+  const check = { configDir, sessionId: SESSION_ID, ifVersion: result.version };
+  assert.deepEqual(await readKimiSession(check), { unchanged: true });
+  const dir = path.join(configDir, "sessions", "wd-test", SESSION_ID);
+  const wire = path.join(dir, "agents", "main", "wire.jsonl");
+  await fs.promises.appendFile(wire, JSON.stringify({
+    type: "turn.prompt", input: [{ type: "text", text: "Native follow-up" }],
+  }) + "\n");
+  const updated = await readKimiSession(check);
+  assert.notEqual(updated.version, result.version);
+  assert.equal(updated.turns.length, 2);
+  const latest = await readKimiSession({ ...check, latestOnly: true });
+  assert.equal(latest.turnCount, 2);
+  assert.deepEqual(latest.turns, updated.turns.slice(-1));
+  await fs.promises.writeFile(path.join(dir, "state.json"), JSON.stringify({ archived: true }));
+  await assert.rejects(readKimiSession({ ...check, ifVersion: updated.version }), /not found/);
   assert.equal(result.thread.model, "kimi-code/k3");
   assert.equal(result.thread.effort, "high");
   assert.equal(result.turns.length, 1);

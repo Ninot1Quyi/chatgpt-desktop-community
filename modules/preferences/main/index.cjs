@@ -59,12 +59,13 @@ function registerPreferenceHandlers({
   });
 
   const read = () => readObject(fs, prefsPath) || {};
-  ipcMain.handle("prefs:read", () => read());
-
   let pending = {};
+  const listeners = new Map();
+  ipcMain.handle("prefs:read", () => ({ ...read(), ...pending }));
   let writeTimer = null;
   ipcMain.handle("prefs:write", (_event, { key, value }) => {
     pending[key] = value;
+    listeners.get(key)?.(value);
     clearTimeout(writeTimer);
     writeTimer = setTimeout(() => {
       const nextPending = pending;
@@ -81,7 +82,13 @@ function registerPreferenceHandlers({
     return true;
   });
 
-  return { prefsPath, read };
+  return {
+    prefsPath, read,
+    watch(key, listener) {
+      listeners.set(key, listener);
+      listener(Object.hasOwn(pending, key) ? pending[key] : read()[key]);
+    },
+  };
 }
 
 module.exports = {

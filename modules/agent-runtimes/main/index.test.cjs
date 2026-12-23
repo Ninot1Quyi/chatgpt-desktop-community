@@ -4,7 +4,10 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const {
+  createModelCache,
+  getExternalAuthStatus,
   getKimiAuth,
+  getRuntimeCatalog,
   normalizeKimiWebProfile,
   parseKimiOAuthProfile,
   parseKimiUsagePayload,
@@ -28,6 +31,57 @@ const catalog = {
     models: [{ model: "kimi-code/k3" }],
   },
 };
+
+test("Claude validation never probes Kimi", async () => {
+  const host = {
+    resolveClaudeBinary: () => "claude",
+    resolveKimiBinary: () => assert.fail("unexpected Kimi probe"),
+    startLogin() {},
+  };
+  const result = await getRuntimeCatalog({ runtime: "claude", host });
+  validateRun({ runtime: "claude", model: "sonnet" }, result);
+});
+
+test("disabled providers skip binary, model and credential probes", async () => {
+  const host = {
+    resolveClaudeBinary: () => assert.fail("unexpected Claude probe"),
+    resolveKimiBinary: () => assert.fail("unexpected Kimi probe"),
+    startLogin() {},
+  };
+  assert.deepEqual(await getRuntimeCatalog({ providers: [], host }), {});
+  assert.deepEqual(await getExternalAuthStatus({ providers: [], host }), { claude: null, kimi: null });
+});
+
+test("Kimi catalog shares concurrent work, invalidates on change and retries failures", async (t) => {
+  const home = await fs.promises.mkdtemp(path.join(os.tmpdir(), "community-models-"));
+  t.after(() => fs.promises.rm(home, { recursive: true, force: true }));
+  const binary = path.join(home, "kimi");
+  let now = 0;
+  let calls = 0;
+  const cache = createModelCache(async () => {
+    calls++;
+    if (calls === 6) throw new Error("offline");
+    if (calls === 7) return [];
+    return [{ model: "k3" }];
+  }, () => now);
+  const read = (options) => cache(binary, home, { KIMI_CODE_HOME: home }, options);
+  await Promise.all(Array.from({ length: 20 }, () => read()));
+  await read({ model: "k3" });
+  assert.equal(calls, 1);
+  await read({ refresh: true });
+  await read({ model: "new-model" });
+  assert.equal(calls, 3);
+  await fs.promises.writeFile(path.join(home, "config.toml"), "# updated");
+  await read();
+  await fs.promises.writeFile(binary, "new binary");
+  await read();
+  assert.equal(calls, 5);
+  now += 60001;
+  await assert.rejects(read(), /offline/);
+  assert.deepEqual(await read(), []);
+  assert.deepEqual(await read(), [{ model: "k3" }]);
+  assert.equal(calls, 8);
+});
 
 test("runtime validation accepts only a model owned by that runtime", () => {
   assert.doesNotThrow(() => validateRun({ runtime: "claude", model: "sonnet" }, catalog));

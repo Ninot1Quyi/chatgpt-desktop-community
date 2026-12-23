@@ -25,17 +25,16 @@ test("Sites view uses the Sites plugin when available and can create a Sites cha
   assert.match(source, /Create a website that /);
 });
 
-test("project and thread drag write the official shared global-state keys", () => {
+test("project and thread drag persist only community layout and move preferences", () => {
   const sidebar = read("modules/projects-navigation/renderer/Sidebar.jsx");
   const state = read("modules/projects-navigation/renderer/state.js");
   assert.match(sidebar, /application\/x-chatgpt-desktop-sidebar/);
   assert.match(sidebar, /type: "project", projectId: project\.id/);
   assert.match(sidebar, /type: "thread", threadId: thread\.id/);
-  assert.match(sidebar, /gsPatch\(patch\)/);
-  assert.match(state, /export function createProjectOrderPatch/);
-  assert.match(state, /"project-order"/);
-  assert.match(state, /export function createThreadProjectAssignmentPatch/);
-  assert.match(state, /"thread-project-assignments"/);
+  assert.doesNotMatch(sidebar, /gsPatch/);
+  assert.match(sidebar, /setProjectOrder\(order\)/);
+  assert.match(sidebar, /setSidebarEdit\("moves"/);
+  assert.match(state, /updateProjectLayout/);
 });
 
 test("sidebar retains Help while adding a pending-update-only entry", () => {
@@ -46,7 +45,7 @@ test("sidebar retains Help while adding a pending-update-only entry", () => {
   assert.match(sidebar, /IconHelpCircle/);
   assert.match(sidebar, /HELP_URL/);
   assert.match(sidebar, /title="Help"/);
-  assert.match(sidebar, /label: "Usage remaining"/);
+  assert.match(sidebar, /label: "Codex usage remaining"/);
   assert.match(sidebar, /shouldShowUpdateEntry\(updateStatus\)/);
   assert.match(sidebar, /\{showUpdate && \(/);
   assert.match(sidebar, /\{t\("Updates"\)\}/);
@@ -55,6 +54,20 @@ test("sidebar retains Help while adding a pending-update-only entry", () => {
   assert.match(store, /set\(\{ updateStatus: s \}\)/);
   assert.match(settings, /const st = useStore\(\(s\) => s\.updateStatus\)/);
   assert.doesNotMatch(settings, /api\.getUpdateStatus\(\)/);
+});
+
+test("settings reserve the Windows menu bar without adding a second title bar", () => {
+  const shell = "modules/desktop-shell/implementations/windows-frameless/";
+  const renderer = read(shell + "renderer.jsx");
+  const header = renderer.slice(renderer.indexOf("function WindowsHeader()"), renderer.indexOf("function WindowsPeekHeader()"));
+  const settings = read("modules/settings/renderer/Settings.jsx");
+
+  assert.match(read(shell + "styles.css"), /--window-header-height: var\(--height-toolbar\)/);
+  assert.match(header, /app-drag .*h-\(--window-header-height\)/);
+  assert.match(header, /!ui\.settingsOpen && [\s\S]*?<NavigationButtons \/>[\s\S]*?\)\}\s*<WinMenuBar \/>[\s\S]*?<WinWindowControls \/>/);
+  assert.match(settings, /top-\[var\(--window-header-height,0rem\)\]/);
+  assert.match(settings, /calc\(var\(--height-toolbar\)-var\(--window-header-height,0rem\)\)/);
+  assert.doesNotMatch(settings, /<WinMenuBar|<WinWindowControls/);
 });
 
 test("settings link only to supported sections and the external account page", () => {

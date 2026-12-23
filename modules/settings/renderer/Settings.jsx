@@ -12,7 +12,6 @@ import {
   codexRemainingPercent,
   codexResetDate,
 } from "@modules/agent-runtimes";
-import { RuntimeFavoriteButton } from "@modules/projects-navigation";
 import {
   COMMANDS,
   bindingFor,
@@ -21,12 +20,11 @@ import {
 } from "@modules/shortcuts";
 import { Spinner } from "@app/components/ui.jsx";
 import { IconHeaderBack, IconNavPlugins, IconSearch } from "@app/components/icons.jsx";
-import { runtimeMeta } from "@modules/agent-runtimes";
 import {
   IconArchive, IconCard, IconConfiguration, IconFolder, IconGear, IconGlobe, IconHook,
   IconKeyboard, IconMic, IconPalette, IconPersonalization, IconShield, IconUser,
 } from "./SettingsIcons.jsx";
-import { SortableList } from "./SortableList.jsx";
+import ProvidersCard from "./sections/ProvidersCard.jsx";
 import { Card, Row, Toggle, Dropdown, Segmented, lsGet, lsSet } from "./sections/shared.jsx";
 import ProfileSection from "./sections/ProfileSection.jsx";
 import AppearanceSection from "./sections/AppearanceSection.jsx";
@@ -108,7 +106,8 @@ export default function Settings() {
   useEffect(() => {
     if (!open) return;
     const onKey = (e) => {
-      if (e.key === "Escape" && !useStore.getState().pendingChatRemoval) setUi({ settingsOpen: false });
+      if (e.key !== "Escape" || e.defaultPrevented || useStore.getState().pendingChatRemoval) return;
+      if (!document.querySelector('[role="menu"]')) setUi({ settingsOpen: false });
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -126,12 +125,14 @@ export default function Settings() {
       || t(it.label).toLowerCase().includes(q)),
   })).filter((g) => g.items.length > 0);
   const active = SECTIONS.flatMap((g) => g.items).find((it) => it.id === section);
+  // Hosts without an in-window header still need a draggable strip.
+  const dragSpace = <div className="app-drag h-[calc(var(--height-toolbar)-var(--window-header-height,0rem))] shrink-0" />;
 
   return (
-    <div className="fade-in absolute inset-0 z-50 flex bg-(--surface)">
+    <div className="fade-in absolute inset-x-0 top-[var(--window-header-height,0rem)] bottom-0 z-50 flex bg-(--surface)">
       {/* left nav column */}
       <div className="flex w-[14.375rem] shrink-0 flex-col border-r border-(--border-light) bg-(--surface-under)">
-        <div className="app-drag h-[2.875rem] shrink-0" />
+        {dragSpace}
         <button
           className="mx-2 mb-1 flex h-8 shrink-0 items-center gap-2 rounded-lg px-[0.5625rem] text-[0.8125rem] text-(--fg-secondary) hover:bg-(--surface-hover) hover:text-(--fg)"
           onClick={close}
@@ -188,7 +189,7 @@ export default function Settings() {
 
       {/* right content */}
       <div className="flex min-w-0 flex-1 flex-col">
-        <div className="app-drag h-[2.875rem] shrink-0" />
+        {dragSpace}
         <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto">
           <div className={cx("mx-auto px-8 pt-2 pb-16", history ? "max-w-[52rem]" : "max-w-[40rem]")}>
             <h1 className="mb-5 text-[1.375rem] font-semibold">{active ? t(active.label) : ""}</h1>
@@ -305,7 +306,7 @@ function GeneralSection() {
           />
         </Row>
       </Card>
-      <RuntimeOrderCard />
+      <ProvidersCard />
       <DiagnosticsCard />
       <Card title="Updates">
         <UpdateRow />
@@ -352,23 +353,6 @@ function DiagnosticsCard() {
           {t("Open logs folder")}
         </button>
       </Row>
-    </Card>
-  );
-}
-
-// Drag-to-reorder card for sidebar vendor sections; the row data and visuals
-// come from the runtime registry, the drag behavior from SortableList.
-function RuntimeOrderCard() {
-  const runtimeOrder = useStore((s) => s.runtimeOrder);
-  const setRuntimeOrder = useStore((s) => s.setRuntimeOrder);
-  const items = runtimeOrder.map((id) => {
-    const meta = runtimeMeta(id);
-    return { id, label: meta.label, icon: meta.icon(14), action: <RuntimeFavoriteButton runtime={id} /> };
-  });
-  return (
-    <Card title="Sidebar">
-      <Row title="Agent order and favorites" desc="Drag to set the order. Starred agents appear first and expand by default in the sidebar." />
-      <SortableList items={items} onChange={setRuntimeOrder} />
     </Card>
   );
 }

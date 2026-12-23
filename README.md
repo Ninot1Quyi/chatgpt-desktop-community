@@ -10,7 +10,7 @@ Use **Codex, Claude Code, and Kimi Code** in one desktop window on Windows or ma
 
 **Light** is our first design principle. Keep the familiar ChatGPT Desktop layout and interactions. Spend less time waiting for the app, finding a conversation, or getting back to where you were.
 
-![Codex and Kimi Code show separate chats for the same Atlas project in the sidebar](docs/screenshots/workspace-en.png)
+![Independent chats under Atlas with the most recently used agent shown beside each title](docs/screenshots/workspace-en.png)
 
 *This guide describes `main`. Screenshots use sample data. The per-agent archive, monthly chart, and standalone uninstallers were added after [v0.2.1](https://github.com/Ninot1Quyi/chatgpt-desktop-community/releases/tag/v0.2.1).*
 
@@ -28,13 +28,14 @@ After a hundred turns, how easily can you get back to the third one? When you hi
 
 **Match the control to the job.** Renaming a chat takes one row menu. Finding one archived chat among hundreds calls for a full page with search and filters. Settings appear when they have a working action behind them.
 
-## Work across agents
+## Find chats by project
 
-1. **Star the agents you use most.** You can choose several. Favorites come first and open by default. Reorder them in **Settings → General → Agent order and favorites**. With no favorites, the selected agent opens by default.
-2. **Organize in place.** Use the **…** menu beside a project or chat to pin, rename, or remove it. Move a chat between projects within the same agent. Archiving the current chat keeps the group open and preserves the list you expanded with **Show more**.
-3. **Find it again.** Open **Settings → Data & privacy → Archived chats**, choose an agent, then search or filter by project. Results are grouped by project and paginated. **Removed projects** has its own list and a **Restore to sidebar** action.
+1. **One entry per project.** Codex, Claude Code, and Kimi Code chats appear together and keep separate histories. Each chat shows the last agent used. Folders with the same name at different paths stay separate.
+2. **Link repositories.** Choose **… → Manage repositories** on a local project to add another folder. Pick a repository when starting a chat. Unlinking restores the separate groups and keeps existing working directories intact.
+3. **Star and sort projects.** Drag projects in the sidebar to reorder them. Click a project's star to move it to the top and expand it by default. The **…** menu on projects and chats still offers pin, rename, and remove.
+4. **Find it again.** Open **Settings → Data & privacy → Archived chats**, select the original agent, then search or filter by project. Restore a whole project from **Removed projects**.
 
-Suppose Codex and Kimi Code both work in `Atlas`. Archiving a Kimi chat leaves the Codex list alone. If you later hide `Atlas` from Kimi’s sidebar, that chat still appears under **Kimi Code → Atlas** in the archive.
+For example, link the frontend and backend repositories under `Atlas` to see their chats together. After archiving a Kimi chat, look under **Kimi Code → Atlas** to find it.
 
 <details>
 <summary>See the archive for one agent</summary>
@@ -49,7 +50,7 @@ Community reads history from the agent that owns it. A local archive stores a co
 
 | Action in Community | Effect |
 | --- | --- |
-| Star an agent, pin an item, or rename a project | Saves a local preference. Project folders keep their names. |
+| Link repositories, star, reorder, pin, or rename a project | Saves a local preference. Project folders keep their names. |
 | Move a chat | Changes its sidebar group. The agent and working directory stay the same. |
 | Remove a project from the sidebar | Keeps files on disk. Unpinned active chats appear in **Other chats**. Pins and archive groups are preserved. |
 | Archive or unarchive a chat locally | Changes visibility in Community. The original client keeps its own archive status. |
@@ -59,18 +60,34 @@ Community reads history from the agent that owns it. A local archive stores a co
 
 Chat titles come from the agent’s history or your own edits. When a title is missing, you may see the opening prompt or a default label. Browsing history does not start a background model request to generate new titles.
 
-Community refreshes its lists when the window regains focus. You can also refresh a single agent from its sidebar heading. History availability depends on what that agent still exposes.
+Community refreshes its lists when the window regains focus. You can also refresh history from the **Projects** heading. History availability depends on what that agent still exposes.
 
 ## Get started
 
 Download the [latest release](https://github.com/Ninot1Quyi/chatgpt-desktop-community/releases/latest). On **Windows x64**, use the installer or extract the portable ZIP. On **macOS**, use the universal DMG or ZIP for Apple silicon and Intel.
 
-Packaged builds include the Codex runtime. Community connects to its local `codex app-server`. To use Claude Code or Kimi Code, install the corresponding CLI and sign in with that agent. Choose a project and model in **New chat**. Existing conversations continue with the agent that created them.
+Packaged builds include the Codex runtime. Community connects to its local `codex app-server`. To use Claude Code or Kimi Code, install the corresponding CLI and sign in with that agent. Choose a project and model in **New chat**.
+
+Manage supported agents in **Settings → General → Providers**. Switch an agent off temporarily or remove it and use **Add provider** to bring it back. Chats that depend on an agent stay hidden until all their agents are enabled again. Your original chats and sign-ins are preserved. If you remove every agent, choose **Manage providers** on the sign-in screen. The workspace still uses the local `codex app-server` when Codex chat is disabled.
+
+**Switch agents in the same chat** from the model picker once the current turn and queue finish. The chat stays in the project and is archived under its original agent. Community asks before sharing context with each destination in that chat. Switching the selection alone sends nothing.
+
+A new agent receives excerpts from up to six recent turns and may also receive the opening request. When you return, Community checks the last turn in that agent’s session. If it still matches, the agent resumes and receives only the excerpts it missed. If they exceed the per-message limit, recent turns go first and subsequent messages to that agent carry the older excerpts.
+
+If you continued in the original client, Community starts a separate native session on your next send to that agent. You still see one chat in the sidebar. The original client's extra turns stay separate. Community saves session IDs, turn ranges and verification metadata locally to reconstruct the chat from native histories. It keeps no extra transcript and makes no extra model call to summarize it. Shared excerpts can appear in the receiving agent’s native history.
 
 - **Conversations** support streaming Markdown, attachments, queued messages, and live tool activity. The available models, reasoning controls, and approval flows depend on the agent.
 - **Workspace panels** bring files, changes, review, the terminal, browser, and side chat into the same window. The embedded browser supports navigation with a subset of the original client's controls.
 - **Settings → Profile → Token activity** shows Codex usage. Daily, weekly, monthly, and cumulative views reuse the same daily records. Monthly covers the last 12 calendar months, labels the current month to date, and leaves missing months blank. A reported zero stays distinct from missing data.
 - **Appearance** follows the system or uses a fixed light or dark theme.
+
+### Agent updates
+
+When a blue dot and update count appear next to your avatar, click the count to see which agents have updates. You can also open **Provider** from your profile menu. A blue arrow marks an update and a green dot indicates a signed-in account. Each tab shows version information, the last check time and a refresh button.
+
+Community checks once a day while in the foreground. Selecting Update or Retry starts the upgrade without a second confirmation in Community. Interrupted Codex downloads can resume. Verified Codex updates apply to Community on its next launch. If the new runtime fails to start, Community tries the original runtime. Claude Code and Kimi Code on macOS use their terminal updaters. Update custom CLI paths set through environment variables manually.
+
+For native Kimi Code on Windows, Community verifies the official executable's SHA-256 and version before replacing the shared CLI, then checks the installed version. Other apps using that CLI will use the new version. If the final check fails, Community attempts to restore the previous executable. To roll back manually, quit Community and Kimi, rename the current `kimi.exe` in `%USERPROFILE%\.kimi-code\bin` to keep a copy, rename `kimi.exe.community.bak` to `kimi.exe`, and run `kimi --version`. Settings and conversations stay in place.
 
 ### Uninstall
 

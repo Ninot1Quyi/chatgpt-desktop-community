@@ -72,8 +72,8 @@ function execFileUtf8(binary, args, options = {}) {
   });
 }
 
-async function loadKimiModels(binary) {
-  const { stdout } = await execFileUtf8(binary, ["provider", "list", "--json"]);
+async function loadKimiModels(binary, env = process.env) {
+  const { stdout } = await execFileUtf8(binary, ["provider", "list", "--json"], { env, timeout: 10000 });
   const catalog = JSON.parse(stdout);
   const providers = catalog.providers || {};
   return Object.entries(catalog.models || {})
@@ -85,20 +85,65 @@ async function loadKimiModels(binary) {
     }));
 }
 
+// One process-wide entry for the active installation. No watcher or idle timer.
+function createModelCache(load, now = Date.now) {
+  let entry;
+  async function stamp(file) {
+    try {
+      const stat = await fs.promises.stat(file);
+      return [stat.mtimeMs, stat.ctimeMs, stat.size];
+    } catch {
+      return null;
+    }
+  }
+  return async (binary, homePath, env, { model, refresh } = {}) => {
+    const config = path.join(getKimiConfigDir(homePath, env), "config.toml");
+    const key = JSON.stringify([binary, config, ...await Promise.all([stamp(binary), stamp(config)])]);
+    if (entry?.key === key) {
+      if (entry.pending) return entry.pending;
+      if (!refresh && entry.until > now() && (!model || entry.models.some((item) => item.model === model))) {
+        return entry.models;
+      }
+    }
+    const next = { key, pending: load(binary, env) };
+    entry = next;
+    try {
+      next.models = await next.pending;
+      next.until = now() + (next.models.length ? 60000 : 0);
+      return next.models;
+    } catch (error) {
+      if (entry === next) entry = null;
+      throw error;
+    } finally {
+      next.pending = null;
+    }
+  };
+}
+
+const kimiModelsFor = createModelCache(loadKimiModels);
+
 async function getRuntimeCatalog({
   homePath,
   env = process.env,
   host,
+  runtime,
+  providers = runtime ? [runtime] : ["claude", "kimi"],
+  model,
+  refresh,
 } = {}) {
   const implementation = requireHost(host);
-  const claudeBinary = implementation.resolveClaudeBinary(homePath, env);
-  const kimiBinary = implementation.resolveKimiBinary(homePath, env);
+  const claudeBinary = providers.includes("claude") ? implementation.resolveClaudeBinary(homePath, env) : null;
+  const kimiBinary = providers.includes("kimi") ? implementation.resolveKimiBinary(homePath, env) : null;
   let kimiModels = [];
   let kimiError = null;
   if (kimiBinary) {
-    try { kimiModels = await loadKimiModels(kimiBinary); } catch (error) { kimiError = error.message; }
+    try {
+      kimiModels = await kimiModelsFor(kimiBinary, homePath, env, { model, refresh });
+    } catch (error) {
+      kimiError = error.message;
+    }
   }
-  return {
+  const catalog = {
     claude: {
       id: "claude",
       label: "Claude Code",
@@ -120,6 +165,7 @@ async function getRuntimeCatalog({
       models: kimiModels,
     },
   };
+  return Object.fromEntries(Object.entries(catalog).filter(([id]) => providers.includes(id)));
 }
 
 function validateRun(request, catalog) {
@@ -194,9 +240,9 @@ async function runExternalAgent(request, {
   onPermissionRequest,
 } = {}) {
   const implementation = requireHost(host);
-  const catalog = await getRuntimeCatalog({ homePath, env, host: implementation });
-  validateRun(request, catalog);
   const runtime = request.runtime;
+  const catalog = await getRuntimeCatalog({ homePath, env, host: implementation, runtime, model: request.model });
+  validateRun(request, catalog);
   const cwd = request.cwd && fs.existsSync(request.cwd) ? request.cwd : homePath;
   let sessionId = request.sessionId || null;
   let child;
@@ -310,10 +356,11 @@ async function getExternalAuthStatus({
   homePath,
   env = process.env,
   host,
+  providers = ["claude", "kimi"],
 } = {}) {
   const [claude, kimi] = await Promise.all([
-    getClaudeAuth(homePath, env, host),
-    Promise.resolve(getKimiAuth(homePath, env)),
+    providers.includes("claude") ? getClaudeAuth(homePath, env, host) : null,
+    providers.includes("kimi") ? getKimiAuth(homePath, env) : null,
   ]);
   return { claude, kimi };
 }
@@ -340,6 +387,7 @@ module.exports = {
   ...require("./claude-history.cjs"),
   ...require("./kimi-history.cjs"),
   CLAUDE_MODELS,
+  createModelCache,
   createKimiWebProfileService,
   getExternalAuthStatus,
   getKimiAccount,

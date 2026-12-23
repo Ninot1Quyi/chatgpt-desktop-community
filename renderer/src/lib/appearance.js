@@ -78,11 +78,18 @@ export function setDesktopAppearance(theme) {
   applyAppearance();
 }
 
+export function applyMotion(mode) {
+  const root = document.documentElement;
+  root.classList.toggle("pref-reduce-motion", mode === "on");
+  root.classList.toggle("pref-full-motion", mode === "off");
+}
+
 export function applyAppearance(prefs) {
   const p = prefs || readAppearance();
   const root = document.documentElement;
   const st = root.style;
   const themeFonts = desktopTheme.fonts || {};
+  try { applyMotion(JSON.parse(localStorage.getItem("appearance.reduceMotion"))); } catch {}
 
   // Accent (+ soft tint used for highlights).
   const accent = ACCENTS.find((a) => a.id === p.accent) || ACCENTS[0];

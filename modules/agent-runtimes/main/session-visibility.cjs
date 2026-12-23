@@ -8,4 +8,14 @@ function isHiddenSession(entry) {
   ));
 }
 
-module.exports = { isHiddenSession };
+function transcriptVersion(stat) {
+  return [stat.dev, stat.ino, stat.size, stat.mtimeMs, stat.ctimeMs].join(":");
+}
+
+// Head checks and linked sends never need to transfer the entire file over IPC.
+function sessionResult(thread, turns, version, latestOnly) {
+  if (latestOnly) return { thread, version, turnCount: turns.length, turns: turns.slice(-1) };
+  return { thread, version, turns };
+}
+
+module.exports = { isHiddenSession, transcriptVersion, sessionResult };

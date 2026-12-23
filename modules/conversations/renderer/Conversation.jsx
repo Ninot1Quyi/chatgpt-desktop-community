@@ -1,6 +1,7 @@
 // Center column: thread header, scrollable message list, plan widget,
 // approvals, composer. Also the new-chat home screen.
 import React, { useEffect, useMemo, useRef, useState } from "react";
+import { selectProjectCatalog } from "@modules/projects-navigation/state";
 import { useStore } from "@app/store.js";
 import { cx } from "@app/lib/cx.js";
 import { rem } from "@app/lib/cssUnits.js";
@@ -15,7 +16,8 @@ import { ItemView, PlanWidget, ApprovalCard, TurnActionRow, TurnDiffCard } from 
 import { ActivityDisclosure, Menu, Dialog, IconButton, Spinner } from "@app/components/ui.jsx";
 import { IconBranch, IconFolder, IconMore, IconChevronRight, IconChevronDown, IconX, IconFile, IconTerminal, IconGlobe, IconSparkle, IconFolderFilled, IconDots21, IconHeaderSidebar, IconHeaderOutputs, IconHeaderPanelBottom, IconHeaderChevronDown, IconCmdGoal, IconBookOpen, IconCodeSearching, IconEditFiles, IconGoalEdit, IconGoalPause, IconGoalResume, IconGoalTrash, IconGoalChevron, IconListFiles, IconMcpSource, IconRunCommand, IconWebSearch, IconClaude, IconKimi, LucideIcon } from "@app/components/icons.jsx";
 import { panelHook } from "@app/lib/panelHook.js";
-import { runtimeMeta } from "@modules/agent-runtimes";
+import { RUNTIMES, runtimeMeta } from "@modules/agent-runtimes";
+import { activeCodexId } from "./handoff.mjs";
 import { usePanelStore } from "@modules/workspace-panels/state";
 import {
   revealInFileManager,
@@ -34,9 +36,13 @@ export default function Conversation() {
   const t = useT();
   const activeThreadId = useStore((s) => s.activeThreadId);
   const conv = useStore((s) => (s.activeThreadId ? s.conversations[s.activeThreadId] : null));
-  const gs = useStore((s) => s.gs);
   const hasTurns = (conv?.turns || []).length > 0;
   const readOnly = !!conv?.readOnly;
+  const draftName = useStore((s) => {
+    if (!activeThreadId || hasTurns || readOnly) return null;
+    const cwd = threadCwdOf(conv);
+    return selectProjectCatalog(s).match(cwd)?.name || basename(cwd);
+  });
 
   if (!activeThreadId) {
     return (
@@ -68,7 +74,7 @@ export default function Conversation() {
                 <NewChatMark />
                 <div className="mt-5 text-center text-[1.75rem] leading-9 font-medium">
                   {t("What should we build in {project}?", {
-                    project: matchProjectName(gs, threadCwdOf(conv)) || basename(threadCwdOf(conv)) || t("this folder"),
+                    project: draftName || t("this folder"),
                   })}
                 </div>
               </>
@@ -603,20 +609,21 @@ function FindBar({ conv }) {
   const [q, setQ] = useState("");
   const [idx, setIdx] = useState(0);
   const inputRef = useRef(null);
-  const showReasoning = conv?.thread?.source === "kimi";
+  const source = conv?.thread?.source;
 
   const matches = useMemo(() => {
     if (!q.trim()) return [];
     const needle = q.trim().toLowerCase();
     const out = [];
     for (const turn of conv?.turns || []) {
+      const showReasoning = (turn.runtime || source) === "kimi";
       for (const item of turn.items || []) {
         const text = itemText(item, showReasoning);
         if (text && text.toLowerCase().includes(needle)) out.push(item.id);
       }
     }
     return out;
-  }, [q, conv?.turns, showReasoning]);
+  }, [q, conv?.turns, source]);
 
   useEffect(() => { inputRef.current?.focus(); }, []);
   useEffect(() => { setIdx(0); }, [q]);
@@ -687,7 +694,8 @@ function MessageList({ conv }) {
   const [stickBottom, setStickBottom] = useState(true);
   const [externalActivity, setExternalActivity] = useState(null);
   const turns = conv?.turns || [];
-  const showReasoning = conv?.thread?.source === "kimi";
+  const source = conv?.thread?.source;
+  const showReasoning = (conv.runRuntime || source) === "kimi";
   const activeTurnId = conv?.activeTurnId;
   const activeItems = activeTurnId ? turns.findLast((turn) => turn.id === activeTurnId)?.items || [] : [];
   const nativeLiveActivity = externalActivity && activeItems.findLast((item) => item.status === "inProgress");
@@ -755,7 +763,7 @@ function MessageList({ conv }) {
                 turn={turn}
                 streaming={turn.id === activeTurnId}
                 latest={turnIndex === turns.length - 1}
-                showReasoning={showReasoning}
+                showReasoning={(turn.runtime || source) === "kimi"}
                 turnDiff={turnIndex === turns.length - 1 ? conv.diff : null}
               />
             ))}
@@ -1341,9 +1349,10 @@ const BottomArea = React.memo(function BottomArea({ plan, goal, onScrollToBottom
   const activeThreadId = useStore((s) => s.activeThreadId);
   const pendingNewThread = useStore((s) => s.pendingNewThread);
   const goalDialogOpen = useStore((s) => s.ui.goalDialogOpen);
+  const codexId = useStore(activeCodexId);
   const approvals = approvalsAll.filter((a) => !a.threadId || a.threadId === activeThreadId);
   return (
-    <div className="relative z-10 w-full shrink-0 bg-(--surface)">
+    <div data-agent-surface="" className="relative z-10 w-full shrink-0 bg-(--surface)">
       {onScrollToBottom && (
         <button
           type="button"
@@ -1366,18 +1375,18 @@ const BottomArea = React.memo(function BottomArea({ plan, goal, onScrollToBottom
             <Spinner size={13} /> {t("Starting chat…")}
           </div>
         )}
-        {goal?.objective && <GoalChip goal={goal} />}
+        {codexId && goal?.objective && <GoalChip goal={goal} threadId={codexId} />}
       </div>
       <div className="mx-auto w-full max-w-[48rem]">
         <Composer />
       </div>
-      <GoalDialog open={goalDialogOpen} goal={goal} />
+      <GoalDialog open={goalDialogOpen} goal={goal} threadId={codexId} />
     </div>
   );
 });
 
 // Active goal chip above the composer: objective + status, clear on ✕.
-function GoalChip({ goal }) {
+function GoalChip({ goal, threadId }) {
   const t = useT();
   const activeThreadId = useStore((s) => s.activeThreadId);
   const setUi = useStore((s) => s.setUi);
@@ -1394,13 +1403,13 @@ function GoalChip({ goal }) {
     return () => observer.disconnect();
   }, [expanded, goal.objective]);
   const clear = async () => {
-    try { await api.rpc("thread/goal/clear", { threadId: activeThreadId }); } catch {}
+    try { await api.rpc("thread/goal/clear", { threadId }); } catch {}
     useStore.getState()._mutateConv(activeThreadId, (c) => ({ ...c, goal: null }));
   };
   const togglePaused = async () => {
     const status = goal.status === "paused" ? "active" : "paused";
     try {
-      const res = await api.rpc("thread/goal/set", { threadId: activeThreadId, status });
+      const res = await api.rpc("thread/goal/set", { threadId, status });
       const next = res?.goal ?? { ...goal, status };
       useStore.getState()._mutateConv(activeThreadId, (c) => ({ ...c, goal: next }));
     } catch {}
@@ -1447,7 +1456,7 @@ function GoalChip({ goal }) {
 }
 
 // Goal dialog: set objective + optional token budget (thread/goal/set).
-function GoalDialog({ open, goal }) {
+function GoalDialog({ open, goal, threadId }) {
   const t = useT();
   const activeThreadId = useStore((s) => s.activeThreadId);
   const setUi = useStore((s) => s.setUi);
@@ -1463,9 +1472,9 @@ function GoalDialog({ open, goal }) {
   const close = () => setUi({ goalDialogOpen: false });
   const submit = async () => {
     const obj = objective.trim();
-    if (!obj || !activeThreadId) return;
+    if (!obj || !threadId) return;
     try {
-      const params = { threadId: activeThreadId, objective: obj };
+      const params = { threadId, objective: obj };
       if (budget.trim() && !isNaN(Number(budget))) params.tokenBudget = Number(budget);
       await api.rpc("thread/goal/set", params);
       useStore.getState()._mutateConv(activeThreadId, (c) => ({ ...c, goal: { objective: obj, status: "active", tokenBudget: params.tokenBudget } }));
@@ -1508,38 +1517,29 @@ function GoalDialog({ open, goal }) {
 // ---------------------------------------------------------------------------
 // New chat home screen.
 // ---------------------------------------------------------------------------
-// Match a cwd to a known project's display name (longest rootPath wins).
-// Returns null outside every project — the reference home then drops the
-// location from the heading entirely ("我们该构建什么？").
-function matchProjectName(gs, cwd) {
-  const norm = (p) => (p || "").replace(/\\/g, "/");
-  const dir = norm(cwd);
-  let best = null;
-  for (const p of Object.values(gs?.["local-projects"] || {})) {
-    for (const rp of p.rootPaths || []) {
-      const r = norm(rp);
-      if (r && (dir === r || dir.startsWith(r + "/")) && (!best || r.length > best.len)) {
-        best = { name: p.name, len: r.length };
-      }
-    }
-  }
-  return best?.name || null;
-}
-
 function NewChatMark() {
   const runtime = useStore((s) => s.runtime);
-  const agent = runtimeMeta(runtime) ?? runtimeMeta("codex");
-  return agent.icon(56, cx(
-    agent.id === "codex" && "text-(--fg)!",
-    agent.id === "claude" ? "opacity-40" : "opacity-[0.24]",
-  ));
+  const active = runtimeMeta(runtime) ?? runtimeMeta("codex");
+  return (
+    <div className="agent-mark grid" aria-hidden="true">
+      {RUNTIMES.map((agent) => (
+        <span key={agent.id} aria-hidden={agent.id !== active.id}>
+          {agent.icon(56, cx(
+            agent.id === "codex" && "text-(--fg)!",
+            agent.id === "claude" ? "opacity-40" : "opacity-[0.24]",
+          ))}
+        </span>
+      ))}
+    </div>
+  );
 }
 
 function Home() {
   const t = useT();
   const cwd = useStore((s) => s.cwd);
-  const gs = useStore((s) => s.gs);
-  const project = matchProjectName(gs, cwd);
+  const catalog = useStore(selectProjectCatalog);
+  const match = catalog.match(cwd);
+  const project = match?.hidden ? null : match?.name;
   const [hasGit, setHasGit] = useState(false);
   useEffect(() => {
     let live = true;

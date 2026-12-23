@@ -19,6 +19,10 @@ contextBridge.exposeInMainWorld("codexBridge", {
   },
   respond: (id, result, error) => ipcRenderer.invoke("rpc:respond", { id, result, error }),
   onNotification: subscribe("rpc:notification"),
+  providerStatus: () => ipcRenderer.invoke("provider:status"),
+  checkProviders: () => ipcRenderer.invoke("provider:check"),
+  upgradeProvider: (agent, version) => ipcRenderer.invoke("provider:upgrade", agent, version),
+  onProviderChanged: subscribe("provider:changed"),
   chatHistoryRead: () => ipcRenderer.invoke("chat-history:read"),
   chatHistorySet: (threadId, status) => ipcRenderer.invoke("chat-history:set", { threadId, status }),
   onChatHistoryChanged: subscribe("chat-history:changed"),
@@ -41,8 +45,8 @@ contextBridge.exposeInMainWorld("codexBridge", {
     if (r && r.ok === false) throw new Error(r.error);
     return r?.result;
   },
-  claudeHistoryRead: async (sessionId) => {
-    const r = await ipcRenderer.invoke("claude-history:read", { sessionId });
+  claudeHistoryRead: async (sessionId, ifVersion) => {
+    const r = await ipcRenderer.invoke("claude-history:read", { sessionId, ifVersion });
     if (r && r.ok === false) throw new Error(r.error);
     return r?.result;
   },
@@ -51,13 +55,13 @@ contextBridge.exposeInMainWorld("codexBridge", {
     if (r && r.ok === false) throw new Error(r.error);
     return r?.result;
   },
-  kimiHistoryRead: async (sessionId) => {
-    const r = await ipcRenderer.invoke("kimi-history:read", { sessionId });
+  kimiHistoryRead: async (sessionId, ifVersion) => {
+    const r = await ipcRenderer.invoke("kimi-history:read", { sessionId, ifVersion });
     if (r && r.ok === false) throw new Error(r.error);
     return r?.result;
   },
-  agentRuntimeCatalog: async () => {
-    const r = await ipcRenderer.invoke("agent-runtime:catalog");
+  agentRuntimeCatalog: async (refresh) => {
+    const r = await ipcRenderer.invoke("agent-runtime:catalog", refresh);
     if (r && r.ok === false) throw new Error(r.error);
     return r?.result;
   },

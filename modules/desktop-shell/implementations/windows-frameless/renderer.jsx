@@ -41,7 +41,7 @@ export default function DesktopShell({ overlays }) {
     <div className="app-shell-root win-shell desktop-shell-windows relative h-full w-full overflow-hidden">
       <div className="flex h-full w-full">
         <SidebarColumn />
-        <div className="mt-[2.875rem] ml-2 flex min-w-0 flex-1 overflow-hidden rounded-tl-[0.625rem] border-t border-l border-(--border-light) bg-(--surface)">
+        <div data-agent-surface="" className="mt-(--window-header-height) ml-2 flex min-w-0 flex-1 overflow-hidden rounded-tl-[0.625rem] border-t border-l border-(--border-light) bg-(--surface)">
           <div className="flex min-w-[22.5rem] flex-1 flex-col">
             <div className={`flex h-[2.875rem] shrink-0 items-center gap-1 pr-2 ${ui.sidebarOpen ? "pl-3" : "pl-0"}`}>
               {!ui.sidebarOpen && (
@@ -80,6 +80,7 @@ export default function DesktopShell({ overlays }) {
               {!ui.rightExpanded && <RightPanelDragHandle panelRefs={[rightPanelRef]} />}
               <div
                 ref={rightPanelRef}
+                data-agent-surface=""
                 className="right-panel-frame slide-in-right flex min-w-0 flex-col border-l border-(--border-light) bg-(--surface)"
                 data-expanded={ui.rightExpanded ? "true" : "false"}
                 style={rightPanelResponsiveStyle(ui.rightPanelRatio)}
@@ -104,7 +105,7 @@ export default function DesktopShell({ overlays }) {
         </div>
       </div>
       <WindowsHeader />
-      <CollapsedSidebar header={<WindowsPeekHeader />} />
+      {!ui.settingsOpen && <CollapsedSidebar header={<WindowsPeekHeader />} />}
       {overlays}
     </div>
   );
@@ -141,14 +142,18 @@ function WindowsHeader() {
   const ui = useStore((state) => state.ui);
   const setUi = useStore((state) => state.setUi);
   return (
-    <div className="app-drag absolute inset-x-0 top-0 z-40 flex h-[2.875rem] items-center gap-1 pl-3">
-      <IconButton
-        icon={<IconHeaderSidebar />}
-        size={16}
-        title={`Toggle sidebar (${bindingFor("toggleSidebar")})`}
-        onClick={() => setUi({ sidebarOpen: !ui.sidebarOpen })}
-      />
-      <NavigationButtons />
+    <div className="app-drag absolute inset-x-0 top-0 z-40 flex h-(--window-header-height) items-center gap-1 pl-3">
+      {!ui.settingsOpen && (
+        <>
+          <IconButton
+            icon={<IconHeaderSidebar />}
+            size={16}
+            title={`Toggle sidebar (${bindingFor("toggleSidebar")})`}
+            onClick={() => setUi({ sidebarOpen: !ui.sidebarOpen })}
+          />
+          <NavigationButtons />
+        </>
+      )}
       <WinMenuBar />
       <div className="flex-1" />
       <WinWindowControls />

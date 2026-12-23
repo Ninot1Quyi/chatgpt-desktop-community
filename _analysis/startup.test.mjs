@@ -1,9 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
+import { randomUUID } from "node:crypto";
 import { runInNewContext } from "node:vm";
 import { buildSync } from "esbuild";
 import { rendererAliases, resolveTarget } from "../build/targets.mjs";
+import { activeCodexId, readHandoffs } from "../modules/conversations/renderer/handoff.mjs";
+import { buildPull } from "../modules/conversations/renderer/pull.mjs";
 
 const { metafile, outputFiles } = buildSync({
   entryPoints: ["renderer/src/store.js"],
@@ -21,7 +24,7 @@ test("hot updates to renderer components cannot invalidate the initialized store
   assert.deepEqual(components, []);
 });
 
-function createStore(request, overrides = {}, localStorage) {
+function createRenderer(request, overrides = {}, localStorage, confirm) {
   const module = { exports: {} };
   const codexBridge = {
     request,
@@ -33,13 +36,441 @@ function createStore(request, overrides = {}, localStorage) {
   runInNewContext(outputFiles[0].text, {
     module,
     require: createRequire(import.meta.url),
-    window: { codexBridge },
+    window: { codexBridge, confirm },
+    crypto: { randomUUID },
     localStorage,
     setTimeout,
     clearTimeout,
   });
-  return module.exports.useStore;
+  return module.exports;
 }
+
+function createStore(...args) {
+  return createRenderer(...args).useStore;
+}
+
+test("agent colors are opt-in and follow only accepted runtime changes, even with the sidebar closed", () => {
+  const saved = new Map();
+  const storage = {
+    getItem: (key) => saved.get(key) ?? null,
+    setItem: (key, value) => saved.set(key, value),
+  };
+  const { useStore, selectAgentTheme } = createRenderer(async () => ({}), {}, storage);
+  const state = useStore.getState;
+  assert.equal(state().ui.followAgentTheme, false);
+  state().setMode("chatgpt");
+  state()._restoreComposer("kimi:sample", "kimi");
+  assert.equal(selectAgentTheme(state()), null);
+  state().setUi({ followAgentTheme: true, sidebarOpen: false });
+  assert.equal(selectAgentTheme(state()), "kimi");
+  useStore.setState({ toast() {}, runtimeCatalog: { claude: { available: false } } });
+  assert.equal(state().setRuntime("claude"), false);
+  assert.equal(selectAgentTheme(state()), "kimi");
+  state()._restoreComposer("claude:sample", "claude");
+  assert.equal(selectAgentTheme(state()), "claude");
+  const restored = createStore(async () => ({}), {}, storage).getState;
+  assert.equal(selectAgentTheme(restored()), "claude");
+  restored()._restoreComposer("native", "codex");
+  assert.equal(selectAgentTheme(restored()), "codex");
+  restored().setUi({ followAgentTheme: false });
+  assert.equal(selectAgentTheme(restored()), null);
+  assert.equal(restored().runtime, "codex");
+  assert.equal(restored().ui.theme, "system");
+});
+
+function switchingFixture(origin) {
+  const ids = { codex: "native", claude: "claude:abc", kimi: "kimi:session_xyz" };
+  const saved = new Map();
+  const storage = {
+    getItem: (key) => saved.get(key) ?? null,
+    setItem: (key, value) => saved.set(key, value),
+  };
+  const sessions = {};
+  const requests = [];
+  const confirmations = [];
+  const root = ids[origin];
+  let store;
+  const state = () => store.getState();
+  const newSession = (id) => ({
+    thread: { id, name: id, cwd: "C:/project" },
+    turns: [],
+  });
+  function turn(id, prompt) {
+    return {
+      id: randomUUID(), status: "completed", threadId: id,
+      items: [
+        { type: "userMessage", id: randomUUID(), content: [{ type: "text", text: prompt }] },
+        { type: "reasoning", id: randomUUID(), content: ["private-thought"] },
+        { type: "commandExecution", id: randomUUID(), aggregatedOutput: "private-log" },
+        { type: "agentMessage", id: randomUUID(), text: `Reply from ${id}` },
+      ],
+    };
+  }
+  sessions[root] = newSession(root);
+  sessions[root].turns.push(turn(root, "Original objective"));
+  const bridge = {
+    claudeHistoryRead: async (id) => structuredClone(sessions[id]),
+    kimiHistoryRead: async (id) => structuredClone(sessions[id]),
+    kimiHistoryList: async () => ({ sessions: [sessions[ids.kimi].thread] }),
+    claudeHistoryList: async () => ({ sessions: [sessions[ids.claude].thread] }),
+    async agentRuntimeSend(request) {
+      requests.push(request);
+      const id = ids[request.runtime];
+      const session = sessions[id] ||= newSession(id);
+      session.turns.push(turn(id, request.prompt));
+      if (request.latestOnly) {
+        return { thread: session.thread, turnCount: session.turns.length, turns: session.turns.slice(-1) };
+      }
+      return session;
+    },
+    async request(method, params) {
+      const id = params.threadId;
+      if (method === "thread/list") return { data: [sessions[ids.codex].thread] };
+      if (method === "thread/read") return { thread: { ...sessions[id].thread, turns: sessions[id].turns } };
+      if (method === "thread/start") {
+        sessions[ids.codex] = newSession(ids.codex);
+        state().handleNotification("thread/started", { thread: sessions[ids.codex].thread });
+        return sessions[ids.codex];
+      }
+      if (method === "turn/start") {
+        requests.push(params);
+        const reply = turn(id, params.input[0].text);
+        sessions[id].turns.push(reply);
+        const notify = (event, data) => state().handleNotification(event, { threadId: id, ...data });
+        notify("turn/started", { turn: { id: reply.id, items: [] } });
+        notify("item/completed", { turnId: reply.id, item: reply.items[0] });
+        notify("item/agentMessage/delta", { turnId: reply.id, itemId: reply.items.at(-1).id, delta: "stream" });
+        notify("turn/completed", { turn: reply });
+      }
+      return {};
+    },
+  };
+  const boot = (consent = true, overrides = {}) => {
+    store = createStore(bridge.request, { ...bridge, ...overrides }, storage, (message) => {
+      confirmations.push(message);
+      return consent;
+    });
+    store.setState({
+      cwd: "C:/unrelated", externalAuth: { kimi: { loggedIn: true }, claude: { loggedIn: true } },
+      modelsByRuntime: Object.fromEntries(Object.keys(ids).map((agent) => [agent, [{ model: agent }]])),
+      toast() {},
+    });
+    return state().openThread(root);
+  };
+  return { root, ids, saved, sessions, requests, confirmations, boot, state, bridge, turn };
+}
+
+for (const order of [["codex", "claude", "kimi"], ["kimi", "codex", "claude"], ["claude", "kimi", "codex"]]) {
+  test(`${order[0]} chat switches across all agents and replays from native histories`, async () => {
+    const [origin, second, third] = order;
+    const { root, ids, saved, requests, confirmations, boot, state } = switchingFixture(origin);
+    await boot();
+    const prompts = ["Original objective"];
+    const questions = () => Array.from(state().activeConversation().turns, (turn) => turn.items[0].content[0].text);
+    for (const agent of [second, second, third, origin, second]) {
+      assert.ok(state().setModel(agent, agent));
+      const text = `question-${prompts.length}`;
+      const received = requests.length;
+      assert.equal(received, prompts.length - 1);
+      await state().sendMessage(text);
+      const request = requests.at(-1);
+      assert.equal(request.model, agent);
+      assert.equal(request.cwd, "C:/project");
+      const wire = request.prompt || request.input[0].text;
+      assert.doesNotMatch(wire, /private-log|private-thought/);
+      if (received === 1) assert.equal(wire, text);
+      else assert.ok(wire.includes(prompts.at(-1)));
+      if (received === 4) {
+        assert.doesNotMatch(wire, /Original objective|question-2/);
+        assert.equal(request.sessionId || request.threadId, ids[agent].replace(/^.*:/, ""));
+      }
+      prompts.push(text);
+      assert.equal(state().activeThreadId, root);
+      assert.deepEqual(questions(), prompts);
+    }
+    assert.equal(confirmations.length, 3);
+    assert.doesNotMatch(saved.get("community.handoffs"), /question-|Original objective|Reply from/);
+    await boot();
+    assert.equal(state().runtime, second);
+    assert.deepEqual(questions(), prompts);
+    for (const agent of order) await state().refreshHistory(agent);
+    assert.deepEqual([...state().threads, ...state().claudeThreads, ...state().kimiThreads].map((t) => t.id), [root]);
+    await state().sendMessage("same after restart");
+    assert.equal(requests.at(-1).prompt || requests.at(-1).input[0].text, "same after restart");
+    assert.deepEqual(questions(), [...prompts, "same after restart"]);
+  });
+}
+
+function pullData(request) {
+  return JSON.parse((request.prompt || request.input[0].text).split("\n").at(-1));
+}
+
+test("returning after more than six turns pulls exactly the unacknowledged messages, even after a retry", async () => {
+  const { boot, bridge, state, saved, requests } = switchingFixture("kimi");
+  await boot();
+  state().setModel("claude", "claude");
+  const questions = Array.from({ length: 12 }, (_, i) => `increment ${i}`);
+  for (const text of questions) await state().sendMessage(text);
+  const before = saved.get("community.handoffs");
+  await boot(true, { agentRuntimeSend: async () => { throw new Error("retry"); } });
+  state().setModel("kimi", "kimi");
+  await state().sendMessage("back");
+  assert.equal(saved.get("community.handoffs"), before);
+  await boot(true, { agentRuntimeSend: bridge.agentRuntimeSend });
+  state().setModel("kimi", "kimi");
+  await state().sendMessage("back");
+  assert.deepEqual(pullData(requests.at(-1)).messages.map((m) => m.user), questions);
+  state().setModel("claude", "claude");
+  await state().sendMessage("next");
+  assert.deepEqual(pullData(requests.at(-1)).messages.map((m) => m.user), ["back"]);
+});
+
+test("oversized pulls stay bounded, resume after restart and drain without retransmitting", async () => {
+  const { boot, state, requests } = switchingFixture("codex");
+  await boot();
+  state().setModel("kimi", "kimi");
+  const questions = Array.from({ length: 44 }, (_, i) => `${i} ${"Q".repeat(400)}`);
+  for (const text of questions) await state().sendMessage(text);
+  state().setModel("codex", "codex");
+  const received = [];
+  for (let i = 0; i < 5; i++) {
+    await state().sendMessage("back");
+    const request = requests.at(-1);
+    assert.ok(request.input[0].text.length < 9300);
+    const { messages, deferred } = pullData(request);
+    received.unshift(...messages.map((m) => m.user));
+    if (!deferred) break;
+    assert.equal(deferred + received.length, questions.length);
+    await boot();
+  }
+  assert.deepEqual(received, questions);
+  await state().sendMessage("next");
+  assert.equal(requests.at(-1).input[0].text, "next");
+});
+
+for (const agent of ["kimi", "claude", "codex"]) {
+  test(`${agent} native continuation stays isolated across a fork and restart`, async () => {
+    const { boot, ids, sessions, turn, state, root, requests, saved } = switchingFixture(agent);
+    const other = agent === "codex" ? "kimi" : "codex";
+    await boot();
+    state().setModel(other, other);
+    await state().sendMessage("work in community");
+    sessions[root].turns.push(turn(root, "only in the original client"));
+    const original = JSON.stringify(sessions[root]);
+    await boot();
+    assert.equal(state().activeConversation().turns.length, 2);
+    state().setModel(agent, agent);
+    ids[agent] = agent === "codex" ? "branch" : `${agent}:branch`;
+    await state().sendMessage("continue here");
+    const request = requests.at(-1);
+    if (agent === "codex") assert.equal(request.threadId, "branch");
+    else assert.equal(request.sessionId, null);
+    assert.deepEqual(pullData(request).messages.map((m) => m.user), ["Original objective", "work in community"]);
+    assert.equal(state().activeThreadId, root);
+    assert.equal(JSON.stringify(sessions[root]), original);
+    assert.doesNotMatch(saved.get("community.handoffs"), /Original objective|only in|continue here/);
+    await boot();
+    const live = state().activeConversation();
+    assert.deepEqual(Array.from(live.turns, (t) => t.items[0].content[0].text),
+      ["Original objective", "work in community", "continue here"]);
+    assert.equal(state().sessionOwners[ids[agent]], root);
+    await state().sendMessage("same agent");
+    assert.equal(requests.at(-1).sessionId || requests.at(-1).threadId, "branch");
+    assert.equal(JSON.stringify(sessions[root]), original);
+  });
+}
+
+test("a linked agent detects native appends while selected and preserves previous branch ownership", async () => {
+  const { boot, ids, sessions, turn, state, root, requests } = switchingFixture("codex");
+  await boot();
+  state().setModel("kimi", "kimi");
+  await state().sendMessage("first");
+  const first = ids.kimi;
+  sessions[first].turns.push(turn(first, "native-only"));
+  ids.kimi = "kimi:branch2";
+  await state().sendMessage("second");
+  assert.equal(requests.at(-1).sessionId, null);
+  assert.doesNotMatch(requests.at(-1).prompt, /native-only/);
+  await boot();
+  assert.equal(state().sessionOwners[first], root);
+  assert.equal(state().sessionOwners[ids.kimi], root);
+  assert.equal(state().activeConversation().turns.length, 3);
+  state().handleNotification("turn/started", { threadId: root, turn: turn(root, "foreign") });
+  assert.equal(state().activeConversation().turns.length, 3);
+});
+
+test("Codex checks one newest turn and avoids a full reread on a clean return", async () => {
+  const { boot, state, bridge, sessions, root } = switchingFixture("codex");
+  let reads = 0;
+  let checks = 0;
+  await boot(true, { request: async (method, params) => {
+    if (method === "thread/read") reads++;
+    if (method === "thread/turns/list") {
+      assert.equal(params.limit, 1);
+      assert.equal(params.sortDirection, "desc");
+      assert.equal(params.itemsView, "notLoaded");
+      checks++;
+      return { data: sessions[root].turns.slice(-1) };
+    }
+    return bridge.request(method, params);
+  } });
+  state().setModel("kimi", "kimi");
+  await state().sendMessage("first");
+  state().setModel("codex", "codex");
+  await state().sendMessage("next");
+  assert.equal(checks, 1);
+  assert.equal(reads, 1);
+  assert.equal(state().activeConversation().turns.length, 3);
+});
+
+test("conditional reads verify the last accepted file version and unavailable history blocks sending", async () => {
+  const { boot, state, bridge, requests, saved } = switchingFixture("codex");
+  let verified;
+  let unavailable = false;
+  await boot(true, {
+    agentRuntimeSend: async (request) => ({ ...await bridge.agentRuntimeSend(request), version: request.prompt.slice(0, 2) }),
+    kimiHistoryRead: async (id, version) => {
+      verified = version;
+      if (unavailable) throw new Error("not found");
+      return { unchanged: true };
+    },
+  });
+  state().setModel("kimi", "kimi");
+  await state().sendMessage("one");
+  await state().sendMessage("two");
+  assert.equal(verified, "on");
+  const before = saved.get("community.handoffs");
+  unavailable = true;
+  await state().sendMessage("three");
+  assert.equal(verified, "tw");
+  assert.equal(requests.length, 2);
+  assert.equal(saved.get("community.handoffs"), before);
+  assert.equal(state().activeConversation().activeTurnId, null);
+});
+
+test("a Kimi turn rewritten at the same index cannot be resumed by position alone", async () => {
+  const { boot, state, sessions, root, requests, ids } = switchingFixture("kimi");
+  await boot();
+  state().setModel("claude", "claude");
+  await state().sendMessage("second");
+  sessions[root].turns[0].items.at(-1).text = "changed on disk";
+  ids.kimi = "kimi:new";
+  state().setModel("kimi", "kimi");
+  await state().sendMessage("third");
+  assert.equal(requests.at(-1).sessionId, null);
+  assert.doesNotMatch(requests.at(-1).prompt, /changed on disk/);
+});
+
+test("legacy marker-only links can be reopened and acquire ranges on a successful send", async () => {
+  const { boot, state, root, saved, sessions: native, turn } = switchingFixture("claude");
+  await boot();
+  for (const agent of ["kimi", "codex", "kimi"]) {
+    state().setModel(agent, agent);
+    await state().sendMessage(agent);
+  }
+  const { sessions, origin, hops } = state().handoffs[root];
+  saved.set("community.handoffs", JSON.stringify({
+    [root]: { sessions, origin, hops: hops.map(({ id, runtime }) => ({ id, runtime })) },
+  }));
+  native[root].turns.push(turn(root, "outside the old link"));
+  await boot();
+  assert.equal(state().activeConversation().turns.length, 4);
+  assert.equal(state().handoffs[root].base.count, 1);
+  await state().sendMessage("more");
+  assert.equal(JSON.parse(saved.get("community.handoffs"))[root].hops.at(-1).count, 2);
+});
+
+test("cancel, failed send and queued messages do not transfer a chat to the wrong agent", async () => {
+  const { boot, state, requests, saved, root } = switchingFixture("codex");
+  await boot(false);
+  assert.equal(state().setModel("kimi", "kimi"), false);
+  assert.equal(state().runtime, "codex");
+  assert.equal(requests.length, 0);
+  await boot(true, { agentRuntimeSend: async () => { throw new Error("offline"); } });
+  assert.ok(state().setModel("kimi", "kimi"));
+  await state().sendMessage("retry me");
+  assert.equal(state().activeConversation().turns.length, 1);
+  assert.equal(saved.has("community.handoffs"), false);
+  const pending = Promise.withResolvers();
+  await boot(true, { agentRuntimeSend: () => pending.promise });
+  assert.ok(state().setModel("kimi", "kimi"));
+  const sending = state().sendMessage("now running");
+  assert.equal(state().setModel("claude", "claude"), false);
+  await state().sendMessage("keep in original chat");
+  pending.resolve({ thread: { id: "kimi:session_xyz" }, turns: [] });
+  await sending;
+  state().newChat();
+  await new Promise((resolve) => setTimeout(resolve, 90));
+  assert.equal(state().queue[0]?.threadId, root);
+  assert.equal(requests.length, 0);
+});
+
+test("a handoff reads only the objective and recent text, even with a long history", () => {
+  const turns = Array.from({ length: 20000 }, (_, index) => ({
+    get items() {
+      assert.ok(index === 0 || index >= 19994);
+      return [
+        { type: "userMessage", content: [
+          { type: "text", text: `question ${index}\n\nAttached local images:\nprivate.png` },
+          { type: "localImage", path: "secret" },
+        ] },
+        { type: "agentMessage", phase: "commentary", text: "private" },
+        { type: "agentMessage", text: `answer ${index} ${"x".repeat(100000)}` },
+      ];
+    },
+  }));
+  const { context: payload } = buildPull(turns, "codex", { runtime: "kimi", id: randomUUID() });
+  assert.ok(payload.length < 9300);
+  assert.doesNotMatch(payload, /secret|private/);
+  const parsed = JSON.parse(payload.split("\n").at(-1));
+  assert.equal(parsed.objective, "question 0");
+  assert.equal(parsed.messages.length, 6);
+  assert.equal(parsed.messages.at(-1).user, "question 19999");
+});
+
+test("streaming, approval and interrupt use the correct IDs during the first Codex handoff", async () => {
+  const { boot, state, bridge, root, ids } = switchingFixture("kimi");
+  const accepted = Promise.withResolvers();
+  const started = Promise.withResolvers();
+  let stop;
+  await boot(true, {
+    request: async (method, params) => {
+      if (method === "turn/interrupt") { stop = params; return {}; }
+      if (method !== "turn/start") return bridge.request(method, params);
+      const data = { threadId: params.threadId, turnId: "live" };
+      state().handleNotification("turn/started", { ...data, turn: { id: "live" } });
+      state().handleNotification("item/started", { ...data, item: { type: "userMessage", id: "q", content: params.input } });
+      state().handleNotification("item/agentMessage/delta", { ...data, itemId: "a", delta: "live answer" });
+      state().handleServerRequest({ method: "item/commandExecution/requestApproval", id: 42, params: data });
+      started.resolve();
+      return accepted.promise;
+    },
+  });
+  assert.ok(state().setModel("codex", "codex"));
+  assert.equal(activeCodexId(state()), null);
+  const send = state().sendMessage("continue");
+  await started.promise;
+  const live = state().activeConversation().turns.at(-1);
+  assert.equal(live.items[0].content[0].text, "continue");
+  assert.equal(live.items[1].text, "live answer");
+  assert.equal(state().approvals[0].threadId, root);
+  assert.equal(state().approvals[0].raw.threadId, ids.codex);
+  assert.equal(activeCodexId(state()), ids.codex);
+  await state().interrupt();
+  assert.equal(stop.threadId, ids.codex);
+  assert.equal(stop.turnId, "live");
+  accepted.resolve({});
+  await send;
+  assert.equal(state().handoffs[root].hops.length, 1);
+});
+
+test("invalid saved provider IDs cannot redirect a native session", () => {
+  const entry = {
+    origin: "codex", sessions: { codex: "a", kimi: "claude:wrong" },
+    hops: [{ runtime: "kimi", id: randomUUID() }],
+  };
+  assert.deepEqual(readHandoffs({ a: entry }), { handoffs: {}, sessionOwners: {} });
+});
 
 test("sidebar edits and pins persist locally without patching the source agent's project file", async () => {
   const saved = new Map();
@@ -50,15 +481,16 @@ test("sidebar edits and pins persist locally without patching the source agent's
   const writes = [];
   const boot = () => createStore(() => writes.push("rpc"), { gsPatch: () => writes.push("gs") }, storage);
   const state = boot().getState();
+  state.addLocalProject("/a");
   state.togglePinnedThread("claude:1");
-  state.togglePinnedProjectId("a");
+  state.togglePinnedProjectId("folder:/a");
   state.setSidebarEdit("projectNames", "a", "Local title");
   state.setSidebarEdit("moves", "claude:1", { id: "claude:other" });
   state.setSidebarEdit("hiddenProjects", "a", true);
   await state.renameThread("claude:1", "Local name");
   const reloaded = boot().getState();
   assert.equal(reloaded.pinnedThreadIds[0], "claude:1");
-  assert.equal(reloaded.pinnedProjectIds[0], "a");
+  assert.equal(reloaded.pinnedProjectIds[0], "folder:/a");
   assert.equal(reloaded.sidebarEdits.projectNames.a, "Local title");
   assert.equal(reloaded.sidebarEdits.threadNames["claude:1"], "Local name");
   assert.equal(reloaded.sidebarEdits.moves["claude:1"].id, "claude:other");
@@ -68,35 +500,130 @@ test("sidebar edits and pins persist locally without patching the source agent's
   assert.deepEqual(writes, []);
 });
 
-test("multiple favorite agents survive a reload independently of drag order and chat selection", () => {
+test("project links, favorites and sorting survive reload without writing native state or changing cwd", () => {
   const saved = new Map();
   const storage = {
     getItem: (key) => saved.get(key) ?? null,
     setItem: (key, value) => saved.set(key, value),
   };
   const writes = [];
-  const boot = () => createStore(null, {
-    prefsWrite: async (key, value) => writes.push([key, Array.from(value)]),
-  }, storage);
+  const boot = () => createStore(null, { gsPatch: () => writes.push("gs") }, storage);
   const store = boot();
-  store.setState({ activeThreadId: "keep-me" });
-  const { setRuntimeOrder, toggleFavoriteRuntime } = store.getState();
-  setRuntimeOrder(["kimi", "codex", "claude"]);
-  toggleFavoriteRuntime("claude");
-  toggleFavoriteRuntime("kimi");
-  toggleFavoriteRuntime("unknown");
-  assert.deepEqual(writes.at(-1), ["community.favoriteRuntimeIds", ["claude", "kimi"]]);
+  store.setState({ activeThreadId: "keep-me", cwd: "/original" });
+  const state = store.getState();
+  state.addLocalProject("/one");
+  state.addLocalProject("/two");
+  state.addLocalProject("/three");
+  state.setProjectOrder(["folder:/three", "folder:/one", "folder:/two"]);
+  state.toggleFavoriteProject("folder:/one");
+  state.toggleFavoriteProject("folder:/three");
+  assert.ok(state.linkRepository("folder:/one", "/two"));
+  assert.equal(state.linkRepository("folder:/one", "/two/"), false);
+  assert.equal(state.linkRepository("folder:/two", "/one"), false);
   assert.equal(store.getState().activeThreadId, "keep-me");
-  assert.equal(store.getState().runtime, "codex");
-  const reloaded = boot();
-  assert.deepEqual(Array.from(reloaded.getState().favoriteRuntimeIds), ["claude", "kimi"]);
-  reloaded.getState().toggleFavoriteRuntime("kimi");
-  assert.deepEqual(Array.from(reloaded.getState().favoriteRuntimeIds), ["claude"]);
-  reloaded.getState().toggleFavoriteRuntime("claude");
-  assert.deepEqual(Array.from(boot().getState().favoriteRuntimeIds), []);
-  assert.deepEqual(Array.from(boot().getState().runtimeOrder), ["kimi", "codex", "claude"]);
-  saved.set("community.favoriteRuntimeIds", JSON.stringify(["unknown", "kimi", "kimi"]));
-  assert.deepEqual(Array.from(boot().getState().favoriteRuntimeIds), ["kimi"]);
+  assert.equal(store.getState().cwd, "/original");
+  const reloaded = boot().getState();
+  assert.deepEqual(Array.from(reloaded.projectLayout.favorites), ["folder:/one", "folder:/three"]);
+  assert.deepEqual(Array.from(reloaded.projectLayout.order), ["folder:/three", "folder:/one", "folder:/two"]);
+  assert.equal(reloaded.projectLayout.links[0].to, "/two");
+  reloaded.togglePinnedProject("/two/sub");
+  assert.equal(boot().getState().pinnedProjectIds[0], "folder:/one");
+  reloaded.unlinkRepository(reloaded.projectLayout.links[0]);
+  assert.equal(boot().getState().projectLayout.links.length, 0);
+  assert.deepEqual(writes, []);
+});
+
+test("provider changes persist, block late history and catalog replies, and never remove native chats", async () => {
+  const saved = new Map();
+  const storage = {
+    getItem: (key) => saved.get(key) ?? null,
+    setItem: (key, value) => saved.set(key, value),
+  };
+  const history = Promise.withResolvers();
+  const models = Promise.withResolvers();
+  const calls = [];
+  const boot = () => createRenderer(async (method) => { calls.push(method); return {}; }, {
+    kimiHistoryList: () => { calls.push("kimi"); return history.promise; },
+    agentRuntimeCatalog: () => { calls.push("catalog"); return models.promise; },
+    agentRuntimeAuthStatus: async () => { calls.push("auth"); return { kimi: { loggedIn: true } }; },
+  }, storage);
+  const { useStore, runtimeConnected } = boot();
+  const get = useStore.getState;
+  const row = { id: "kimi:session", source: "kimi" };
+  useStore.setState({
+    accountChecked: true, externalAuthChecked: true, externalAuth: { kimi: { loggedIn: true } },
+    runtime: "kimi", activeThreadId: row.id, kimiThreads: [row], threads: [{ id: "native" }],
+    modelsByRuntime: { codex: [{ model: "gpt" }], kimi: [{ model: "k3" }], claude: [] },
+  });
+  const pending = [get().loadKimiThreads(), get().refreshRuntimeCatalog()];
+  assert.equal(get().setProviderStatus("unknown", "enabled"), false);
+  assert.equal(get().setProviderStatus("kimi", "disabled"), true);
+  assert.equal(get().runtime, "codex");
+  assert.equal(get().activeThreadId, null);
+  assert.equal(get().model, "gpt");
+  assert.equal(get().threads[0].id, "native");
+  assert.equal(get().setRuntime("kimi", { force: true }), false);
+  assert.equal(get().setModel("k3", "kimi"), false);
+  await get().openThread(row.id);
+  assert.equal(get().activeThreadId, null);
+  assert.equal(get().setProviderStatus("claude", "removed"), true);
+  history.resolve({ sessions: [row] });
+  models.resolve({ kimi: { available: true, models: [{ model: "k3" }] } });
+  await Promise.all(pending);
+  assert.equal(get().kimiThreads.length, 0);
+  assert.equal(get().modelsByRuntime.kimi.length, 0);
+  assert.equal(get().kimiThreadsLoading, false);
+  assert.equal(runtimeConnected(get(), "kimi"), false);
+  await Promise.all([get().loadKimiThreads(), get().refreshRuntimeCatalog(), get().refreshExternalAuth()]);
+  assert.deepEqual(calls, ["kimi", "catalog"]);
+  const restored = boot().useStore.getState;
+  assert.equal(restored().providers.kimi, "disabled");
+  assert.equal(restored().providers.claude, "removed");
+  assert.equal(restored().setProviderStatus("kimi", "enabled"), true);
+  assert.equal(restored().setProviderStatus("kimi", "enabled"), false);
+  await new Promise(setImmediate);
+  assert.equal(restored().kimiThreads[0].id, row.id);
+  assert.equal(restored().modelsByRuntime.kimi[0].model, "k3");
+  assert.deepEqual(calls, ["kimi", "catalog", "kimi", "auth", "catalog"]);
+});
+
+test("a provider cannot be removed mid-task and the last provider can be added back from an empty list", async () => {
+  const calls = [];
+  const store = createStore(async (method) => { calls.push(method); return {}; }, {
+    agentRuntimeAuthStatus: async () => ({ kimi: { loggedIn: true } }),
+    agentRuntimeCatalog: async () => ({ kimi: { models: [{ model: "k3" }] } }),
+    kimiHistoryList: async () => ({ sessions: [] }),
+  });
+  const get = store.getState;
+  store.setState({ conversations: { x: { runRuntime: "kimi", activeTurnId: "turn" } }, toast() {} });
+  assert.equal(get().setProviderStatus("kimi", "removed"), false);
+  store.setState({ conversations: {}, queue: [{ threadId: "x", runtime: "kimi" }] });
+  assert.equal(get().setProviderStatus("kimi", "disabled"), false);
+  store.setState({ queue: [] });
+  for (const id of ["kimi", "claude", "codex"]) assert.equal(get().setProviderStatus(id, "removed"), true);
+  await Promise.all([get().bootstrap(), get().refreshExternalAuth(), get().loadThreads(), get().sendMessage("blocked")]);
+  assert.deepEqual(calls, ["config/read"]);
+  assert.equal(get().accountChecked && get().externalAuthChecked, true);
+  assert.equal(get().runtime, null);
+  assert.equal(get().setProviderStatus("kimi", "enabled"), true);
+  await new Promise(setImmediate);
+  assert.equal(get().runtime, "kimi");
+  assert.equal(get().model, "k3");
+});
+
+test("turning off a provider never routes a linked chat to an unrelated agent", async () => {
+  const { root, boot, state, requests, saved } = switchingFixture("codex");
+  await boot();
+  assert.ok(state().setModel("kimi", "kimi"));
+  await state().sendMessage("follow up");
+  const link = saved.get("community.handoffs");
+  assert.ok(link);
+  state().setProviderStatus("kimi", "disabled");
+  await state().openThread(root);
+  assert.equal(state().activeThreadId, null);
+  assert.equal(state().isChatHidden(root), true);
+  assert.equal(saved.get("community.handoffs"), link);
+  assert.equal(requests.length, 1);
 });
 
 test("chat history waits for account verification but not appearance or the model catalog", async () => {

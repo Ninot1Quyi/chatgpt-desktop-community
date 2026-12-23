@@ -1,5 +1,66 @@
-.app-shell-root {
-  background: transparent;
+/* Keep the original window gradient as the default. Interpolate its stops
+   locally so changing agents doesn't animate inherited styles in the chat. */
+@property --shell-start {
+  syntax: "<color>";
+  inherits: false;
+  initial-value: #f2eef7;
+}
+@property --shell-middle {
+  syntax: "<color>";
+  inherits: false;
+  initial-value: #edf1f7;
+}
+@property --shell-end {
+  syntax: "<color>";
+  inherits: false;
+  initial-value: #f7f2ec;
+}
+
+.dark .app-shell-root {
+  --shell-start: #1e2028;
+  --shell-middle: #1a1c22;
+  --shell-end: #221f1c;
+}
+
+body[data-agent-theme="claude"] .app-shell-root {
+  --shell-start: #f7edeb;
+  --shell-middle: #f5f1ed;
+  --shell-end: #eeeff7;
+}
+.dark body[data-agent-theme="claude"] .app-shell-root {
+  --shell-start: #282024;
+  --shell-middle: #211e1c;
+  --shell-end: #1c1d25;
+}
+
+body[data-agent-theme="kimi"] .app-shell-root {
+  --shell-start: #eaf0f7;
+  --shell-middle: #e8f3f1;
+  --shell-end: #f3f3ec;
+}
+.dark body[data-agent-theme="kimi"] .app-shell-root {
+  --shell-start: #1a222a;
+  --shell-middle: #172221;
+  --shell-end: #20211e;
+}
+
+/* A host can supply a native background when agent colors are off. */
+:where(.app-shell-root),
+body[data-agent-theme] .app-shell-root {
+  background: linear-gradient(155deg, var(--shell-start), var(--shell-middle) 52%, var(--shell-end));
+}
+
+body[data-agent-theme] .app-shell-root {
+  transition: --shell-start var(--agent-transition),
+    --shell-middle var(--agent-transition), --shell-end var(--agent-transition);
+}
+
+body[data-agent-theme] .app-sidebar {
+  background-color: transparent;
+}
+
+body[data-agent-theme] .right-panel-root {
+  transition: background-color var(--agent-transition);
 }
 
 .translucent-sidebar .app-sidebar {

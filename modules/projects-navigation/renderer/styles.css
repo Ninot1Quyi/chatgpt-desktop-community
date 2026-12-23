@@ -1,3 +1,7 @@
+body[data-agent-theme] .agent-accent {
+  transition: background-color var(--agent-transition), color var(--agent-transition);
+}
+
 .text-fade-truncate {
   overflow: hidden;
   white-space: nowrap;

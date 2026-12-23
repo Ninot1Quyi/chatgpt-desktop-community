@@ -1,6 +1,6 @@
 const fs = require("node:fs");
 const path = require("node:path");
-const { isHiddenSession } = require("./session-visibility.cjs");
+const { isHiddenSession, transcriptVersion, sessionResult } = require("./session-visibility.cjs");
 
 const KIMI_THREAD_PREFIX = "kimi:";
 const SESSION_ID_RE = /^session_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -216,17 +216,16 @@ async function listKimiSessions({ configDir } = {}) {
   return { configDir, sessions };
 }
 
-async function readKimiSession({ configDir, sessionId: value } = {}) {
+async function readKimiSession({ configDir, sessionId: value, ifVersion, latestOnly } = {}) {
   if (!configDir) throw new Error("Kimi Code config directory is required");
   const sessionId = normalizeSessionId(value);
   const entry = (await readIndex(configDir)).find((candidate) => candidate.sessionId === sessionId);
   if (!entry) throw new Error("Kimi Code session not found");
   const [thread, wirePath] = await Promise.all([summarizeSession(entry), sessionWire(entry)]);
+  const version = transcriptVersion(await fs.promises.stat(wirePath));
+  if (version === ifVersion) return { unchanged: true };
   const wire = await parseWire(entry, wirePath);
-  return {
-    thread: { ...thread, model: wire.model, effort: wire.effort },
-    turns: wire.turns,
-  };
+  return sessionResult({ ...thread, model: wire.model, effort: wire.effort }, wire.turns, version, latestOnly);
 }
 
 module.exports = {

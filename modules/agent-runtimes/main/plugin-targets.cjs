@@ -698,6 +698,7 @@ async function resolveKimiTarget({
 }
 
 async function getPluginInstallTargets({
+  enabled = () => true,
   env = process.env,
   execImpl = execFileUtf8,
   fetchImpl = globalThis.fetch,
@@ -710,7 +711,7 @@ async function getPluginInstallTargets({
     execImpl === execFileUtf8 &&
     fetchImpl === globalThis.fetch;
   const [claude, kimi] = await Promise.all([
-    resolveClaudeTarget({
+    enabled("claude") && resolveClaudeTarget({
       env,
       execImpl,
       homePath,
@@ -718,7 +719,7 @@ async function getPluginInstallTargets({
       plugin,
       useCache,
     }),
-    resolveKimiTarget({
+    enabled("kimi") && resolveKimiTarget({
       env,
       fetchImpl,
       homePath,
@@ -738,9 +739,9 @@ async function getPluginInstallTargets({
           ? "Installed for Codex"
           : "Available from this Codex marketplace",
       },
-      publicTarget(claude),
-      publicTarget(kimi),
-    ],
+      claude && publicTarget(claude),
+      kimi && publicTarget(kimi),
+    ].filter((item) => item && enabled(item.id)),
   };
 }
 

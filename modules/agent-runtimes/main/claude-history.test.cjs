@@ -180,6 +180,10 @@ test("lists primary Claude sessions and reads a transcript into community-client
     sessionId: `claude:${SESSION_ID}`,
   });
   assert.equal(result.thread.path, fixture.transcriptPath);
+  const check = { configDir: fixture.configDir, sessionId: SESSION_ID, ifVersion: result.version };
+  assert.deepEqual(await readClaudeSession(check), { unchanged: true });
+  await fs.promises.appendFile(fixture.transcriptPath, "\n{}\n");
+  assert.notEqual((await readClaudeSession(check)).version, result.version);
   assert.equal(result.turns.length, 1);
   assert.deepEqual(result.turns[0].items.map((item) => item.type), [
     "userMessage",

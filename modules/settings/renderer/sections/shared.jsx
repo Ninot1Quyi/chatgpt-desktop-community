@@ -45,11 +45,12 @@ export function Row({ title, desc, children }) {
   );
 }
 
-export function Toggle({ on, onChange }) {
+export function Toggle({ on, onChange, label }) {
   return (
     <button
       type="button"
       role="switch"
+      aria-label={label}
       aria-checked={!!on}
       onClick={() => onChange?.(!on)}
       className={cx(

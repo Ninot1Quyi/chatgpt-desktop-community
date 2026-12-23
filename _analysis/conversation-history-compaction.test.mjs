@@ -31,7 +31,8 @@ test("generic tools remain inspectable instead of becoming opaque tool counts", 
 });
 
 test("manual context compaction uses the current protocol and reports its lifecycle", () => {
-  assert.match(composerSource, /api\.rpc\("thread\/compact\/start", \{ threadId: activeThreadId \}\)/);
+  assert.match(composerSource, /const codexId = useStore\(activeCodexId\)/);
+  assert.match(composerSource, /api\.rpc\("thread\/compact\/start", \{ threadId: codexId \}\)/);
   assert.doesNotMatch(composerSource, /api\.rpc\("thread\/compact",/);
   assert.match(composerSource, /disabledMessage: "Wait for the current turn to finish"/);
   assert.match(itemsSource, /<ContextCompaction item=\{item\} streaming=\{streaming\} \/>/);

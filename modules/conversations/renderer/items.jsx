@@ -137,7 +137,7 @@ function UserMessage({ item }) {
         </div>
       )}
       {(full || mentions.length > 0) && <div className="flex w-full flex-col items-end justify-end gap-1">
-        <div className="max-w-[77%] rounded-[1.25rem] bg-(--bubble-user) px-3 py-2">
+        <div data-agent-surface="" className="max-w-[77%] rounded-[1.25rem] bg-(--bubble-user) px-3 py-2">
           {mentions.length === 1 ? (
             <span className="mr-1 inline-block rounded-md bg-(--accent-soft) px-1.5 py-0.5 text-xs text-(--accent)">
               @{mentions[0].name}
@@ -161,7 +161,7 @@ function HookPrompt({ item }) {
   if (!text) return null;
   return (
     <div className="flex w-full flex-col items-end justify-end gap-1">
-      <div className="max-w-[77%] rounded-[1.25rem] bg-(--bubble-user) px-3 py-2">
+      <div data-agent-surface="" className="max-w-[77%] rounded-[1.25rem] bg-(--bubble-user) px-3 py-2">
         <div className="text-[0.875rem] leading-[1.375rem] whitespace-pre-wrap break-words">{text}</div>
       </div>
       <div className="text-xs leading-5 text-(--fg-tertiary)">Hook feedback</div>

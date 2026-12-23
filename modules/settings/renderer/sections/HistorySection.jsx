@@ -7,15 +7,19 @@ import { basename } from "@app/lib/time.js";
 import { IconChevronDown, IconChevronLeft, IconChevronRight, IconFolder, IconSearch } from "@app/components/icons.jsx";
 import { Spinner } from "@app/components/ui.jsx";
 import { runtimeMeta } from "@modules/agent-runtimes";
-import { archivedHistory } from "@modules/projects-navigation/state";
-import { createProjectLookup, removedSidebarProjects } from "@modules/projects-navigation";
+import { archivedHistory, historyRuntime, selectProjectCatalog } from "@modules/projects-navigation/state";
+import { createProjectCatalog } from "@modules/projects-navigation";
 import { historyPage } from "./history-list.mjs";
 
 export default function HistorySection({ removed, scrollRef }) {
-  const order = useStore((s) => s.runtimeOrder);
+  const t = useT();
+  const providers = useStore((s) => s.providers);
+  const order = useStore((s) => s.runtimeOrder).filter((id) => providers[id] === "enabled");
   const [runtime, setRuntime] = useState(() => useStore.getState().runtime);
   const selected = order.includes(runtime) ? runtime : order[0];
   const resetScroll = () => scrollRef.current?.scrollTo(0, 0);
+  if (removed) return <RemovedProjects resetScroll={resetScroll} />;
+  if (!selected) return <p className="text-[0.8125rem] text-(--fg-tertiary)">{t("No providers enabled")}</p>;
   const select = (id) => {
     setRuntime(id);
     resetScroll();
@@ -53,28 +57,32 @@ export default function HistorySection({ removed, scrollRef }) {
         })}
       </div>
       <div key={selected} id="history-list" role="tabpanel" aria-labelledby={`history-tab-${selected}`}>
-        {removed
-          ? <RemovedProjects runtime={selected} resetScroll={resetScroll} />
-          : <ArchivedChats runtime={selected} resetScroll={resetScroll} />}
+        <ArchivedChats runtime={selected} resetScroll={resetScroll} />
       </div>
     </>
   );
 }
 
-function RemovedProjects({ runtime, resetScroll }) {
-  const gs = useStore((s) => s.gs);
+function RemovedProjects({ resetScroll }) {
+  const catalog = useStore(selectProjectCatalog);
   const edits = useStore((s) => s.sidebarEdits);
-  const key = runtimeMeta(runtime).stateKeys?.threads;
-  const threads = useStore((s) => key ? s[key] : null);
-  const rows = useMemo(() => removedSidebarProjects(runtime, gs, edits, threads).map((project) => ({
-    id: project.id, title: project.name, cwd: project.path || project.hostName || "",
-  })), [runtime, gs, edits, threads]);
+  const rows = useMemo(() => Object.keys(edits.hiddenProjects).flatMap((id) => {
+    const shared = id.startsWith("shared:");
+    const p = catalog.resolve(shared ? id.slice(7) : id);
+    const cwd = p?.path || id.match(/^(?:kimi|claude):cwd:(.+)$/)?.[1] || "";
+    const name = edits.projectNames[id] || p?.name || basename(cwd);
+    if (!name) return [];
+    const title = shared ? name : `${name} · ${runtimeMeta(historyRuntime(id)).label}`;
+    return [{ id, title, cwd }];
+  }).sort((a, b) => a.title.localeCompare(b.title)), [catalog, edits]);
   return <HistoryList rows={rows} removed resetScroll={resetScroll} />;
 }
 
 function ArchivedChats({ runtime, resetScroll }) {
   const t = useT();
   const gs = useStore((s) => s.gs);
+  const projectLayout = useStore((s) => s.projectLayout);
+  const appInfo = useStore((s) => s.appInfo);
   const edits = useStore((s) => s.sidebarEdits);
   const visibility = useStore((s) => s.chatVisibility);
   const [threads, setThreads] = useState([]);
@@ -126,17 +134,17 @@ function ArchivedChats({ runtime, resetScroll }) {
   };
 
   const rows = useMemo(() => {
-    const catalog = createProjectLookup(runtime, gs, edits);
+    const catalog = createProjectCatalog({ gs, projectLayout, appInfo, sidebarEdits: edits }, threads);
     const grouped = [];
     for (const row of threads) {
       const status = visibility[row.id];
       if (status === "removed" || (!row.nativeArchive && status !== "archived")) continue;
-      let project = catalog.projectFor(row);
+      let project = catalog.projectFor(row, true);
       // Codex worktrees can live outside the original project root.
       if (runtime === "codex" && project === catalog.other && !edits.moves[row.id]) {
         const leaf = row.cwd.match(/[\\/]\.codex[\\/]worktrees[\\/](?:[^\\/]+[\\/])?([^\\/]+)$/)?.[1];
         if (leaf) {
-          project = [...catalog.projects.values()].find((p) =>
+          project = catalog.ordered.find((p) =>
             p.rootPaths.some((root) => basename(root) && leaf.startsWith(basename(root)))) || project;
         }
       }
@@ -146,7 +154,7 @@ function ArchivedChats({ runtime, resetScroll }) {
       });
     }
     return grouped;
-  }, [runtime, threads, gs, edits, visibility, t]);
+  }, [runtime, threads, gs, projectLayout, appInfo, edits, visibility, t]);
 
   return (
     <HistoryList rows={rows} busy={busy} restore={restore} resetScroll={resetScroll}

@@ -1,7 +1,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const readline = require("node:readline");
-const { isHiddenSession } = require("./session-visibility.cjs");
+const { isHiddenSession, transcriptVersion, sessionResult } = require("./session-visibility.cjs");
 
 const CLAUDE_THREAD_PREFIX = "claude:";
 const SESSION_ID_PATTERN = /^[a-zA-Z0-9_-]{8,128}$/;
@@ -411,7 +411,7 @@ async function listClaudeSessions({ configDir } = {}) {
   };
 }
 
-async function readClaudeSession({ configDir, sessionId: value } = {}) {
+async function readClaudeSession({ configDir, sessionId: value, ifVersion, latestOnly } = {}) {
   if (!configDir) throw new Error("Claude Code config directory is required");
   const sessionId = normalizeSessionId(value);
   const projectsDir = path.join(configDir, "projects");
@@ -427,9 +427,13 @@ async function readClaudeSession({ configDir, sessionId: value } = {}) {
   const projectDir = path.dirname(filePath);
   const indexEntry = indexes.byPath.get(pathKey(filePath)) || indexes.byId.get(sessionId);
   const projectPath = indexes.projectDefaults.get(pathKey(projectDir));
-  const result = await inspectTranscript(filePath, indexEntry, projectPath, { includeTurns: true });
+  if (isHiddenSession(indexEntry)) throw new Error("Claude Code session not found");
+  const stat = await fs.promises.stat(filePath);
+  const version = transcriptVersion(stat);
+  if (version === ifVersion) return { unchanged: true };
+  const result = await inspectTranscript(filePath, indexEntry, projectPath, { includeTurns: true, stat });
   if (result.thread.isSidechain) throw new Error("Claude Code subagent sessions are not exposed");
-  return result;
+  return sessionResult(result.thread, result.turns, version, latestOnly);
 }
 
 module.exports = {

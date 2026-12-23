@@ -1,44 +1,44 @@
-// Left sidebar: product header + search toggle, nav rows, client-owned pins,
-// runtime / project / thread tree, account footer (usage / help / settings),
+// Left sidebar: active agent + search toggle, nav rows, client-owned pins,
+// project / thread tree, account footer (usage / help / settings),
 // and pending-update entry.
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { useStore, runtimeConnected, planLabel } from "@app/store.js";
 import { cx } from "@app/lib/cx.js";
 import { cssPixelsToRem } from "@app/lib/cssUnits.js";
-import { pollWhileVisible } from "@app/lib/visibility.mjs";
+import { pollWhileVisible, whileVisible } from "@app/lib/visibility.mjs";
+import { persist, stored } from "@modules/preferences/state";
 import { useT } from "@app/i18n.jsx";
-import { buildSidebarProjects, canMoveChat, moveTarget } from "./sidebar-projects.mjs";
+import { buildSidebarProjects, lastAgent, moveTarget, selectProjectCatalog } from "./sidebar-projects.mjs";
+import RepositoryDialog from "./RepositoryDialog.jsx";
 import { historyRuntime } from "./chat-history.mjs";
 import {
   KimiAccountPanel,
+  ProviderVersion,
+  hasProviderUpdate,
+  useProviderUpdates,
   codexRateLimitSections,
   codexRateLimitWindows,
   codexRemainingPercent,
   codexResetDate,
 } from "@modules/agent-runtimes";
-import { installUpdate, openExternal, toggleQuickChat, showItemInFolder, rpc, gsPatch, logout } from "@app/api.js";
+import { installUpdate, openExternal, toggleQuickChat, showItemInFolder, rpc, logout } from "@app/api.js";
 import { Menu, Dialog, Spinner, IconButton } from "@app/components/ui.jsx";
-import { EXTERNAL_RUNTIMES, RUNTIMES, runtimeMeta } from "@modules/agent-runtimes";
+import { EXTERNAL_RUNTIMES, RUNTIMES, hasExternalProvider, runtimeMeta } from "@modules/agent-runtimes";
 import {
-  IconPlus, IconSearch, IconMore, IconGear, IconArchive, IconPencil,
+  IconPlus, IconSearch, IconMore, IconGear, IconArchive, IconPencil, IconArrowUp,
   IconTrash, IconUndo, IconChevronRight, IconFolder,
   IconUsage, IconInvite, IconLogout, IconBranch, IconX, IconGlobe,
   IconHelpCircle, IconNavNewChat, IconNavPullRequests, IconNavSites, IconNavScheduled, IconNavPlugins,
-  IconCircleAlert, IconPin, IconPinFilled, IconQuickChat, IconRefresh, IconHeaderChevronDown,
+  IconCircleAlert, IconPin, IconPinFilled, IconQuickChat, IconRefresh,
 } from "@app/components/icons.jsx";
 import {
   formatHomePath,
   showInFileManager,
 } from "@modules/host-copy";
-import { isSidebarEmpty } from "./sidebar-empty.mjs";
-import RuntimeFavoriteButton from "./RuntimeFavoriteButton.jsx";
-import {
-  createProjectOrderPatch,
-  createReorderedIdsPatch,
-  sidebarExpandedRuntime,
-  sidebarRuntimeOrder,
-} from "./state.js";
+import ProjectFavoriteButton from "./ProjectFavoriteButton.jsx";
+import { createReorderedIdsPatch } from "./state.js";
 import { shouldShowUpdateEntry } from "./update-entry.mjs";
+import { codexUsageReminderKey, nextUsageReminder } from "./usage-nudge.mjs";
 
 const NAV_ITEMS = [
   { id: "pull-requests", label: "Pull requests", icon: <IconNavPullRequests size={16} /> },
@@ -82,15 +82,23 @@ function writeSidebarDrag(event, payload) {
   event.dataTransfer.setData(SIDEBAR_DRAG_TYPE, JSON.stringify(payload));
 }
 
-function moveProjectBefore(source, target, pinned) {
-  if (pinned) return reorderPins("pinnedProjectIds", source, target);
+function reorderProjects(source, target) {
   const state = useStore.getState();
-  const patch = createProjectOrderPatch(state.gs, source, target);
-  if (!patch) return;
-  useStore.setState({ gs: { ...state.gs, ...patch } });
-  gsPatch(patch).then((ok) => {
-    if (!ok) state.toast("Could not update sidebar order", "error");
-  }).catch((error) => state.toast(error.message, "error"));
+  const projects = selectProjectCatalog(state).visible;
+  const from = projects.findIndex((p) => p.id === source);
+  const to = projects.findIndex((p) => p.id === target);
+  if (from < 0 || to < 0 || from === to) return;
+  if (projects[from].pinned !== projects[to].pinned || projects[from].favorite !== projects[to].favorite) return;
+  const order = projects.map((p) => p.id);
+  order.splice(to, 0, ...order.splice(from, 1));
+  state.setProjectOrder(order);
+}
+
+function startChat(path) {
+  const state = useStore.getState();
+  state.newChat();
+  state.setCwd(path);
+  state.setUi({ navView: "chats" });
 }
 
 function moveThreadBefore(source, target) {
@@ -109,97 +117,42 @@ export default function Sidebar() {
     threads: useStore((s) => s[r.stateKeys.threads]),
     loading: useStore((s) => s[r.stateKeys.loading]),
     error: useStore((s) => s[r.stateKeys.error]),
-    configDir: useStore((s) => s[r.stateKeys.configDir]),
   }));
   const archivedView = useStore((s) => s.archivedView);
   const searchTerm = useStore((s) => s.searchTerm);
   const navView = useStore((s) => s.ui.navView);
-  const gs = useStore((s) => s.gs);
+  const catalog = useStore(selectProjectCatalog);
+  const providers = useStore((s) => s.providers);
+  const handoffs = useStore((s) => s.handoffs);
   const pinnedThreadIds = useStore((s) => s.pinnedThreadIds);
-  const pinnedProjectIds = useStore((s) => s.pinnedProjectIds);
-  const runtimeOrder = useStore((s) => s.runtimeOrder);
-  const favorites = useStore((s) => s.favoriteRuntimeIds);
-  const selectedRuntime = useStore((s) => s.runtime);
   const activeThreadId = useStore((s) => s.activeThreadId);
-  const sidebarOrder = useMemo(() => sidebarRuntimeOrder(runtimeOrder, favorites), [runtimeOrder, favorites]);
-
-  const [searchOpen, setSearchOpen] = useState(false);
-  const edits = useStore((s) => s.sidebarEdits);
-  const [action, setAction] = useState(null);
-  const [expand, setExpand] = useState({}); // section key -> bool override
-  const [expandedRuntime, setExpandedRuntime] = useState(() => sidebarExpandedRuntime(useStore.getState()));
-  const previousThreadId = useRef(activeThreadId);
-  const [collapsedFavorites, setCollapsedFavorites] = useState([]);
-  const focused = archivedView ? "codex" : selectedRuntime;
-  const searching = !!searchTerm.trim();
-  React.useLayoutEffect(() => {
-    const previous = previousThreadId.current;
-    previousThreadId.current = activeThreadId;
-    const state = useStore.getState();
-    setExpandedRuntime((current) => sidebarExpandedRuntime(state, previous, current));
-  }, [focused, activeThreadId, archivedView, favorites]);
-  useEffect(() => {
-    setCollapsedFavorites((ids) => {
-      if (!ids.length) return ids;
-      return ids.filter((id) => favorites.includes(id) && !(activeThreadId && id === focused));
-    });
-  }, [favorites, activeThreadId, focused]);
-
-  const model = useMemo(
-    () => buildSidebarProjects("codex", threads, gs, edits,
-      archivedView ? [] : pinnedProjectIds, archivedView ? [] : pinnedThreadIds),
-    [threads, gs, edits, pinnedProjectIds, pinnedThreadIds, archivedView],
-  );
   const cwd = useStore((s) => s.cwd);
-  const draftProjectId = useMemo(() => {
-    if (archivedView || activeThreadId || selectedRuntime !== "codex" || navView !== "chats") return null;
-    return model.projectFor({ cwd }).id;
-  }, [model, cwd, archivedView, activeThreadId, selectedRuntime, navView]);
-  const externalGroups = useMemo(() => Object.fromEntries(external.map(({ meta, threads: list }) => [
-    meta.id, buildSidebarProjects(meta.id, list, gs, edits, pinnedProjectIds, pinnedThreadIds, searchTerm),
-  ])), [...external.map((r) => r.threads), gs, edits, pinnedProjectIds, pinnedThreadIds, searchTerm]);
-  const groups = useMemo(() => ({ codex: model, ...externalGroups }), [model, externalGroups]);
-  const codexProjects = model.projects;
-  const sections = external.map((r) => ({ ...r, projects: groups[r.meta.id].projects }));
-  const pinned = useMemo(() => {
-    if (archivedView || !pinnedProjectIds.length) return [];
-    const available = new Map(Object.values(groups).flatMap((group) => group.pinned).map((p) => [p.id, p]));
-    return pinnedProjectIds.map((id) => available.get(id)).filter(Boolean);
-  }, [pinnedProjectIds, groups, archivedView]);
-  const pinnedThreads = useMemo(() => {
-    if (archivedView || !pinnedThreadIds.length) return [];
-    return pinnedThreadIds.map((id) => groups[historyRuntime(id)].pinnedThreads.get(id)).filter(Boolean);
-  }, [groups, pinnedThreadIds, archivedView]);
-  const showPinned = !archivedView && (pinned.length > 0 || pinnedThreads.length > 0);
-  const projectKey = (p) => pinnedProjectIds.includes(p.id) ? `pin:${p.id}`
-    : p.runtime === "codex" ? `proj:${p.id}` : `${p.runtime}:${p.id}`;
-  const currentProject = groups[historyRuntime(activeThreadId)].location.get(activeThreadId);
-  const currentKey = currentProject && !pinnedThreadIds.includes(activeThreadId) ? projectKey(currentProject) : null;
+  const edits = useStore((s) => s.sidebarEdits);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [action, setAction] = useState(null);
+  const [expand, setExpand] = useState({});
+  const searching = !!searchTerm.trim();
+  const model = useMemo(() => buildSidebarProjects(
+    catalog, archivedView ? [threads] : [threads, ...external.map((r) => r.threads)],
+    edits, archivedView ? [] : pinnedThreadIds, searchTerm, archivedView, providers, handoffs,
+  ), [catalog, threads, edits, pinnedThreadIds, archivedView, searchTerm, providers, handoffs, ...external.map((r) => r.threads)]);
+  const { pinned, pinnedThreads, projects } = model;
+  const showPinned = pinned.length > 0 || pinnedThreads.length > 0;
+  const loading = threadsLoading || (!archivedView && external.some((r) => r.loading));
+  const draftProjectId = !archivedView && !activeThreadId && navView === "chats" ? catalog.match(cwd)?.id : null;
+  const current = activeThreadId && !pinnedThreadIds.includes(activeThreadId)
+    ? model.location.get(activeThreadId)?.id : draftProjectId;
+  // Keep the group open after an archive clears the active selection.
   useEffect(() => {
-    if (currentKey) setExpand((prev) => {
-      if (prev[currentKey] !== false) return prev;
-      const next = { ...prev };
-      delete next[currentKey];
-      return next;
-    });
-  }, [activeThreadId, currentKey]);
-
-  const isOpen = (key, dflt = true) => expand[key] ?? dflt;
-  const toggleOpen = (key, cur) => setExpand((e) => ({ ...e, [key]: !cur }));
-  const runtimeOpen = (id) => {
-    if (searching) return isOpen(`search:${id}`);
-    if (!archivedView && favorites.includes(id)) return !collapsedFavorites.includes(id);
-    return id === expandedRuntime;
-  };
-  const toggleRuntime = (id) => {
-    if (searching) return toggleOpen(`search:${id}`, runtimeOpen(id));
-    const opening = !runtimeOpen(id);
-    if (!archivedView && favorites.includes(id)) {
-      setCollapsedFavorites((ids) => opening ? ids.filter((item) => item !== id) : [...ids, id]);
-    } else {
-      setExpandedRuntime(opening ? id : null);
-    }
-    if (opening) useStore.getState().refreshHistory(id);
+    if (current) setExpand((prev) => prev[current] ? prev : { ...prev, [current]: true });
+  }, [current, activeThreadId]);
+  const renderProject = (p) => {
+    const key = searching ? `search:${p.id}` : p.id;
+    const open = expand[key] ?? (searching || p.favorite || p.pinned || p.kind === "virtual" || p.id === current);
+    return (
+      <ProjectSection key={p.id} project={p} open={open} archived={archivedView}
+        onToggle={() => setExpand((prev) => ({ ...prev, [key]: !open }))} />
+    );
   };
 
   const closeSearch = () => {
@@ -210,19 +163,19 @@ export default function Sidebar() {
   const onScroll = (e) => {
     const el = e.currentTarget;
     const { threadsCursor: c, threadsLoading: l, loadThreads } = useStore.getState();
-    if (runtimeOpen("codex") && c && !l && el.scrollTop + el.clientHeight > el.scrollHeight - 200) {
+    if (c && !l && el.scrollTop + el.clientHeight > el.scrollHeight - 200) {
       loadThreads({ append: true });
     }
   };
 
   const moveChat = (id, project) => {
-    if (!canMoveChat(id, project) || !groups[project.runtime].location.has(id)) return;
-    if (groups[project.runtime].location.get(id) === project) return;
+    const source = model.location.get(id);
+    if (!source || source.id === project.id) return;
     const state = useStore.getState();
     const previous = state.sidebarEdits.moves[id];
     const destination = moveTarget(project);
     state.setSidebarEdit("moves", id, destination);
-    setExpand((prev) => ({ ...prev, [projectKey(project)]: true }));
+    setExpand((prev) => ({ ...prev, [project.id]: true }));
     state.toast(t("Moved to {project}", { project: project.kind === "virtual" ? t(project.name) : project.name }), "info", {
       label: "Undo",
       onClick: () => {
@@ -230,13 +183,7 @@ export default function Sidebar() {
       },
     });
   };
-  const empty = isSidebarEmpty({
-    archivedView,
-    externalSections: sections,
-    model,
-    pinnedExternalProjects: pinned,
-    pinnedThreads,
-  });
+  const empty = !showPinned && !projects.length;
 
   return (
     <div className="app-sidebar flex h-full w-full flex-col">
@@ -244,7 +191,7 @@ export default function Sidebar() {
       <div className="h-[2.875rem] shrink-0" />
       {/* wordmark row + search (global header sits above the sidebar) */}
       <div className="flex h-[2rem] shrink-0 items-center justify-between pl-4 pr-2">
-        <WordmarkMenu />
+        <AgentWordmark />
         <IconButton
           icon={<IconSearch />}
           size={16}
@@ -304,87 +251,43 @@ export default function Sidebar() {
         ))}
       </div>
 
-      <SidebarActions.Provider value={{ setAction, moveChat, groups, draftProjectId }}>
+      <SidebarActions.Provider value={{ setAction, moveChat, model, draftProjectId }}>
         <div className="min-h-0 flex-1 overflow-y-auto pb-2" onScroll={onScroll}>
           {showPinned && (
             <>
               <SectionLabel>Pinned</SectionLabel>
               {pinnedThreads.map((row) => (
-                <ChatRow key={row.id} thread={row} runtime={historyRuntime(row.id)} active={row.id === activeThreadId} />
+                <ChatRow key={row.id} thread={row} active={row.id === activeThreadId} />
               ))}
-              {pinned.map((p) => (
-                <ProjectSection
-                  key={`pin:${p.id}`}
-                  project={p}
-                  runtime={p.runtime}
-                  open={isOpen(`pin:${p.id}`, runtimeOpen(p.runtime))}
-                  onToggle={() => toggleOpen(`pin:${p.id}`, isOpen(`pin:${p.id}`, runtimeOpen(p.runtime)))}
-                  archived={false}
-                />
-              ))}
+              {pinned.map(renderProject)}
             </>
           )}
-
-          {sidebarOrder.map((runtime) => {
-            if (runtime === "codex") {
-              return (
-                <React.Fragment key="codex">
-                  <RuntimeHeader
-                    runtime="codex"
-                    label="Codex"
-                    loading={threadsLoading}
-                    open={runtimeOpen("codex")}
-                    onToggle={() => toggleRuntime("codex")}
-                    onRefresh={() => useStore.getState().loadThreads()}
-                  />
-                  {runtimeOpen("codex") && (
-                    <>
-                      {codexProjects.map((p) => (
-                        <ProjectSection
-                          key={`proj:${p.id}`}
-                          project={p}
-                          runtime="codex"
-                          nested
-                          open={isOpen(`proj:${p.id}`)}
-                          onToggle={() => toggleOpen(`proj:${p.id}`, isOpen(`proj:${p.id}`))}
-                          archived={archivedView}
-                        />
-                      ))}
-                      {!archivedView && codexProjects.length === 0 && !threadsLoading && (
-                        <RuntimeEmpty searching={!!searchTerm.trim()} label="Codex" />
-                      )}
-                    </>
-                  )}
-                </React.Fragment>
-              );
-            }
-            if (archivedView) return null;
-            const section = sections.find((s) => s.meta.id === runtime);
-            if (!section) return null;
-            return (
-              <RuntimeProjectSection
-                key={runtime}
-                runtime={runtime}
-                label={section.meta.label}
-                projects={section.projects}
-                loading={section.loading}
-                error={section.error}
-                configDir={section.configDir}
-                searching={!!searchTerm.trim()}
-                open={runtimeOpen(runtime)}
-                onToggle={() => toggleRuntime(runtime)}
-                isOpen={isOpen}
-                toggleOpen={toggleOpen}
-              />
-            );
-          })}
-
-          {empty && !threadsLoading && (
+          <div className="group/projects flex items-center justify-between pr-4 pt-4 pb-1 pl-4 text-[0.875rem] font-medium text-(--fg-tertiary)">
+            {t("Projects")}
+            <button type="button" title={t("Refresh history")} disabled={loading}
+              className="flex h-5 w-5 items-center justify-center rounded-md opacity-0 group-hover/projects:opacity-100 hover:bg-(--surface-active) focus-visible:opacity-100"
+              onClick={() => {
+                const state = useStore.getState();
+                state.refreshHistory("codex");
+                if (!archivedView) external.forEach(({ meta }) => state.refreshHistory(meta.id));
+              }}>
+              <IconRefresh size={12} />
+            </button>
+          </div>
+          {projects.map(renderProject)}
+          {!archivedView && external.map(({ meta, error }) => error && (
+            <button key={meta.id} title={error}
+              className="mx-2 rounded-lg px-2 py-1.5 text-left text-[0.75rem] text-(--danger) hover:bg-(--surface-hover)"
+              onClick={() => useStore.getState().refreshHistory(meta.id)}>
+              {t("Could not read {provider} history · Retry", { provider: meta.label })}
+            </button>
+          ))}
+          {empty && !loading && (
             <div className="px-3 pt-8 text-center text-[0.8125rem] text-(--fg-tertiary)">
               {archivedView ? t("No archived chats") : t("No chats")}
             </div>
           )}
-          {threadsLoading && (
+          {loading && (
             <div className="flex justify-center py-3 text-(--fg-tertiary)"><Spinner /></div>
           )}
         </div>
@@ -407,7 +310,7 @@ function NavRow({ icon, label, active, compact = false, onClick }) {
       className={cx(
         "flex w-full items-center gap-2 rounded-[0.78125rem] pl-2 text-left text-[0.875rem]",
         compact ? "h-[1.8125rem] pr-1" : "h-[1.875rem] pr-2",
-        active ? "bg-(--sidebar-row-active) text-(--fg)" : "hover:bg-(--surface-hover)"
+        active ? "agent-accent bg-(--sidebar-row-active) text-(--fg)" : "hover:bg-(--surface-hover)"
       )}
       onClick={onClick}
     >
@@ -430,8 +333,6 @@ const THREAD_CAP = 5;
 
 function ProjectSection({
   project,
-  runtime = "codex",
-  nested = false,
   open,
   onToggle,
   archived,
@@ -441,23 +342,29 @@ function ProjectSection({
   const activeThreadId = useStore((s) => s.activeThreadId);
   const draftHere = project.kind === "local" && draftProjectId === project.id;
   const draftAt = useStore((s) => draftHere ? s.draftAt : null);
-  const pinned = useStore((s) => s.pinnedProjectIds.includes(project.id));
+  const { pinned } = project;
   const [showAll, setShowAll] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [hoverCard, setHoverCard] = useState(false);
   const hoverTimer = useRef(null);
   const rowRef = useRef(null);
+  const wasFavorite = useRef(project.favorite);
+  useEffect(() => {
+    if (project.favorite && !wasFavorite.current && !open) onToggle();
+    wasFavorite.current = project.favorite;
+  }, [project.favorite, open, onToggle]);
   const attention = useStore((s) =>
     s.approvals.some((a) => project.threads.some((t) => t.id === a.threadId))
   );
 
   // Threads sorted by recency; the draft row slots in at its own recency.
   const rows = useMemo(() => {
+    if (!open) return [];
     const list = project.threads.map((t) => ({ type: "thread", t, at: t.updatedAt || 0 }));
     if (draftHere) list.push({ type: "draft", at: draftAt || 0 });
     list.sort((a, b) => b.at - a.at);
     return list;
-  }, [project.threads, draftHere, draftAt]);
+  }, [open, project.threads, draftHere, draftAt]);
 
   const activeIndex = activeThreadId ? rows.findIndex((row) => row.t?.id === activeThreadId) : -1;
   const visible = showAll ? rows : rows.slice(0, THREAD_CAP);
@@ -466,23 +373,17 @@ function ProjectSection({
 
   const newChatHere = (e) => {
     e?.stopPropagation();
-    const s = useStore.getState();
-    s.newChat();
-    if (project.path) s.setCwd(project.path);
-    s.setRuntime(runtime);
-    s.setUi({ navView: "chats" });
+    if (project.rootPaths.length > 1) setAction({ type: "choose", project });
+    else startChat(project.path);
   };
 
   return (
     <div>
       <div
         ref={rowRef}
-        draggable={project.kind !== "virtual" && (pinned || runtime === "codex")}
-        className={cx(
-          "group/proj relative mx-2 flex h-[1.875rem] cursor-pointer select-none items-center gap-2 rounded-[0.78125rem] pr-2 hover:bg-(--surface-hover)",
-          nested ? "pl-6" : "pl-2",
-        )}
-        onDragStart={(event) => writeSidebarDrag(event, { type: "project", projectId: project.id, runtime })}
+        draggable={project.kind !== "virtual"}
+        className="group/proj relative mx-2 flex h-[1.875rem] cursor-pointer select-none items-center gap-2 rounded-[0.78125rem] px-2 hover:bg-(--surface-hover)"
+        onDragStart={(event) => writeSidebarDrag(event, { type: "project", projectId: project.id })}
         onDragOver={(event) => {
           if (hasSidebarDrag(event)) {
             event.preventDefault();
@@ -494,8 +395,8 @@ function ProjectSection({
           if (!payload) return;
           event.preventDefault();
           event.stopPropagation();
-          if (payload.type === "project" && (pinned || payload.runtime === runtime)) {
-            moveProjectBefore(payload.projectId, project.id, pinned);
+          if (payload.type === "project") {
+            reorderProjects(payload.projectId, project.id);
           } else if (payload.type === "thread") {
             moveChat(payload.threadId, project);
           }
@@ -531,6 +432,7 @@ function ProjectSection({
         {attention && (
           <IconCircleAlert size={14} className="shrink-0 text-(--danger)" />
         )}
+        {project.kind !== "virtual" && <ProjectFavoriteButton project={project} />}
         {project.kind !== "remote" && project.kind !== "virtual" && !!project.path && (
           <button
             className="hidden h-5 w-5 shrink-0 items-center justify-center rounded text-(--fg-tertiary) hover:bg-(--surface-active) hover:text-(--fg) group-hover/proj:flex"
@@ -566,6 +468,9 @@ function ProjectSection({
               icon: <IconPin size={14} />,
               onSelect: () => pinProject(project.id),
             },
+            ...(project.kind === "local" && project.path
+              ? [{ id: "repositories", label: "Manage repositories", icon: <IconBranch size={14} />,
+                onSelect: () => setAction({ type: "repositories", project }) }] : []),
             { id: "rename", label: "Rename project", icon: <IconPencil size={14} />,
               onSelect: () => setAction({ type: "rename", project }) },
             ...(project.path && project.kind !== "remote"
@@ -612,7 +517,6 @@ function ProjectSection({
                   <ChatRow
                     key={row.t.id}
                     thread={row.t}
-                    runtime={runtime}
                     active={row.t.id === activeThreadId}
                     archived={archived}
                   />
@@ -638,186 +542,27 @@ function ProjectSection({
 function DraftRow() {
   const t = useT();
   return (
-    <div className="mx-2 flex h-[1.875rem] cursor-pointer items-center gap-2 rounded-[0.78125rem] bg-(--sidebar-row-active) pl-8 pr-1 text-(--fg)">
+    <div className="agent-accent mx-2 flex h-[1.875rem] cursor-pointer items-center gap-2 rounded-[0.78125rem] bg-(--sidebar-row-active) pl-8 pr-1 text-(--fg)">
       <span className="min-w-0 flex-1 truncate text-[0.875rem]">{t("New chat")}</span>
     </div>
   );
 }
 
-function RuntimeHeader({ runtime, label, loading, configDir, open, onToggle, onRefresh }) {
-  const t = useT();
+function AgentWordmark() {
+  const runtime = useStore((s) => s.runtime);
+  const active = runtimeMeta(runtime) ?? runtimeMeta("codex");
   return (
-    <div className="px-2 pt-4 pb-1">
-      <div className="group/runtime relative rounded-[0.78125rem] text-(--fg-tertiary) hover:bg-(--surface-hover)">
-        <button
-          type="button"
-          aria-expanded={open}
-          className="flex h-[1.875rem] w-full cursor-pointer items-center gap-2 rounded-[0.78125rem] px-2 text-left text-[0.875rem] font-medium"
-          onClick={onToggle}
-        >
-          <span className="flex h-4 w-4 shrink-0 items-center justify-center">
-            {runtimeMeta(runtime)?.icon(14, "shrink-0")}
-          </span>
-          <span className="mr-12 min-w-0 flex-1 truncate">{label}</span>
-          <IconChevronRight
-            size={14}
-            className={cx("shrink-0 transition-transform duration-100", open && "rotate-90")}
-          />
-        </button>
-        <div className="absolute top-1/2 right-7 flex -translate-y-1/2 items-center gap-1">
-          <RuntimeFavoriteButton runtime={runtime} compact />
-          {onRefresh && (
-            <button
-              type="button"
-              className={cx(
-                "flex h-5 w-5 shrink-0 items-center justify-center rounded-md text-(--fg-tertiary) transition-opacity hover:bg-(--surface-active) hover:text-(--fg)",
-                loading ? "cursor-default" : "opacity-0 group-hover/runtime:opacity-100 focus-visible:opacity-100",
-              )}
-              title={configDir
-                ? t("Refresh history from {path}", { path: configDir })
-                : t("Refresh {provider}", { provider: label })}
-              disabled={loading}
-              onClick={onRefresh}
-            >
-              {loading ? <Spinner size={11} /> : <IconRefresh size={12} />}
-            </button>
-          )}
-        </div>
-      </div>
+    <div className="agent-mark grid min-w-0 font-openai-sans text-[1.0625rem] leading-6 font-semibold select-none" aria-live="polite" aria-atomic="true">
+      {RUNTIMES.map(({ id, label }) => (
+        <span key={id} className="truncate" aria-hidden={id !== active.id}>{label}</span>
+      ))}
     </div>
   );
 }
 
-function RuntimeEmpty({ searching, label }) {
-  const t = useT();
-  return (
-    <div className="px-4 py-2 text-[0.75rem] text-(--fg-faint)">
-      {searching
-        ? t("No matching {provider} sessions", { provider: label })
-        : t("No local {provider} sessions", { provider: label })}
-    </div>
-  );
-}
-
-function RuntimeProjectSection({
-  runtime,
-  label,
-  projects,
-  loading,
-  error,
-  configDir,
-  searching,
-  open,
-  onToggle,
-  isOpen,
-  toggleOpen,
-}) {
-  const t = useT();
-  const refresh = () => {
-    const loader = runtimeMeta(runtime)?.loaderName;
-    if (loader) useStore.getState()[loader]();
-  };
-  return (
-    <>
-      <RuntimeHeader
-        runtime={runtime}
-        label={label}
-        loading={loading}
-        configDir={configDir}
-        open={open}
-        onToggle={onToggle}
-        onRefresh={refresh}
-      />
-      {open && projects.map((project) => {
-        const key = `${runtime}:${project.id}`;
-        const projectOpen = isOpen(key);
-        return (
-          <ProjectSection
-            key={key}
-            project={project}
-            runtime={runtime}
-            nested
-            open={projectOpen}
-            onToggle={() => toggleOpen(key, projectOpen)}
-            archived={false}
-          />
-        );
-      })}
-      {open && !loading && !error && projects.length === 0 && (
-        <RuntimeEmpty searching={searching} label={label} />
-      )}
-      {open && error && (
-        <button
-          className="mx-2 rounded-lg px-2 py-1.5 text-left text-[0.75rem] text-(--danger) hover:bg-(--surface-hover)"
-          title={error}
-          onClick={refresh}
-        >
-          {t("Could not read {provider} history · Retry", { provider: label })}
-        </button>
-      )}
-    </>
-  );
-}
-
-// ---------------------------------------------------------------------------
-// Product switcher (ChatGPT / Codex), like the reference wordmark menu.
-function WordmarkMenu() {
-  const mode = useStore((s) => s.mode);
-  const setMode = useStore((s) => s.setMode);
-  const [open, setOpen] = useState(false);
-  const btnRef = useRef(null);
-  const label = mode === "chatgpt" ? "ChatGPT" : "Codex";
-  return (
-    <>
-      <button
-        ref={btnRef}
-        type="button"
-        aria-haspopup="menu"
-        aria-expanded={open}
-        className="-ml-2 flex h-8 items-center gap-1 rounded-xl border border-transparent px-2 py-0.5 text-[1.0625rem] leading-6 hover:bg-(--surface-hover)"
-        title="Switch product"
-        onClick={() => setOpen((value) => !value)}
-      >
-        <span className="truncate font-openai-sans font-semibold">{label}</span>
-        <IconHeaderChevronDown size={14} className="shrink-0 text-(--fg-tertiary)" />
-      </button>
-      <Menu
-        open={open}
-        anchor={() => btnRef.current?.getBoundingClientRect()}
-        onClose={() => setOpen(false)}
-        width={240}
-        items={[
-          {
-            id: "chatgpt",
-            tall: true,
-            label: (
-              <span>
-                <span className="block text-[0.8125rem] font-medium">ChatGPT</span>
-                <span className="block text-xs text-(--fg-tertiary)">Create, learn, and explore</span>
-              </span>
-            ),
-            checked: mode === "chatgpt",
-            onSelect: () => setMode("chatgpt"),
-          },
-          {
-            id: "codex",
-            tall: true,
-            label: (
-              <span>
-                <span className="block text-[0.8125rem] font-medium">Codex</span>
-                <span className="block text-xs text-(--fg-tertiary)">Build, debug, and ship</span>
-              </span>
-            ),
-            checked: mode !== "chatgpt",
-            onSelect: () => setMode("codex"),
-          },
-        ]}
-      />
-    </>
-  );
-}
-
-function ChatRow({ thread, runtime, active, archived = false }) {
+function ChatRow({ thread, active, archived = false }) {
+  const runtime = historyRuntime(thread.id);
+  const agent = runtimeMeta(useStore((s) => lastAgent(thread.id, s.handoffs)));
   const { setAction } = React.useContext(SidebarActions);
   const external = runtime !== "codex";
   const needsInput = useStore((s) => s.approvals.some((a) => a.threadId === thread.id));
@@ -877,7 +622,7 @@ function ChatRow({ thread, runtime, active, archived = false }) {
       draggable
       className={cx(
         "group/thr relative mx-2 flex h-[1.875rem] cursor-pointer items-center gap-2 rounded-[0.78125rem] pl-8 pr-1",
-        active ? "bg-(--sidebar-row-active) text-(--fg)" : "hover:bg-(--surface-hover)"
+        active ? "agent-accent bg-(--sidebar-row-active) text-(--fg)" : "hover:bg-(--surface-hover)"
       )}
       onDragStart={(event) => writeSidebarDrag(event, { type: "thread", threadId: thread.id })}
       onDragOver={(event) => {
@@ -901,6 +646,9 @@ function ChatRow({ thread, runtime, active, archived = false }) {
       }}
       onMouseLeave={external ? undefined : () => { clearTimeout(hoverTimer.current); setHoverCard(false); }}
     >
+      <span className="flex h-4 w-4 shrink-0 items-center justify-center text-(--fg-secondary)" title={agent.label} role="img" aria-label={agent.label}>
+        {agent.icon(14)}
+      </span>
       <span className="min-w-0 flex-1 truncate text-[0.875rem] leading-5">{title}</span>
       {pinned && <IconPinFilled size={12} className="shrink-0 text-(--fg-tertiary) group-hover/thr:hidden" />}
       {needsInput && <IconCircleAlert size={13} className="shrink-0 text-(--danger)" />}
@@ -951,7 +699,7 @@ function ChatRow({ thread, runtime, active, archived = false }) {
 // Floating card shown when hovering a thread row (reference: title + age on
 // the first row, then project and repo rows).
 function ThreadHoverCard({ thread, title, anchor }) {
-  const group = React.useContext(SidebarActions).groups.codex.location.get(thread.id);
+  const group = React.useContext(SidebarActions).model.location.get(thread.id);
   const project = group?.kind === "virtual" ? null : group?.name;
   const repo = (() => {
     const origin = thread.gitInfo?.originUrl || "";
@@ -1003,53 +751,88 @@ function shortAge(ts) {
 }
 
 // ---------------------------------------------------------------------------
-// Low-usage nudge card above the footer (reference: "4% usage remaining"
-// with reset schedule, progress bar and Add credits button).
-// ---------------------------------------------------------------------------
-let usageCache = null;
+// Only the active Codex account owns this reminder. Changing agents or accounts
+// unmounts the reader, so late results cannot appear under another identity.
 function UsageNudge() {
-  const t = useT();
-  const codexConnected = useStore((s) => runtimeConnected(s, "codex"));
-  const [usage, setUsage] = useState(usageCache);
-  const [dismissed, setDismissed] = useState(false);
-  useEffect(() => {
-    if (!codexConnected) {
-      usageCache = null;
-      setUsage(null);
-      return undefined;
+  const owner = useStore((s) => !s.ui.settingsOpen && s.runtime === "codex" && runtimeConnected(s, "codex")
+    ? s.account?.id || s.account?.email || s.account?.type || "local"
+    : null);
+  return owner ? <CodexUsageNudge key={owner} owner={owner} /> : null;
+}
+
+function watchCodexUsage(key, setNotice) {
+  let live = true;
+  let lastWindow;
+  let limitId = "codex";
+  let previous = stored(key, null);
+  function apply(snapshot) {
+    const update = snapshot?.primary;
+    if (update?.usedPercent == null || (snapshot.limitId && snapshot.limitId !== limitId)) return;
+    // Push notifications may omit the reset time and window duration.
+    const primary = {
+      ...update,
+      resetsAt: update.resetsAt ?? lastWindow?.resetsAt,
+      windowDurationMins: update.windowDurationMins ?? lastWindow?.windowDurationMins,
+    };
+    lastWindow = primary;
+    const remaining = codexRemainingPercent(primary);
+    const next = nextUsageReminder(remaining, primary.resetsAt, previous);
+    if (next) {
+      previous = next;
+      persist(key, next);
+      setNotice({ primary, remaining, threshold: next.threshold });
+    } else {
+      setNotice((current) => current && remaining <= current.threshold
+        ? { ...current, primary, remaining } : null);
     }
-    let live = true;
-    const load = () =>
-      rpc("account/rateLimits/read", {})
-        .then((r) => {
-          if (!live) return;
-          usageCache = r?.rateLimits || null;
-          setUsage(usageCache);
-        })
-        .catch(() => {});
-    const stop = pollWhileVisible(load, 5 * 60 * 1000);
-    return () => { live = false; stop(); };
-  }, [codexConnected]);
+  }
 
-  const primary = usage?.primary;
-  if (!primary || dismissed) return null;
-  const remaining = Math.max(0, 100 - (primary.usedPercent ?? 0));
-  if (remaining > 25) return null; // reference shows the nudge only when low
+  const unsubscribe = useStore.getState().onCodexRateLimits(apply);
+  rpc("account/rateLimits/read", {}).then(({ rateLimits }) => {
+    // A live update wins over the initial read if it arrived first.
+    if (!live || lastWindow) return;
+    limitId = rateLimits?.limitId || "codex";
+    apply(rateLimits);
+  }).catch(() => {});
+  return () => {
+    live = false;
+    unsubscribe();
+    setNotice(null);
+  };
+}
 
+function CodexUsageNudge({ owner }) {
+  const t = useT();
+  const [notice, setNotice] = useState(null);
+  useEffect(() => {
+    let disposed = false;
+    let stop;
+    codexUsageReminderKey(owner).then((key) => {
+      if (!disposed) stop = whileVisible(() => watchCodexUsage(key, setNotice));
+    });
+    return () => { disposed = true; stop?.(); };
+  }, [owner]);
+
+  const threshold = notice?.threshold;
+  useEffect(() => {
+    if (!threshold) return;
+    const timer = setTimeout(() => setNotice(null), 10000);
+    return () => clearTimeout(timer);
+  }, [threshold]);
+
+  if (!notice) return null;
+  const { primary, remaining } = notice;
   const weekly = (primary.windowDurationMins || 0) >= 7 * 24 * 60 - 1;
-  const reset = primary.resetsAt ? new Date(primary.resetsAt * 1000) : null;
-  const resetStr = reset
-    ? `${reset.getMonth() + 1}月${reset.getDate()}日 at ${String(reset.getHours()).padStart(2, "0")}:${String(reset.getMinutes()).padStart(2, "0")}`
-    : null;
+  const resetStr = codexResetDate(primary.resetsAt, true);
 
   return (
-    <div className="mx-2 mb-2 rounded-xl border border-(--border-light) bg-(--surface) p-3">
+    <div data-agent-surface="" className="mx-2 mb-2 rounded-xl border border-(--border-light) bg-(--surface) p-3">
       <div className="flex items-start justify-between gap-2">
-        <span className="text-[0.8125rem] font-medium">{t("{percent}% usage remaining", { percent: remaining })}</span>
+        <span className="text-[0.8125rem] font-medium">{t("Codex · {percent}% left", { percent: remaining })}</span>
         <button
           className="flex h-4 w-4 shrink-0 items-center justify-center text-(--fg-tertiary) hover:text-(--fg)"
           title={t("Dismiss")}
-          onClick={() => setDismissed(true)}
+          onClick={() => setNotice(null)}
         >
           <IconX size={12} />
         </button>
@@ -1082,6 +865,10 @@ function Footer() {
   const displayName = profile?.name || (email ? email.split("@")[0] : t("Not signed in"));
   const [menuOpen, setMenuOpen] = useState(false);
   const [providerOpen, setProviderOpen] = useState(false);
+  const { rows, updates } = useProviderUpdates();
+  const updateHint = t("Updates for {agents}", { agents: updates.map((m) => m.label).join(", ") });
+  const openProviders = () => setProviderOpen(true);
+  const updateCount = updates.length === 1 ? t("1 update") : t("{count} updates", { count: updates.length });
   const profileRef = useRef(null);
   const showUpdate = shouldShowUpdateEntry(updateStatus);
   const updateTitle =
@@ -1108,18 +895,30 @@ function Footer() {
         <button
           ref={profileRef}
           className="flex min-w-0 flex-1 items-center gap-2 rounded-lg px-1.5 py-1 text-left hover:bg-(--surface-hover)"
-          title="Open profile menu"
+          title={t("Open profile menu")}
           onClick={() => setMenuOpen(true)}
         >
-          {profile?.photo ? (
-            <img src={profile.photo} alt="" className="h-5 w-5 shrink-0 rounded-full object-cover" />
-          ) : (
-            <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-(--accent-soft) text-[0.625rem] font-semibold text-(--accent)">
-              {(displayName || "?")[0].toUpperCase()}
-            </span>
-          )}
+          <span className="relative shrink-0">
+            {profile?.photo ? (
+              <img src={profile.photo} alt="" className="h-5 w-5 shrink-0 rounded-full object-cover" />
+            ) : (
+              <span className="agent-accent flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-(--accent-soft) text-[0.625rem] font-semibold text-(--accent)">
+                {(displayName || "?")[0].toUpperCase()}
+              </span>
+            )}
+            {updates.length > 0 && <span className="agent-accent absolute -right-0.5 -top-0.5 size-2 rounded-full bg-(--accent) ring-1 ring-(--surface)" />}
+          </span>
           <span className="min-w-0 flex-1 truncate text-[0.875rem] text-(--fg)">{displayName}</span>
         </button>
+        {updates.length > 0 && (
+          <button
+            className="agent-accent app-no-drag flex h-6 shrink-0 items-center gap-0.5 rounded-full bg-(--accent-soft) px-1.5 text-[0.6875rem] font-medium text-(--accent) hover:brightness-95"
+            onClick={openProviders} title={updateHint} aria-label={updateHint}
+          >
+            <IconArrowUp size={12} />
+            <span>{showUpdate ? updates.length : updateCount}</span>
+          </button>
+        )}
         {showUpdate && (
           <button
             className="app-no-drag flex h-7 shrink-0 items-center rounded-lg px-2 text-[0.75rem] font-medium text-(--accent) hover:bg-(--accent-soft)"
@@ -1143,51 +942,66 @@ function Footer() {
         onClose={() => setMenuOpen(false)}
         width={220}
         items={[
-          { id: "usage", label: "Usage remaining", icon: <IconUsage size={14} />, onSelect: () => useStore.getState().setUi({ settingsOpen: true, settingsSection: "usage" }) },
-          { id: "provider", label: "Provider", icon: <IconGlobe size={14} />, onSelect: () => setProviderOpen(true) },
+          { id: "usage", label: "Codex usage remaining", icon: <IconUsage size={14} />, onSelect: () => useStore.getState().setUi({ settingsOpen: true, settingsSection: "usage" }) },
+          { id: "provider", label: "Provider", icon: <IconGlobe size={14} />, onSelect: openProviders,
+            hint: updates.length > 0 && (
+              <span className="flex items-center gap-1 text-(--accent)" title={updateHint} aria-label={updateHint}>
+                <IconArrowUp size={13} />
+                {updates.map((m) => <span key={m.id} title={t("Updates for {agents}", { agents: m.label })}>{m.icon(14)}</span>)}
+              </span>
+            ) },
           { sep: true },
           { id: "settings", label: "Settings", hint: "Ctrl+,", icon: <IconGear size={14} />, onSelect: () => useStore.getState().setUi({ settingsOpen: true }) },
           { id: "logout", label: "Log out", icon: <IconLogout size={14} />, onSelect: () => logout() },
         ]}
       />
-      <ProviderDialog open={providerOpen} onClose={() => setProviderOpen(false)} />
+      {providerOpen && <ProviderDialog rows={rows} initialTab={updates[0]?.id} onClose={() => setProviderOpen(false)} />}
     </div>
   );
 }
 
 // Provider popup: one tab per vendor. Account-capable runtimes show their
 // profile and usage; credential-only runtimes keep a compact status card.
-function ProviderDialog({ open, onClose }) {
+function ProviderDialog({ rows, initialTab, onClose }) {
+  const t = useT();
   const account = useStore((s) => s.account);
   const externalAuth = useStore((s) => s.externalAuth);
   const requiresOpenaiAuth = useStore((s) => s.requiresOpenaiAuth);
-  const [tab, setTab] = useState("codex");
+  const providers = useStore((s) => s.providers);
+  const enabled = RUNTIMES.filter(({ id }) => providers[id] === "enabled");
+  const [selected, setTab] = useState(initialTab);
+  const tab = enabled.find(({ id }) => id === selected)?.id || enabled[0]?.id;
 
   // External logins finish in a separate console window; poll while open.
   useEffect(() => {
-    if (!open) return;
+    if (!hasExternalProvider(providers)) return;
     return pollWhileVisible(() => useStore.getState().refreshExternalAuth(), 4000);
-  }, [open]);
+  }, [providers]);
 
-  const authState = { account, externalAuth, requiresOpenaiAuth };
+  if (!tab) return null;
+  const authState = { account, externalAuth, requiresOpenaiAuth, providers };
   const meta = runtimeMeta(tab);
   const connected = runtimeConnected(authState, tab);
 
   return (
-    <Dialog open={open} title="Providers" onClose={onClose} width={420}>
+    <Dialog open title="Providers" onClose={onClose} width={420}>
       {/* vendor tabs, with a connection dot on each */}
       <div className="mb-4 flex gap-1 rounded-xl border border-(--border-light) bg-(--surface-under) p-1">
-        {RUNTIMES.map((m) => (
+        {enabled.map((m) => (
           <button
             key={m.id}
+            title={hasProviderUpdate(rows[m.id]) ? t("Updates for {agents}", { agents: m.label }) : m.label}
             className={cx(
-              "flex h-8 flex-1 items-center justify-center gap-1.5 rounded-lg text-[0.75rem] transition-colors",
+              "flex h-8 min-w-0 flex-1 items-center justify-center gap-1 rounded-lg text-[0.75rem] transition-colors",
               tab === m.id ? "bg-(--surface) font-medium shadow-sm" : "text-(--fg-tertiary) hover:text-(--fg)",
             )}
             onClick={() => setTab(m.id)}
           >
             {m.icon(14)}
             <span className="truncate">{m.label}</span>
+            {hasProviderUpdate(rows[m.id]) && (
+              <span className="shrink-0 text-(--accent)" aria-label={t("Update available")}><IconArrowUp size={13} /></span>
+            )}
             <span className={cx(
               "h-1.5 w-1.5 shrink-0 rounded-full",
               runtimeConnected(authState, m.id) ? "bg-(--success)" : "bg-(--fg-faint)",
@@ -1198,6 +1012,7 @@ function ProviderDialog({ open, onClose }) {
       {connected
         ? <ProviderAccount key={tab} runtime={tab} meta={meta} />
         : <ProviderLogin runtime={tab} meta={meta} />}
+      <ProviderVersion agent={tab} rows={rows} />
     </Dialog>
   );
 }
@@ -1426,7 +1241,7 @@ function CodexUsage() {
 // ---------------------------------------------------------------------------
 function SidebarDialog({ action, onClose }) {
   const t = useT();
-  const { groups, moveChat } = React.useContext(SidebarActions);
+  const { model, moveChat } = React.useContext(SidebarActions);
   const { type, thread, project, title } = action;
   const [value, setValue] = useState(type === "rename" ? project?.name || title : "");
   const cancel = (
@@ -1434,6 +1249,10 @@ function SidebarDialog({ action, onClose }) {
       {t("Cancel")}
     </button>
   );
+  if (type === "repositories" || type === "choose") {
+    const current = model.destinations.find((p) => p.id === project.id);
+    return current && <RepositoryDialog project={current} onChoose={type === "choose" ? startChat : null} onClose={onClose} />;
+  }
   if (type === "rename") {
     const submit = (event) => {
       event.preventDefault();
@@ -1472,9 +1291,9 @@ function SidebarDialog({ action, onClose }) {
   if (type === "remove") {
     const remove = () => {
       const state = useStore.getState();
-      state.setSidebarEdit("hiddenProjects", project.id, true);
+      state.setProjectHidden(project, true);
       state.toast("Project removed from sidebar", "info", {
-        label: "Undo", onClick: () => state.setSidebarEdit("hiddenProjects", project.id, null),
+        label: "Undo", onClick: () => state.setProjectHidden(project, false),
       });
       onClose();
     };
@@ -1482,7 +1301,7 @@ function SidebarDialog({ action, onClose }) {
       <Dialog open title="Remove project from sidebar?" onClose={onClose}>
         <div className="mb-2 truncate text-[0.875rem] font-medium">{project.name}</div>
         <div className="text-[0.8125rem] text-(--fg-secondary)">
-          {t("Chats will stay under Other chats for this agent. Pinned chats stay pinned. Files on disk are kept.")}
+          {t("Chats will stay under Other chats. Pinned chats stay pinned. Files on disk are kept.")}
         </div>
         <div className="mt-4 flex justify-end gap-2">
           {cancel}
@@ -1493,11 +1312,10 @@ function SidebarDialog({ action, onClose }) {
       </Dialog>
     );
   }
-  const group = groups[historyRuntime(thread.id)];
-  const current = group.location.get(thread.id);
+  const current = model.location.get(thread.id);
   const query = value.trim().toLowerCase();
   const label = (p) => p.kind === "virtual" ? t(p.name) : p.name;
-  const filtered = group.destinations.filter((p) => [label(p), p.path].some((text) => text?.toLowerCase().includes(query)));
+  const filtered = model.destinations.filter((p) => [label(p), p.path, ...p.rootPaths].some((text) => text?.toLowerCase().includes(query)));
   const choose = (p) => {
     moveChat(thread.id, p);
     onClose();

@@ -4,24 +4,12 @@ import test from "node:test";
 import {
   archivedHistory,
   createPinnedPatch,
-  createProjectOrderPatch,
   createProjectsNavigationState,
   createReorderedIdsPatch,
-  createThreadProjectAssignmentPatch,
   mostRecentThreadId,
   sameNavLocation,
-  sidebarExpandedRuntime,
-  sidebarRuntimeOrder,
   togglePinnedId,
 } from "./state.js";
-
-test("sidebar favorites respect the manual order inside each group and never mutate it", () => {
-  const order = Object.freeze(["kimi", "codex", "claude"]);
-  assert.deepEqual(sidebarRuntimeOrder(order, ["claude", "kimi"]), ["kimi", "claude", "codex"]);
-  assert.deepEqual(sidebarRuntimeOrder(order, ["codex"]), ["codex", "kimi", "claude"]);
-  assert.deepEqual(sidebarRuntimeOrder(order, [...order].reverse()), order);
-  assert.deepEqual(sidebarRuntimeOrder(order, []), ["kimi", "codex", "claude"]);
-});
 
 test("archives use original records, skip missing pages and never merge IDs across providers", async () => {
   const api = {
@@ -109,7 +97,7 @@ function createHarness(initial = {}, api) {
   return { get: () => state };
 }
 
-test("archiving the active chat keeps a non-favorite agent open while clearing the selection", async () => {
+test("archiving a different chat keeps the active selection and archiving the active one clears it", async () => {
   for (const runtime of ["kimi", "claude", "codex"]) {
     const prefix = runtime === "codex" ? "" : `${runtime}:`;
     const list = runtime === "codex" ? "threads" : `${runtime}Threads`;
@@ -119,7 +107,6 @@ test("archiving the active chat keeps a non-favorite agent open while clearing t
     let revision = 0;
     const h = createHarness({
       runtime,
-      favoriteRuntimeIds: [runtime === "codex" ? "kimi" : "codex"],
       [list]: [{ id }, { id: other }],
       toast(message, type) {
         if (type === "error") assert.fail(message);
@@ -130,32 +117,12 @@ test("archiving the active chat keeps a non-favorite agent open while clearing t
         return { entries: { ...entries }, revision: ++revision };
       },
     });
-    assert.equal(sidebarExpandedRuntime(h.get()), null);
     h.get().openThread(id);
-    const selected = sidebarExpandedRuntime(h.get());
-    assert.equal(selected, runtime);
     assert.ok(await h.get().archiveThread(other));
     assert.equal(h.get().activeThreadId, id);
-    assert.equal(sidebarExpandedRuntime(h.get(), id, selected), selected);
     assert.ok(await h.get().archiveThread(id));
     assert.equal(h.get().activeThreadId, null);
-    assert.equal(sidebarExpandedRuntime(h.get(), id, selected), runtime);
   }
-});
-
-test("archiving respects manual browsing and collapse, while ordinary navigation follows selection", () => {
-  const h = createHarness({ runtime: "kimi", favoriteRuntimeIds: ["codex"] });
-  h.get().openThread("kimi:a");
-  h.get().forgetSourceChat("kimi:a");
-  for (const expanded of [null, "claude", "kimi"]) {
-    assert.equal(sidebarExpandedRuntime(h.get(), "kimi:a", expanded), expanded);
-  }
-  h.get().openThread("kimi:b");
-  const next = sidebarExpandedRuntime(h.get(), null, "claude");
-  assert.equal(next, "kimi");
-  h.get().openNavLocation({ type: "view", navView: "chats" });
-  assert.equal(sidebarExpandedRuntime(h.get(), "kimi:b", next), null);
-  assert.equal(sidebarExpandedRuntime({ ...h.get(), favoriteRuntimeIds: [] }), "kimi");
 });
 
 test("navigation locations compare by page or thread identity", () => {
@@ -223,23 +190,6 @@ test("pin patches toggle the same global-state ids used by the official sidebar"
   );
 });
 
-test("project drag creates a persisted project-order patch", () => {
-  const gs = {
-    "project-order": ["project-a"],
-    "local-projects": {
-      "project-a": { name: "A" },
-      "project-b": { name: "B" },
-      "project-c": { name: "C" },
-    },
-  };
-
-  assert.deepEqual(
-    createProjectOrderPatch(gs, "project-c", "project-a"),
-    { "project-order": ["project-c", "project-a", "project-b"] },
-  );
-  assert.equal(createProjectOrderPatch(gs, "project-a", "project-a"), null);
-});
-
 test("pinned drag creates a persisted pinned-id order patch", () => {
   assert.deepEqual(
     createReorderedIdsPatch(
@@ -253,28 +203,5 @@ test("pinned drag creates a persisted pinned-id order patch", () => {
   assert.equal(
     createReorderedIdsPatch({ "pinned-project-ids": ["project-a"] }, "pinned-project-ids", "x", "project-a"),
     null,
-  );
-});
-
-test("thread drag writes and clears codex-global-state project assignments", () => {
-  const gs = {
-    "thread-project-assignments": {
-      "thread-old": { projectId: "project-a" },
-      "thread-a": { projectId: "project-a", note: "preserve" },
-    },
-  };
-
-  assert.deepEqual(
-    createThreadProjectAssignmentPatch(gs, "thread-a", "project-b"),
-    {
-      "thread-project-assignments": {
-        "thread-old": { projectId: "project-a" },
-        "thread-a": { projectId: "project-b", note: "preserve" },
-      },
-    },
-  );
-  assert.deepEqual(
-    createThreadProjectAssignmentPatch(gs, "thread-a", null),
-    { "thread-project-assignments": { "thread-old": { projectId: "project-a" } } },
   );
 });
