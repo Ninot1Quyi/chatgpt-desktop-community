@@ -42,7 +42,7 @@ export default function DesktopShell({ overlays }) {
     <div className="app-shell-root win-shell desktop-shell-windows relative h-full w-full overflow-hidden">
       <div className="flex h-full w-full">
         <SidebarColumn />
-        <div data-agent-surface="" className="mt-(--window-header-height) ml-2 flex min-w-0 flex-1 overflow-hidden rounded-tl-[0.625rem] border-t border-l border-(--border-light) bg-(--surface)">
+        <div data-agent-surface="" className="z-0 mt-(--window-header-height) ml-2 flex min-w-0 flex-1 overflow-hidden rounded-l-(--window-panel-radius) border-t border-l border-(--border-light) bg-(--surface)">
           <div className="flex min-w-[22.5rem] flex-1 flex-col">
             <div className={`flex h-[2.875rem] shrink-0 items-center gap-1 pr-2 ${ui.sidebarOpen ? "pl-3" : "pl-0"}`}>
               {!ui.sidebarOpen && (

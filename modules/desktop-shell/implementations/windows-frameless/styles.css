@@ -1,5 +1,6 @@
 .desktop-shell-windows {
   --window-header-height: var(--height-toolbar);
+  --window-panel-radius: 0.625rem;
 }
 
 .win-shell .app-sidebar,
@@ -19,8 +20,9 @@
   margin-right: -0.5rem;
 }
 
+/* Carry the sidebar gradient behind both rounded corners of the main panel. */
 .desktop-shell-windows .sidebar-frame.slide-in-left > .agent-light-rail {
-  right: -0.5rem;
+  right: calc(-0.5rem - var(--window-panel-radius));
 }
 
 .desktop-shell-windows .sidebar-frame + .drag-handle .drag-handle-hit {
