@@ -182,10 +182,9 @@ function readAntigravitySession(options, id, ifVersion) {
     });
     const thread = threadFor(row);
     thread.modelId = session.models?.currentModelId;
-    return {
-      thread, version, turnCount: history.turns.length,
-      turns: ifVersion ? history.turns.slice(-1) : history.turns,
-    };
+    // A timestamp change alone does not prove the conversation diverged.
+    // ACP already replayed it. The caller needs each range to verify the prefix.
+    return { thread, version, turnCount: history.turns.length, turns: history.turns };
   });
 }
 
@@ -254,6 +253,9 @@ function runAntigravity(request, options) {
     }
     if (!sessionId) {
       session = await client.createSession({ cwd });
+    } else if (request.nativeHistory) {
+      session = await client.loadImported(sessionId, cwd, request.nativeHistory);
+      history.resume(request.nativeHistory.length);
     } else if (appendOnly) {
       // The visible timeline already has this exact revision. Avoid replaying
       // a long session through ACP and Electron for every message.
@@ -280,6 +282,7 @@ function runAntigravity(request, options) {
     const localStart = history.turns.length;
     history.question(request.prompt);
     live = true;
+    if (request.handoff) onUpdate?.({ handoffReady: true });
     const { stopReason, steerCount = 0 } = await prompt(sessionId, request.prompt, (text) => history.question(text));
     if (stopReason === "cancelled") history.turns.at(-1).status = "interrupted";
     // A just-created session may not be indexed yet. Missing metadata only

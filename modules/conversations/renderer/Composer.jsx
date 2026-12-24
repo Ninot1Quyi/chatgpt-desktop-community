@@ -10,7 +10,7 @@ import { activeCodexId, canSwitchAgent } from "./handoff.mjs";
 import { basename } from "@app/lib/time.js";
 import { cssPixelsToRem, rem } from "@app/lib/cssUnits.js";
 import { Menu, Spinner } from "@app/components/ui.jsx";
-import { RUNTIMES } from "@modules/agent-runtimes";
+import { RUNTIMES, runtimeMeta } from "@modules/agent-runtimes";
 import { usePanelStore } from "@modules/workspace-panels/state";
 import { selectProjectCatalog } from "@modules/projects-navigation/state";
 import { RepositoryDialog } from "@modules/projects-navigation";
@@ -151,6 +151,10 @@ function Composer({ centered = false, quick = false }) {
   const activeThreadId = useStore((s) => s.activeThreadId);
   const threadCwd = useStore((s) => s.conversations[s.activeThreadId]?.thread?.cwd);
   const running = useStore((s) => !!s.conversations[s.activeThreadId]?.activeTurnId);
+  const recipient = useStore((s) => s.conversations[s.activeThreadId]?.handoffTarget === s.runtime ? s.runtime : null);
+  const sendTitle = recipient && !running
+    ? t("Send and share context with {agent} (Enter)", { agent: runtimeMeta(recipient)?.label || recipient })
+    : t("Send (Enter)");
   const loading = useStore((s) => !!s.activeThreadId && !s.conversations[s.activeThreadId]?.loaded);
   const mode = useStore((s) => s.mode);
   const queueAll = useStore((s) => s.queue);
@@ -410,11 +414,8 @@ function Composer({ centered = false, quick = false }) {
       } },
     isThread && {
       id: "continue", label: "Continue in new chat", desc: "Fork this chat into a new one", icon: <IconCmdFork size={16} />,
-      disabled: !codexId,
-      run: async () => {
-        const r = await api.rpc("thread/fork", { threadId: codexId });
-        if (r?.thread?.id) useStore.getState().openThread(r.thread.id);
-      } },
+      disabled: running || !canSwitchAgent(useStore.getState()),
+      run: () => useStore.getState().forkConversation() },
     { id: "fast", label: "Fast", desc: useStore.getState().serviceTier ? "Turn off Fast and return to standard speed" : "Turn on Fast for quicker responses", icon: <IconCmdFast size={16} />,
       run: () => {
         const s = useStore.getState();
@@ -502,11 +503,24 @@ function Composer({ centered = false, quick = false }) {
       ...mentions.filter((mention) => mention.kind !== "site"),
       ...files.map((f) => ({ name: basename(f), path: f, kind: "file" })),
     ];
-    sendMessage(outText, images, allMentions, opts);
+    const sending = sendMessage(outText, images, allMentions, opts);
     setText("");
     setImages([]);
     setFiles([]);
     setMentions([]);
+    // A blocked handoff never reached the agent. Preserve the request even
+    // when the user has already opened another chat, without overwriting edits.
+    if (!quick && activeThreadId) void sending.then((sent) => {
+      if (sent !== false) return;
+      const pending = readComposerDraft(globalThis.localStorage, draftKey);
+      if (pending.text || pending.images.length || pending.files.length || pending.mentions.length) return;
+      writeComposerDraft(globalThis.localStorage, draftKey, { text, images, files, mentions });
+      if (loadedDraftKeyRef.current !== draftKey || useStore.getState().activeThreadId !== activeThreadId) return;
+      setText((value) => value || text);
+      setImages((value) => value.length ? value : images);
+      setFiles((value) => value.length ? value : files);
+      setMentions((value) => value.length ? value : mentions);
+    });
   };
   doSendRef.current = (txt) => {
     if (!txt?.trim()) return;
@@ -626,7 +640,8 @@ function Composer({ centered = false, quick = false }) {
             </button>
           ) : (
             <button
-              title={t("Send (Enter)")}
+              title={sendTitle}
+              aria-label={sendTitle}
               disabled={!canSend}
               onClick={() => doSend()}
               className={cx(
@@ -961,7 +976,8 @@ function Composer({ centered = false, quick = false }) {
                 </button>
               ) : (
                 <button
-                  title={t("Send (Enter)")}
+                  title={sendTitle}
+                  aria-label={sendTitle}
                   disabled={!canSend}
                   onClick={() => doSend()}
                   className={cx(

@@ -103,6 +103,7 @@ function ArchivedChats({ runtime, resetScroll }) {
     setFailed(false);
     // Avoid rescanning the entire archive when a single local flag is cleared.
     archivedHistory(api, useStore.getState().chatVisibility, runtime, {
+      handoffs: useStore.getState().handoffs,
       signal,
       onPreview: firstLoad.current ? setThreads : undefined,
     }).then((result) => {

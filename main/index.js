@@ -42,6 +42,7 @@ const {
 const { registerRolloutActivity } = require("./rollout-activity");
 const { initUpdater } = require("@modules/updater");
 const { registerPreferenceHandlers } = require("@modules/preferences");
+const { registerContinuity } = require("@modules/conversations");
 const {
   filterCodexPage,
   registerChatHistory,
@@ -676,6 +677,10 @@ const projectWorkspace = registerGlobalStateHandlers({
   preferences,
 });
 app.once("before-quit", projectWorkspace.dispose);
+registerContinuity({
+  ipcMain, userDataPath: app.getPath("userData"),
+  additionalDirectories: projectWorkspace.additionalDirectories,
+});
 
 // ---------------------------------------------------------------------------
 // IPC

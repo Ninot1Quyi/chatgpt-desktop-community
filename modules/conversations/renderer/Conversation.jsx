@@ -17,7 +17,7 @@ import { ActivityDisclosure, Menu, Dialog, IconButton, Spinner } from "@app/comp
 import { IconBranch, IconFolder, IconMore, IconChevronRight, IconChevronDown, IconX, IconFile, IconTerminal, IconGlobe, IconSparkle, IconFolderFilled, IconDots21, IconHeaderSidebar, IconHeaderOutputs, IconHeaderPanelBottom, IconHeaderChevronDown, IconCmdGoal, IconBookOpen, IconCodeSearching, IconEditFiles, IconGoalEdit, IconGoalPause, IconGoalResume, IconGoalTrash, IconGoalChevron, IconListFiles, IconMcpSource, IconRunCommand, IconWebSearch, IconClaude, LucideIcon } from "@app/components/icons.jsx";
 import { panelHook } from "@app/lib/panelHook.js";
 import { RUNTIMES, runtimeMeta } from "@modules/agent-runtimes";
-import { activeCodexId } from "./handoff.mjs";
+import { activeCodexId, canSwitchAgent } from "./handoff.mjs";
 import { followMessageTail } from "./message-scroll.mjs";
 import { RevealMessage, useTurnWindow } from "./turn-window.js";
 import { groupTurnActivity, latestThought, WORK_ITEM_TYPES } from "./turn-activity.mjs";
@@ -334,6 +334,7 @@ function RuntimeThreadMenu({ thread }) {
 
 function ThreadMenu({ thread }) {
   const t = useT();
+  const canBranch = useStore(canSwitchAgent);
   const activeThreadId = useStore((s) => s.activeThreadId);
   const pinned = useStore((s) => s.pinnedThreadIds.includes(s.activeThreadId));
   const renameThread = useStore((s) => s.renameThread);
@@ -435,11 +436,10 @@ function ThreadMenu({ thread }) {
               {
                 id: "fork",
                 label: "New chat",
-                disabled: !activeThreadId,
+                disabled: !activeThreadId || !canBranch,
                 onSelect: async () => {
                   try {
-                    const r = await api.rpc("thread/fork", { threadId: activeThreadId });
-                    if (r?.thread?.id) useStore.getState().openThread(r.thread.id);
+                    await useStore.getState().forkConversation();
                   } catch (e) {
                     toast(`Fork failed: ${e.message}`, "error");
                   }
@@ -448,7 +448,7 @@ function ThreadMenu({ thread }) {
               {
                 id: "fork-worktree",
                 label: "New worktree",
-                disabled: !activeThreadId || (!thread?.gitInfo?.originUrl && !thread?.gitInfo?.branch),
+                disabled: !activeThreadId || !canBranch || (!thread?.gitInfo?.originUrl && !thread?.gitInfo?.branch),
                 onSelect: () => setWorktreeOpen(true),
               },
             ],
@@ -534,7 +534,6 @@ function ThreadMenu({ thread }) {
 function WorktreeDialog({ open, thread, activeThreadId, onClose }) {
   const t = useT();
   const toast = useStore((s) => s.toast);
-  const openThread = useStore((s) => s.openThread);
   const codexHome = useStore((s) => s.codexHome);
   const [branch, setBranch] = useState("");
   const [busy, setBusy] = useState(false);
@@ -550,9 +549,12 @@ function WorktreeDialog({ open, thread, activeThreadId, onClose }) {
     const cwd = thread?.cwd;
     const b = branch.trim();
     if (!cwd || !b) return;
+    const state = useStore.getState();
+    const last = state.activeConversation()?.turns.at(-1);
+    if (!canSwitchAgent(state) || last?.status !== "completed") return toast("Finish this turn before branching", "info");
     setBusy(true);
     try {
-      const repo = (thread?.cwd || "").replace(/\/+$/, "").split("/").pop() || "repo";
+      const repo = (thread?.cwd || "").replaceAll("\\", "/").replace(/\/+$/, "").split("/").pop() || "repo";
       const wtDir = `${codexHome || ""}/worktrees/${repo}-${b.replace(/[^\w\u4e00-\u9fff-]+/g, "-")}`;
       const r = await api.rpc("command/exec", {
         command: ["git", "worktree", "add", wtDir, "-b", b],
@@ -561,8 +563,8 @@ function WorktreeDialog({ open, thread, activeThreadId, onClose }) {
       });
       const code = r?.exitCode ?? 0;
       if (code !== 0) throw new Error((r?.stderr || r?.stdout || `git exited ${code}`).slice(0, 300));
-      const fork = await api.rpc("thread/fork", { threadId: activeThreadId, cwd: wtDir });
-      if (fork?.thread?.id) openThread(fork.thread.id);
+      if (useStore.getState().activeThreadId !== activeThreadId) throw new Error("Worktree created at " + wtDir + ". Chat changed before branching.");
+      await state.forkConversation(last, wtDir);
       toast(`Worktree created at ${wtDir}`);
       onClose();
     } catch (e) {
@@ -698,6 +700,20 @@ function itemText(item, showReasoning) {
   }
 }
 
+function HandoffProgress({ phase, runtime }) {
+  const t = useT();
+  const agent = runtimeMeta(runtime)?.label || runtime;
+  const label = phase === "fork" ? t("Forking to {agent}", { agent })
+    : phase === "sync" ? t("Syncing with {agent}", { agent }) : t("Preparing context");
+  return (
+    <span role="progressbar" aria-label={label}
+      className="inline-flex items-center gap-2 self-start text-[0.875rem] leading-[1.3125rem] text-(--fg-secondary)">
+      <span aria-hidden="true" className="handoff-track" />
+      {label}
+    </span>
+  );
+}
+
 function MessageList({ conv }) {
   const ref = useRef(null);
   const contentRef = useRef(null);
@@ -769,7 +785,9 @@ function MessageList({ conv }) {
                 </div>
               );
             })}
-            {activeTurnId && waiting && !showExternalActivity && <ThinkingStatus />}
+            {activeTurnId && waiting && !showExternalActivity && (conv.handoffPhase
+              ? <HandoffProgress phase={conv.handoffPhase} runtime={conv.runRuntime} />
+              : <ThinkingStatus />)}
             {showExternalActivity && <WorklogGroup items={[externalActivity]} live />}
           </div>
         </div>
@@ -1268,9 +1286,18 @@ function WorklogActionRow({ item, live }) {
 
 // "Continued from chat" card shown at the top of forked threads.
 function ForkedFromCard({ forkedFromId }) {
+  const t = useT();
   const [source, setSource] = useState(null);
   const openThread = useStore((s) => s.openThread);
   useEffect(() => {
+    const state = useStore.getState();
+    if (state.handoffs[state.activeThreadId]?.parent === forkedFromId) {
+      const local = state.conversations[forkedFromId]?.thread ||
+        [state.threads, state.claudeThreads, state.kimiThreads, state.antigravityThreads]
+          .map((rows) => rows.find((row) => row.id === forkedFromId)).find(Boolean);
+      setSource(local || null);
+      return;
+    }
     let live = true;
     api.rpc("thread/read", { threadId: forkedFromId, includeTurns: false })
       .then((r) => live && setSource(r?.thread || null))
@@ -1284,7 +1311,7 @@ function ForkedFromCard({ forkedFromId }) {
       title={source?.name || forkedFromId}
     >
       <IconBranch size={13} className="shrink-0 text-(--fg-tertiary)" />
-      <span className="text-[0.8125rem] text-(--fg-tertiary)">Continued from chat</span>
+      <span className="text-[0.8125rem] text-(--fg-tertiary)">{t("Continued from chat")}</span>
       <span className="min-w-0 flex-1 truncate text-[0.8125rem] text-(--accent)">
         {source?.name || (source?.preview || "").split("\n")[0] || "source chat"}
       </span>

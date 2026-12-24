@@ -26,6 +26,7 @@ const SHARED_RENDERER_MODULES = Object.freeze({
 });
 
 const SHARED_MAIN_MODULES = Object.freeze({
+  "@modules/conversations": "modules/conversations/main/continuity.cjs",
   "@modules/agent-runtimes":
     "modules/agent-runtimes/main/register-ipc.cjs",
   "@modules/diagnostics": "modules/diagnostics/main/index.cjs",

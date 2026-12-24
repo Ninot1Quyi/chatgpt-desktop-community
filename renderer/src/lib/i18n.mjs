@@ -12,7 +12,13 @@ export function normalizeLanguage(language) {
 }
 
 const ZH_CN = Object.freeze({
-  "Share context with {agent} in this chat? When you send, excerpts of your messages and replies will go to {agent} and may be saved in its history. This choice applies only to this chat.": "允许在此对话中向 {agent} 交接上下文吗？发送消息时，部分提问和回复会一并发给 {agent}，并可能保存在它的历史记录中。授权仅限此对话。",
+  "Continue in new chat from here": "从这里继续新对话",
+  "Bring this reply back as a draft in the source chat": "将这条回复带回原对话草稿",
+  "Continued from chat": "接续自对话",
+  "Send and share context with {agent} (Enter)": "发送并与 {agent} 共享上下文（Enter）",
+  "Preparing context": "正在准备上下文",
+  "Forking to {agent}": "正在为 {agent} 创建分支",
+  "Syncing with {agent}": "正在与 {agent} 同步上下文",
   "Account": "账户",
   "Active": "启用",
   "Add files and more": "添加文件及更多内容",

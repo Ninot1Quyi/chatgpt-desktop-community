@@ -1,7 +1,7 @@
 import { createChatHistoryState } from "./chat-history.mjs";
 import { rootKey, selectProjectCatalog } from "./sidebar-projects.mjs";
 export { selectProjectCatalog };
-export { archivedHistory, belongsToHistory, hasChatProviders, historyListPatch, historyRuntime } from "./chat-history.mjs";
+export { archivedHistory, belongsToHistory, branchRow, hasChatProviders, historyListPatch, historyRuntime } from "./chat-history.mjs";
 
 export function createProjectsNavigationState(set, get, api) {
   return {

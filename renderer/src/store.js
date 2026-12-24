@@ -35,6 +35,8 @@ import {
   displayItem,
   enqueueConversationMessage,
   externalPrompt,
+  fingerprint,
+  nativeDigest,
   markExternalToolSegment,
   messageInput,
   preparePull,
@@ -44,7 +46,7 @@ import {
   turnStamp,
   validateSteeredTurns,
 } from "@modules/conversations/state";
-import { belongsToHistory, createProjectsNavigationState, historyListPatch, historyRuntime } from "@modules/projects-navigation/state";
+import { belongsToHistory, branchRow, createProjectsNavigationState, historyListPatch, historyRuntime } from "@modules/projects-navigation/state";
 
 // ---------------------------------------------------------------------------
 // Permission presets → (approvalPolicy, approvalsReviewer, sandbox, sandboxPolicy)
@@ -148,7 +150,7 @@ export const useStore = create((set, get) => ({
   ...createProviderSlice(set, get, { stored, persist, key: PREF_KEYS.providers, translate, historyRuntime }),
   ...createProjectsNavigationState(set, get, api),
   ...createConversationState(stored),
-  ...createHandoffSlice(set, get, { api, stored, persist }),
+  ...createHandoffSlice(set, get, { api, stored, persist, branchRow }),
   ...createSteeringSlice(set, get, { api, runtimeForThread, enqueue: enqueueConversationMessage }),
 
   // ---- ui ----
@@ -195,6 +197,10 @@ export const useStore = create((set, get) => ({
     // have been wiped by a hard kill; the file mirror is authoritative).
     try {
       const prefs = await api.prefsRead();
+      if (api.conversationJournal && prefs) {
+        const links = await api.conversationJournal({ action: "read" });
+        set(readHandoffs({ ...get().handoffs, ...prefs[HANDOFF_KEY], ...links }));
+      }
       if (prefs && typeof prefs === "object") {
         for (const [k, v] of Object.entries(prefs)) {
           try { localStorage.setItem(k, JSON.stringify(v)); } catch {}
@@ -211,7 +217,7 @@ export const useStore = create((set, get) => ({
             / (Number(globalThis.innerWidth) || 1500);
         }
         set((s) => ({
-          ...(HANDOFF_KEY in prefs && readHandoffs(prefs[HANDOFF_KEY])),
+          ...(!api.conversationJournal && HANDOFF_KEY in prefs && readHandoffs(prefs[HANDOFF_KEY])),
           runtime: "composer.runtime" in prefs ? prefs["composer.runtime"] : s.runtime,
           modelSelections: "composer.models" in prefs ? prefs["composer.models"] : s.modelSelections,
           model: "composer.model" in prefs ? prefs["composer.model"] : s.model,
@@ -851,6 +857,10 @@ export const useStore = create((set, get) => ({
   // =======================================================================
   _restoreComposer(threadId, runtime) {
     get().setRuntime(runtime, { quiet: true, force: true, saveThreadPrefs: false });
+    const current = get().conversations[threadId];
+    if (current?.handoffTarget && !current.activeTurnId) {
+      get()._mutateConv(threadId, (conv) => ({ ...conv, handoffTarget: null }));
+    }
     const prefs = stored(`thread.prefs.${threadId}`, null);
     const models = get().modelsByRuntime[runtime] || [];
     const preferred = prefs?.runtime === runtime && models.find((entry) => entry.model === prefs.model);
@@ -1091,10 +1101,10 @@ export const useStore = create((set, get) => ({
 
     const input = messageInput(text, images, mentions);
 
-    const perm = PERMISSIONS[normalizePermission(get().permission)] || PERMISSIONS.ask;
+    let perm = PERMISSIONS[normalizePermission(get().permission)] || PERMISSIONS.ask;
     const link = get().handoffs[activeThreadId];
     const origin = link?.origin || (activeThreadId ? runtimeForThread(current.thread, activeThreadId) : runtime);
-    const previous = link?.hops.at(-1).runtime || origin;
+    const previous = link?.hops.at(-1)?.runtime || origin;
     const switching = runtime !== previous;
     if (switching && (current?.handoffTarget !== runtime || current.activeTurnId)) return;
     const cwd = current?.thread?.cwd || (activeThreadId ? undefined : get().cwd || undefined);
@@ -1118,6 +1128,7 @@ export const useStore = create((set, get) => ({
     };
     const linked = !!link || switching;
     let plan;
+    let reserved = false;
     let threadId = activeThreadId;
     const tempThreadId = activeThreadId ? null : `local-thread:${crypto.randomUUID()}`;
     const shownId = activeThreadId || tempThreadId;
@@ -1141,6 +1152,7 @@ export const useStore = create((set, get) => ({
             ...conv,
             renderKey: conv.renderKey || shownId,
             runRuntime: runtime,
+            handoffPhase: switching ? "prepare" : null,
             ...(switching && { plan: null, diff: null, tokenUsage: null }),
             activeTurnId: localTurnId,
             turns: upsertTurn(conv.turns, optimisticTurn),
@@ -1151,11 +1163,43 @@ export const useStore = create((set, get) => ({
 
     try {
       if (linked) {
-        plan = await preparePull(api, current, shownId, origin, runtime, link);
+        const profile = runtime === "codex" ? get().account : get().externalAuth[runtime];
+        const account = fingerprint([JSON.stringify([profile?.email, profile?.accountId, profile?.username,
+          get()[runtime + "ConfigDir"], get().runtimeCatalog[runtime]?.path])]);
+        const workspace = cwd && api.conversationJournal
+          ? await api.conversationJournal({ action: "workspace", cwd }) : get().projectLayout?.links;
+        const scope = fingerprint([JSON.stringify([account, cwd, get().permission, workspace])]);
+        const prior = link?.hops.slice(link.shared || 0).findLast((part) => part.runtime === runtime);
+        if (prior?.account != null && prior.account !== account &&
+          !window.confirm("The agent account or configuration changed. Share this conversation with the new profile?")) {
+          throw new Error("Sharing cancelled");
+        }
+        const refresh = current.turns.at(-1)?.items?.some((item) => item.type === "contextCompaction");
+        plan = await preparePull(api, current, shownId, origin, runtime, link, { request: text, scope, refresh });
+        if (!plan.segment.count) plan.segment.account = account;
+        plan.operation = crypto.randomUUID();
+        if (plan.readOnly) perm = { approvalPolicy: "never", sandbox: "read-only", sandboxPolicy: { type: "readOnly" } };
         if (get().conversations[shownId]?.activeTurnId !== localTurnId || get().isChatHidden(shownId)) {
           throw new Error("The conversation changed during the handoff");
         }
+        if (api.conversationJournal) {
+          const receipt = await api.conversationJournal({
+            action: "begin", operation: plan.operation, root: shownId, revision: link?.revision,
+            pending: { runtime, target: plan.sessionId, boundary: plan.segment.id, inputDigest: fingerprint([text]) },
+          });
+          if (receipt.unresolved) {
+            if (window.confirm("A previous send has no final receipt. Check the agent and your files for completed work. Clear the pending send without retrying it?")) {
+              await api.conversationJournal({ action: "release", operation: receipt.unresolved, root: shownId });
+            }
+            throw new Error("Previous delivery was uncertain. No message was sent.");
+          }
+          reserved = true;
+        }
         threadId = plan.sessionId;
+        if (switching || !threadId) {
+          get()._mutateConv(shownId, (conv) => conv.activeTurnId === localTurnId
+            ? { ...conv, handoffPhase: threadId ? "sync" : "fork" } : conv);
+        }
       }
       const context = plan?.context;
       if (runtime !== "codex") {
@@ -1183,16 +1227,18 @@ export const useStore = create((set, get) => ({
           runtime,
           sessionId,
           latestOnly: linked,
+          ...(linked && (switching || !sessionId) && { handoff: true }),
+          ...(plan?.nativeHistory && { nativeHistory: plan.nativeHistory }),
           ...(runtime === "antigravity" && sessionId && {
-            nativeVersion: linked ? plan.segment.version : current.nativeVersion,
+            nativeVersion: linked ? plan.nativeVersion ?? plan.segment.version : current.nativeVersion,
             nativeCount: linked ? plan.segment.offset + plan.segment.count : current.turns.length,
           }),
           prompt: externalPrompt(text, images, mentions, context),
           cwd,
           model,
           effort: effort || undefined,
-          permission: normalizePermission(get().permission),
-          planMode: !!get().planMode,
+          permission: plan?.readOnly ? "ask" : normalizePermission(get().permission),
+          planMode: !!get().planMode || !!plan?.readOnly,
         });
         const thread = {
           ...(result?.thread || {}),
@@ -1213,7 +1259,7 @@ export const useStore = create((set, get) => ({
             || (added > 1 && !validateSteeredTurns(result.turns.slice(1 - added), get().conversations[shownId].turns.at(-1)))) {
             throw new Error("The native chat changed while the agent was running");
           }
-          get().finishHandoff(shownId, plan, thread.id, latest, result.version, added);
+          get().finishHandoff(shownId, plan, thread.id, latest, result.version, added, result.turns);
         }
         const realThreadId = linked ? shownId : thread.id;
         set((s) => {
@@ -1225,7 +1271,11 @@ export const useStore = create((set, get) => ({
           const turns = linked || result.appendOnly
             ? [...conv.turns.slice(0, -1), ...reconcileExternalTurns(
                 normalizeTurns(result.turns.slice(-added)), conv.turns.slice(-1), localTurnId,
-              ).map((turn) => ({ ...turn, runtime }))]
+              ).map((turn, i) => {
+                const raw = result.turns.at(i - added);
+                return { ...turn, runtime, threadId: thread.id, id: thread.id + "/" + raw.id,
+                  nativeStamp: turnStamp(runtime, raw), nativeDigest: nativeDigest(raw) };
+              })]
             : reconcileExternalTurns(normalizeTurns(result?.turns), conv.turns, localTurnId);
           if (!linked && latest) {
             turns[turns.length - 1] = { ...turns.at(-1), nativeStamp: turnStamp(runtime, latest) };
@@ -1239,6 +1289,7 @@ export const useStore = create((set, get) => ({
             activeTurnId: null,
             runRuntime: null,
             handoffTarget: null,
+            handoffPhase: null,
             source: origin,
             runtime: origin,
             readOnly: false,
@@ -1283,7 +1334,7 @@ export const useStore = create((set, get) => ({
         threadId = startedThread?.id;
         set({ pendingNewThread: false });
         if (!threadId) throw new Error("thread/start returned no thread");
-        if (plan && (threadId === shownId || get().sessionOwners[threadId] || get().handoffs[threadId])) {
+        if (plan && (threadId === shownId || threadId === plan.base.sessionId || get().sessionOwners[threadId] || get().handoffs[threadId])) {
           throw new Error("Expected a new Codex session");
         }
       }
@@ -1347,6 +1398,7 @@ export const useStore = create((set, get) => ({
         get().finishHandoff(shownId, plan, threadId, started?.turn);
       }
     } catch (e) {
+      if (reserved) api.conversationJournal({ action: "unknown", root: shownId, operation: plan.operation }).catch(() => {});
       set((s) => {
         const externalRunContexts = { ...s.externalRunContexts };
         const failedRunId = Object.values(externalRunContexts)
@@ -1370,6 +1422,7 @@ export const useStore = create((set, get) => ({
           conversations[failedId] = {
             ...conv,
             runRuntime: null,
+            handoffPhase: null,
             activeTurnId: conv.activeTurnId === localTurnId ? null : conv.activeTurnId,
             turns: conv.turns.filter((t) => t.id !== localTurnId),
           };
@@ -1378,6 +1431,7 @@ export const useStore = create((set, get) => ({
         return { conversations, activeThreadId: tempThreadId && s.activeThreadId === tempThreadId ? null : s.activeThreadId };
       });
       get().toast(`Send failed: ${e.message}`, "error");
+      return false;
     } finally {
       if (plan && get().pendingCodex[threadId]?.plan === plan) {
         const pendingCodex = { ...get().pendingCodex };
@@ -1393,7 +1447,7 @@ export const useStore = create((set, get) => ({
     if (conv?.readOnly) return;
     if (!conv?.activeTurnId || !threadId) return;
     try {
-      const runtime = conv.runRuntime || get().handoffs[threadId]?.hops.at(-1).runtime || runtimeForThread(conv.thread, threadId);
+      const runtime = conv.runRuntime || get().handoffs[threadId]?.hops.at(-1)?.runtime || runtimeForThread(conv.thread, threadId);
       if (runtime === "codex") {
         const id = get().handoffs[threadId]?.sessions.codex || threadId;
         if (!conv.activeTurnId.startsWith("local-turn:")) await api.rpc("turn/interrupt", { threadId: id, turnId: conv.activeTurnId });
@@ -1483,14 +1537,12 @@ export const useStore = create((set, get) => ({
     if (!force && activeId && runtime !== get().runtime) {
       if (quiet || !canSwitchAgent(get())) return false;
       const link = get().handoffs[activeId];
-      const previous = link?.hops.at(-1).runtime || runtimeForThread(null, activeId);
-      if (runtime !== previous && !link?.hops.some((hop) => hop.runtime === runtime)) {
-        const message = translate(get().ui.language,
-          "Share context with {agent} in this chat? When you send, excerpts of your messages and replies will go to {agent} and may be saved in its history. This choice applies only to this chat.",
-          { agent: runtimeLabel(runtime) });
-        if (!window.confirm(message)) return false;
-      }
-      get()._mutateConv(activeId, (conv) => ({ ...conv, handoffTarget: runtime }));
+      const origin = link?.origin || runtimeForThread(get().activeConversation()?.thread, activeId);
+      const previous = link?.hops.at(-1)?.runtime || origin;
+      // Picking a model previews the agent. Only sendMessage may start a transfer.
+      get()._mutateConv(activeId, (conv) => ({
+        ...conv, handoffTarget: runtime === previous ? null : runtime,
+      }));
     }
     const selections = { ...get().modelSelections };
     const selected = models.length
@@ -1555,7 +1607,7 @@ export const useStore = create((set, get) => ({
   // thread is active, restored on openThread.
   _saveThreadPrefs() {
     const id = get().activeThreadId;
-    if (!id || get().conversations[id]?.readOnly) return;
+    if (!id || get().conversations[id]?.readOnly || get().conversations[id]?.handoffTarget) return;
     persist(`thread.prefs.${id}`, {
       runtime: get().runtime,
       model: get().model,
@@ -1706,6 +1758,11 @@ export const useStore = create((set, get) => ({
     ) {
       return;
     }
+    if (event.handoffReady) {
+      get()._mutateConv(context.threadId, (conv) =>
+        conv.activeTurnId === context.turnId && conv.handoffPhase ? { ...conv, handoffPhase: null } : conv);
+      return;
+    }
     if (typeof event.steering === "boolean") {
       set((s) => ({ externalRunContexts: {
         ...s.externalRunContexts,
@@ -1714,8 +1771,9 @@ export const useStore = create((set, get) => ({
       if (event.steering) get().drainSteering(context.threadId, context.turnId);
       return;
     }
-    if (context.runtime === "antigravity" && context.newHandoff && event.createdSessionId) {
-      const id = "antigravity:" + event.createdSessionId;
+    if (context.newHandoff && event.createdSessionId) {
+      const id = context.runtime + ":" + event.createdSessionId;
+      const key = context.runtime + "Threads";
       if (context.pendingThreadId || sessionOwner(get(), id) || get().handoffs[id] || id === context.threadId
         || get().conversations[id]?.activeTurnId) return;
       set((s) => {
@@ -1724,7 +1782,7 @@ export const useStore = create((set, get) => ({
         return {
           conversations,
           activeThreadId: s.activeThreadId === id ? context.threadId : s.activeThreadId,
-          antigravityThreads: s.antigravityThreads.filter((row) => row.id !== id),
+          [key]: s[key].filter((row) => row.id !== id),
           externalRunContexts: {
             ...s.externalRunContexts,
             [context.runId]: { ...context, pendingThreadId: id },
@@ -1899,7 +1957,7 @@ export const useStore = create((set, get) => ({
       || method === "thread/tokenUsage/updated" || method === "error")) {
       const conv = s.conversations[params.threadId];
       const turnId = params.turn?.id || params.turnId;
-      if (linked.sessions.codex !== nativeId || hop.runtime !== "codex"
+        if (linked.sessions.codex !== nativeId || hop?.runtime !== "codex"
         || conv?.runRuntime !== "codex" || (turnId && turnId !== hop.tail)) return;
     }
     const clean = (item) => hop?.runtime === "codex" && item?.type === "userMessage"
@@ -1951,17 +2009,21 @@ export const useStore = create((set, get) => ({
             ...c,
             runRuntime: "codex",
             handoffTarget: null,
+            handoffPhase: null,
             activeTurnId: params.turn?.id,
             // the real turn replaces the optimistic local echo
             turns: upsertTurn(c.turns.filter((t) => t.id !== c.activeTurnId || !String(t.id).startsWith("local-turn:")), turn),
           };
         });
+        if (pending && get().activeThreadId === params.threadId) get()._saveThreadPrefs();
         s.drainSteering(params.threadId, localTurnId);
         break;
       }
       case "turn/completed": {
+        if (linked) s.completeCodexHandoff(params.threadId, params.turn);
         s._mutateConv(params.threadId, (c) => {
-          const turn = { ...params.turn, threadId: nativeId, runtime: "codex", items: normalizeItems(params.turn?.items).map(clean) };
+          const turn = { ...params.turn, threadId: nativeId, runtime: "codex", items: normalizeItems(params.turn?.items).map(clean),
+            ...(params.turn?.items?.length && { nativeDigest: nativeDigest(params.turn) }) };
           return {
             ...c,
             runRuntime: c.activeTurnId === params.turn?.id ? null : c.runRuntime,

@@ -293,6 +293,43 @@ class AcpClient {
     return result;
   }
 
+  // A new process must replay every imported role and byte before receiving
+  // the first real prompt. Suppress these chunks in the live renderer.
+  async loadImported(sessionId, cwd, turns, additionalDirectories = []) {
+    const saved = this.onUpdate;
+    let index = 0;
+    let offset = 0;
+    let mismatch = false;
+    this.onUpdate = (event) => {
+      if (event.sessionId !== sessionId) return;
+      const { sessionUpdate, content } = event.update || {};
+      if (!["user_message_chunk", "agent_message_chunk"].includes(sessionUpdate)) return;
+      const user = index % 2 === 0;
+      const expected = turns[Math.floor(index / 2)]?.[user ? "user" : "reply"];
+      const text = content?.text;
+      if (!expected || user !== (sessionUpdate === "user_message_chunk")
+        || typeof text !== "string" || !expected.startsWith(text, offset)) {
+        mismatch = true;
+        return;
+      }
+      offset += text.length;
+      if (offset === expected.length) {
+        index++;
+        offset = 0;
+      }
+    };
+    try {
+      const session = await this.request("session/load", {
+        sessionId, cwd, mcpServers: [], ...(additionalDirectories.length && { additionalDirectories }),
+      });
+      if (mismatch || index !== turns.length * 2) throw new Error("Native history verification failed. No prompt was sent.");
+      this.sessionId = sessionId;
+      return session;
+    } finally {
+      this.onUpdate = saved;
+    }
+  }
+
   async setConfigOption(sessionId, configId, value) {
     return this.request("session/set_config_option", {
       sessionId,
@@ -384,9 +421,14 @@ async function runKimiAcp(request, {
 
   try {
     const capabilities = await client.initialize();
-    const session = request?.sessionId
-      ? await client.resumeSession({ sessionId: request.sessionId, cwd, additionalDirectories })
-      : await client.createSession({ cwd, additionalDirectories });
+    let session;
+    if (request?.nativeHistory) {
+      session = await client.loadImported(request.sessionId, cwd, request.nativeHistory, additionalDirectories);
+    } else if (request?.sessionId) {
+      session = await client.resumeSession({ sessionId: request.sessionId, cwd, additionalDirectories });
+    } else {
+      session = await client.createSession({ cwd, additionalDirectories });
+    }
     const sessionId = request?.sessionId || session.sessionId;
     if (!sessionId) throw new Error("Kimi ACP did not return a session ID");
 
@@ -400,6 +442,7 @@ async function runKimiAcp(request, {
       await client.setConfigOption(sessionId, "thinking", "on");
     }
 
+    if (request.handoff) onUpdate?.({ handoffReady: true });
     const { stopReason, steerCount } = await client.promptWithSteering(
       sessionId, request?.prompt,
       capabilities?._meta?.steering?.supported === true ? onSteering : null,

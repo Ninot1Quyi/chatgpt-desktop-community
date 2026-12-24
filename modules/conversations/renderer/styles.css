@@ -23,6 +23,32 @@
   }
 }
 
+/* Only the active send mounts this track. CLI startup has no percentage. */
+.handoff-track {
+  width: 5rem;
+  height: 0.1875rem;
+  overflow: hidden;
+  border-radius: 1rem;
+  background: var(--accent-soft);
+}
+.handoff-track::after {
+  content: "";
+  display: block;
+  width: 50%;
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, transparent, var(--accent), transparent);
+  animation: handoff-sweep 1.2s ease-in-out infinite;
+}
+@keyframes handoff-sweep {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(200%); }
+}
+:root.pref-reduce-motion .handoff-track::after { animation: none; width: 100%; }
+@media (prefers-reduced-motion: reduce), (forced-colors: active) {
+  .handoff-track::after { animation: none; width: 100%; }
+}
+
 .shimmer-text {
   background-image: linear-gradient(
     100deg,

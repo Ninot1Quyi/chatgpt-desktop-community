@@ -36,7 +36,7 @@ export function createSteeringSlice(set, get, { api, runtimeForThread, enqueue }
     const conv = state.conversations[threadId];
     const link = state.handoffs[threadId];
     const turnId = conv?.activeTurnId;
-    const running = conv?.runRuntime || link?.hops.at(-1).runtime || runtimeForThread(conv?.thread, threadId);
+    const running = conv?.runRuntime || link?.hops.at(-1)?.runtime || runtimeForThread(conv?.thread, threadId);
     if (!steerTurnId || steerTurnId !== turnId || running !== runtime || state.providers[runtime] !== "enabled"
       || state.isChatHidden(threadId)) return defer(message);
 

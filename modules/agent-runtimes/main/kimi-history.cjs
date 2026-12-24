@@ -156,6 +156,14 @@ async function parseWire(entry, wirePath) {
       }
       continue;
     }
+    // Imported Kimi sessions store complete messages without live loop events.
+    if (record.type === "context.append_message" && record.message?.role === "assistant" && current) {
+      const text = inputContent(record.message.content).map((part) => part.text).join("");
+      if (text && !current.items.some((item) => item.type === "agentMessage" && item.text === text)) {
+        current.items.push({ id: `kimi-item:${++itemNumber}`, type: "agentMessage", text });
+      }
+      continue;
+    }
     if (record.type !== "context.append_loop_event" || !record.event) continue;
     const event = record.event;
     const turn = ensureTurn(record.time);

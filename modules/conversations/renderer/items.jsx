@@ -253,12 +253,17 @@ function MentionSummary({ mentions }) {
 // assistant turn.
 // ---------------------------------------------------------------------------
 export function TurnActionRow({ turn }) {
+  const t = useT();
   const toast = useStore((s) => s.toast);
   const activeThreadId = useStore((s) => s.activeThreadId);
   const running = useStore((s) => !!s.activeConversation()?.activeTurnId);
   const readOnly = useStore((s) => !!s.activeConversation()?.readOnly);
   const [copied, setCopied] = useState(false);
   const [forking, setForking] = useState(false);
+  const canPull = useStore((s) => {
+    const link = s.handoffs[s.activeThreadId];
+    return !!link?.parent && s.sessionOwners[turn.threadId] === s.activeThreadId;
+  });
   const [citationsOpen, setCitationsOpen] = useState(false);
 
   const agentTexts = (turn.items || []).filter((i) => i.type === "agentMessage" && i.text).map((i) => i.text);
@@ -284,13 +289,7 @@ export function TurnActionRow({ turn }) {
     if (!threadId || forking) return;
     setForking(true);
     try {
-      const result = await api.rpc("thread/fork", {
-        threadId,
-        lastTurnId: turn.id,
-      });
-      if (result?.thread?.id) {
-        useStore.getState().openThread(result.thread.id);
-      }
+      await useStore.getState().forkConversation(turn);
     } catch (error) {
       toast(`Could not continue this chat: ${error.message}`, "error");
     } finally {
@@ -308,11 +307,19 @@ export function TurnActionRow({ turn }) {
               <ActionIcon title="Good response" onClick={() => feedback("thumbs_up")} icon={<IconThumbUp size={14} />} />
               <ActionIcon title="Bad response" onClick={() => feedback("thumbs_down")} icon={<IconThumbDown size={14} />} />
               <ActionIcon
-                title="Continue in new chat from here"
+                title={t("Continue in new chat from here")}
                 onClick={continueFromHere}
                 disabled={!activeThreadId || running || forking}
                 icon={<IconCmdFork size={14} />}
               />
+              {canPull && (
+                <ActionIcon
+                  title={t("Bring this reply back as a draft in the source chat")}
+                  onClick={() => useStore.getState().pullReplyToParent(turn).catch((e) => toast(e.message, "error"))}
+                  disabled={running || forking}
+                  icon={<IconUndo size={14} />}
+                />
+              )}
             </>
           )}
           {citationEntries.length > 0 && (

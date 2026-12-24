@@ -5,6 +5,7 @@ const crypto = require("node:crypto");
 const { getKimiConfigDir } = require("./kimi-history.cjs");
 const { watchClaudeActivity } = require("./claude-history.cjs");
 const { runKimiAcp } = require("./kimi-acp.cjs");
+const { createNativeHistory } = require("./native-history.cjs");
 const { parseModels, parseUsage, runAntigravity } = require("./antigravity.cjs");
 const { fetchKimiAccount } = require("./kimi-account.cjs");
 const { parseKimiOAuthProfile } = require("./kimi-profile.cjs");
@@ -293,6 +294,16 @@ async function runExternalAgent(request, {
   let steerCount = 0;
   let child;
 
+  if (request.nativeHistory != null) {
+    if (request.cwd && request.cwd !== cwd) throw new Error("The source workspace is no longer available");
+    const binary = runtime === "kimi" ? implementation.resolveKimiBinary(homePath, env)
+      : runtime === "antigravity" ? implementation.resolveAntigravityBinary(homePath, env) : null;
+    sessionId = await createNativeHistory(request, {
+      homePath, env, cwd, binary, additionalDirectories: directories, onSpawn, onUpdate,
+    });
+    request = { ...request, sessionId };
+  }
+
   if (runtime === "antigravity") {
     return runAntigravity(request, {
       binary: implementation.resolveAntigravityBinary(homePath, env),
@@ -316,6 +327,7 @@ async function runExternalAgent(request, {
     else args.push("--session-id", sessionId);
     child = spawnUtf8(binary, args, { cwd });
     onSpawn?.(child);
+    if (request.handoff) onUpdate?.({ handoffReady: true });
     steerCount = await waitForClaude(child, sessionId, request.prompt, onUpdate, onSteering);
   } else {
     const binary = implementation.resolveKimiBinary(homePath, env);

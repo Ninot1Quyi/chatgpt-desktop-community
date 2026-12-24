@@ -102,7 +102,7 @@ export function buildSidebarProjects(catalog, lists, edits, pinnedThreads, query
       const project = group(catalog.projectFor(row));
       location.set(row.id, project);
       // Codex queries are filtered by the app-server and can match message bodies.
-      if (search && historyRuntime(row.id) !== "codex"
+      if (search && (historyRuntime(row.id) !== "codex" || handoffs?.[row.id]?.parent)
         && ![row.name, row.preview, row.cwd, project.name].some((v) => v?.toLowerCase().includes(search))) continue;
       if (pins.has(row.id)) pinnedRows.set(row.id, row);
       else project.threads.push(row);

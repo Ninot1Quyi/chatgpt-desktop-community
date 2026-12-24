@@ -1,3 +1,5 @@
+import { digestRange, nativeDigest, verifyRange } from "./continuity.mjs";
+import { composerDraftKey, readComposerDraft, writeComposerDraft } from "./composer-drafts.mjs";
 import { boundary, legacyEnd, marker, turnStamp } from "./pull.mjs";
 
 // The original thread remains the sidebar, navigation and archive identity.
@@ -16,8 +18,11 @@ function validRanges(link) {
   const latest = {};
   for (const part of [link.base, ...link.hops]) {
     const { runtime, sessionId, count, tail } = part;
+    const seeded = part.seedDigest != null;
+    if (seeded && (part === link.base || link.origin !== "codex" || runtime === "codex"
+      || ends.has(sessionId) || !at || part.offset !== at || !Number.isSafeInteger(part.seedDigest))) return false;
     if (!validSession(runtime, sessionId) || part.at !== at || !Number.isSafeInteger(part.offset)
-      || (ends.has(sessionId) ? part.offset < ends.get(sessionId) : part.offset !== 0)
+      || (!seeded && (ends.has(sessionId) ? part.offset < ends.get(sessionId) : part.offset !== 0))
       || !Number.isSafeInteger(count) || count < (part === link.base ? 0 : 1)
       || (count && (typeof tail !== "string" || !tail))) return false;
     if (part.remaining) {
@@ -53,12 +58,18 @@ export function readHandoffs(value) {
   const used = new Set();
   for (const [root, link] of Object.entries(value || {})) {
     const { base, sessions, hops, origin } = link || {};
-    if (!validSession(origin, root) || !sessions || !Array.isArray(hops) || !hops.length) continue;
+    const branch = !!link?.parent;
+    if (!validSession(origin, root) || !sessions || !Array.isArray(hops) || (!branch && !hops.length)) continue;
+    if (branch && (!base || !Number.isInteger(link.shared) || link.shared < 0 || link.shared > hops.length
+      || !/^(?:(?:claude|kimi|antigravity):)?branch-[0-9a-f-]{36}$/.test(root)
+      || typeof link.parent !== "string" || link.parent === root || typeof link.cwd !== "string"
+      || (link.shared ? hops[link.shared - 1]?.at + hops[link.shared - 1]?.count : base.count) !== link.cut)) continue;
     if (Object.entries(sessions).some(([agent, id]) => !validSession(agent, id))) continue;
     if (hops.some((hop) => !agents.includes(hop?.runtime) || !sessions[hop.runtime]
       || !/^[0-9a-f-]{36}$/.test(hop.id)) || new Set(hops.map((hop) => hop.id)).size !== hops.length) continue;
-    if (base ? base.runtime !== origin || base.sessionId !== root || !validRanges(link) : sessions[origin] !== root) continue;
-    const ids = [...nativeSessions(link).keys()];
+    if (base ? base.runtime !== origin || (!branch && base.sessionId !== root) || !validRanges(link) : sessions[origin] !== root) continue;
+    const ids = branch ? [root, ...new Set(hops.slice(link.shared).map((p) => p.sessionId))] : [...nativeSessions(link).keys()];
+    if (branch && [base, ...hops.slice(0, link.shared)].some((p) => ids.includes(p.sessionId))) continue;
     if (ids.some((id) => used.has(id))) continue;
     handoffs[root] = link;
     for (const id of ids) {
@@ -79,7 +90,13 @@ export function displayItem(item, acceptBoundary) {
     const match = marker.exec(part.text);
     if (!match || !acceptBoundary(match[1])) return part;
     changed = true;
-    return { ...part, text: part.text.slice(0, match.index).trimEnd() };
+    // Some transports append steering to the same text block. Remove just
+    // the registered handoff, keeping subsequent user input on replay.
+    const footer = "[End community handoff " + match[1] + "]";
+    const end = part.text.indexOf(footer, match.index);
+    const suffix = end === -1 ? part.text.slice(match.index).trimStart().split(/\r?\n/).slice(3).join("\n").trim()
+      : part.text.slice(end + footer.length).trim();
+    return { ...part, text: [part.text.slice(0, match.index).trimEnd(), suffix].filter(Boolean).join("\n") };
   });
   return changed ? { ...item, content } : item;
 }
@@ -122,13 +139,16 @@ function upgradeLink(link, histories) {
   return validRanges(indexed) ? indexed : null;
 }
 
-function replayHandoffs(link, histories, missing) {
+async function replayHandoffs(link, histories, missing) {
   const result = [];
   for (const part of [link.base, ...link.hops]) {
-    const { runtime, sessionId, offset, count, tail, id } = part;
-    const turns = histories.get(sessionId)?.turns;
+    const { runtime, sessionId, count, tail, id } = part;
+    const history = histories.get(sessionId);
+    const turns = history?.turns;
+    const offset = part.offset - (history?.skipped || 0);
     if (!turns || (count && turnStamp(runtime, turns[offset + count - 1]) !== tail)
-      || (id && boundary(turns[offset]) !== id)) {
+      || (part.digest != null && part.digest !== await verifyRange(turns, offset, count))
+      || (part.seedDigest == null && id && boundary(turns[offset]) !== id)) {
       missing.add(runtime);
       continue;
     }
@@ -137,7 +157,9 @@ function replayHandoffs(link, histories, missing) {
       const items = (turn.items || []).map((item) => displayItem(item, (key) => key === id));
       // Positional IDs like kimi-turn:1 repeat across sessions.
       const turnId = runtime === "codex" ? turn.id : `${sessionId}/${turn.id}`;
-      result.push({ ...turn, id: turnId, runtime, threadId: sessionId, items });
+      result.push({ ...turn, id: turnId, runtime, threadId: sessionId, items, nativeStamp: turnStamp(runtime, turn),
+        ...(id && i === offset && { nativeDigest: nativeDigest(turn) }) });
+      if ((i - offset) % 512 === 511) await new Promise((resolve) => setTimeout(resolve, 0));
     }
   }
   return result;
@@ -154,17 +176,109 @@ export function canSwitchAgent(state) {
 export function activeCodexId(state) {
   const root = state.activeThreadId;
   if (!root || state.runtime !== "codex" || root.startsWith("local-thread:")) return null;
-  return state.handoffs[root]?.sessions.codex || (validSession("codex", root) ? root : null);
+  const link = state.handoffs[root];
+  if (link) return link.hops.slice(link.shared || 0).findLast((p) => p.runtime === "codex" && p.sessionId !== link.base.sessionId)?.sessionId || null;
+  return validSession("codex", root) ? root : null;
 }
 
 const lists = Object.fromEntries(agents.map((id) => [id, id === "codex" ? "threads" : id + "Threads"]));
 
-export function createHandoffSlice(set, get, { api, stored, persist }) {
+export function createHandoffSlice(set, get, { api, stored, persist, branchRow }) {
+  function record(root, link, operation, action) {
+    if (!api.conversationJournal) return persist(HANDOFF_KEY, get().handoffs);
+    api.conversationJournal({ action, root, link, operation }).catch((error) => {
+      get()._mutateConv(root, (conv) => ({ ...conv, readOnly: true }));
+      get().toast("Could not save the conversation receipt. Reload before continuing. " + error.message, "error");
+    });
+  }
   return {
     ...readHandoffs(stored(HANDOFF_KEY, {})),
     // Codex can emit turn/started before the turn/start promise settles.
     pendingCodex: {},
-    finishHandoff(root, plan, id, turn, version, added = 1) {
+    async pullReplyToParent(turn) {
+      const state = get();
+      const root = state.activeThreadId;
+      const link = state.handoffs[root];
+      const parent = link?.parent;
+      const pos = state.conversations[root]?.turns.indexOf(turn);
+      if (!parent || !(pos >= link.cut) || turn.status !== "completed" || state.isChatHidden(parent)
+        || state.conversations[parent]?.activeTurnId) {
+        throw new Error("The source chat is unavailable or busy");
+      }
+      const text = turn.items.findLast((i) => i.type === "agentMessage" && i.phase !== "commentary")?.text;
+      if (!text) throw new Error("No final reply to bring back");
+      const key = composerDraftKey(parent);
+      const draft = readComposerDraft(globalThis.localStorage, key);
+      const agent = { kimi: "Kimi Code", claude: "Claude Code", antigravity: "Antigravity", codex: "Codex" }[turn.runtime];
+      const zh = state.ui.language.startsWith("zh");
+      const label = "[" + agent + " · " + (zh ? "分支 " : "Branch ") + link.number + " · "
+        + (zh ? "第 " + (pos + 1) + " 轮" : "Turn " + (pos + 1)) + "]";
+      if (!draft.text.includes(label)) {
+        const quote = label + "\n" + text.split("\n").map((line) => "> " + line).join("\n");
+        writeComposerDraft(globalThis.localStorage, key, { ...draft, text: [draft.text, quote].filter(Boolean).join("\n\n") });
+        if (!readComposerDraft(globalThis.localStorage, key).text.includes(label)) throw new Error("Could not save the draft");
+      }
+      await state.openThread(parent);
+    },
+    async forkConversation(turn = get().activeConversation()?.turns.at(-1), worktree) {
+      const state = get();
+      const parent = state.activeThreadId;
+      if (!canSwitchAgent(state) || turn?.status !== "completed") throw new Error("Finish this turn before branching");
+      const current = state.conversations[parent];
+      const pos = current.turns.indexOf(turn);
+      if (pos < 0) throw new Error("The conversation changed. Reopen the selected reply.");
+      const old = state.handoffs[parent];
+      const origin = old?.origin || current.thread?.runtime || agents.find((r) => parent.startsWith(r + ":")) || "codex";
+      const end = pos + 1;
+      const root = (origin === "codex" ? "" : origin + ":") + "branch-" + crypto.randomUUID();
+      const parts = old ? [old.base, ...old.hops] : [{ runtime: origin, sessionId: parent, at: 0, offset: 0, count: end }];
+      const [base, ...hops] = await Promise.all(parts.filter((part) => part.at < end).map(async (part) => {
+        const count = Math.min(part.count, end - part.at);
+        const tail = current.turns[part.at + count - 1];
+        return {
+          at: part.at, offset: part.offset, count, runtime: part.runtime, sessionId: part.sessionId,
+          ...(part.id && { id: part.id }),
+          ...(part.seedDigest != null && { seedDigest: part.seedDigest }),
+          tail: tail?.nativeStamp || turnStamp(part.runtime, tail),
+          digest: count === part.count && part.digest != null ? part.digest : await verifyRange(current.turns, part.at, count),
+        };
+      }));
+      if (get().isChatHidden(parent) || get().conversations[parent]?.turns !== current.turns) {
+        throw new Error("The conversation changed while branching");
+      }
+      const sessions = Object.fromEntries([base, ...hops].map((p) => [p.runtime, p.sessionId]));
+      const link = {
+        origin, base, hops, sessions, parent, shared: hops.length, cut: end,
+        number: 1 + Object.values(state.handoffs).filter((item) => item.parent === parent).length,
+        cwd: worktree || current.thread?.cwd || "", updatedAt: Math.floor(Date.now() / 1000), revision: crypto.randomUUID(),
+      };
+      const thread = branchRow(root, link, state.sidebarEdits.threadNames[parent] || current.thread?.name, state.ui.language);
+      const key = lists[origin];
+      if (api.conversationJournal) await api.conversationJournal({ action: "branch", operation: link.revision, root, link });
+      const handoffs = { ...get().handoffs, [root]: link };
+      if (!api.conversationJournal) persist(HANDOFF_KEY, handoffs);
+      set((s) => ({
+        handoffs, [key]: [thread, ...s[key]],
+        conversations: { ...s.conversations, [root]: { thread, loaded: true, turns: current.turns.slice(0, end), activeTurnId: null } },
+      }));
+      if (get().activeThreadId === parent) await get().openThread(root);
+      return root;
+    },
+
+    completeCodexHandoff(root, turn) {
+      const current = get().handoffs[root];
+      const last = current?.hops.at(-1);
+      if (last?.runtime !== "codex" || last.tail !== turn.id || !last.operation) return;
+      const part = { ...last, status: turn.status, digest: turn.items?.length && (last.count === 1 || last.priorDigest != null)
+        ? digestRange([turn], 0, 1, last.priorDigest) : undefined };
+      delete part.priorDigest;
+      const operation = part.operation;
+      delete part.operation;
+      const link = { ...current, hops: [...current.hops.slice(0, -1), part], revision: crypto.randomUUID() };
+      set({ handoffs: { ...get().handoffs, [root]: link } });
+      record(root, link, operation, "commit");
+    },
+    finishHandoff(root, plan, id, turn, version, added = 1, received) {
       const state = get();
       const current = state.handoffs[root];
       const { base, segment, sessionId } = plan;
@@ -172,7 +286,7 @@ export function createHandoffSlice(set, get, { api, stored, persist }) {
       const last = current?.hops.at(-1);
       const tail = turnStamp(runtime, turn);
       if (!tail || !validSession(runtime, id) || (sessionId && id !== sessionId)
-        || (!sessionId && (id === root || state.sessionOwners[id] || state.handoffs[id]))) {
+        || (!sessionId && (id === root || id === base.sessionId || state.sessionOwners[id] || state.handoffs[id]))) {
         throw new Error("The agent returned an unexpected session or turn");
       }
       const hops = current?.hops || [];
@@ -181,9 +295,17 @@ export function createHandoffSlice(set, get, { api, stored, persist }) {
         throw new Error("The conversation changed during the handoff");
       }
       const part = { ...segment, sessionId: id, count: segment.count + added, tail, version };
+      if (runtime === "codex") {
+        part.operation = plan.operation;
+        part.priorDigest = part.digest;
+        delete part.digest;
+      } else {
+        part.digest = digestRange(received, received.length - added, added, segment.digest);
+        part.status = turn.status;
+      }
       const link = {
-        origin: base.runtime, base,
-        sessions: { [base.runtime]: root, ...current?.sessions, [runtime]: id },
+        ...current, origin: base.runtime, base, revision: crypto.randomUUID(), updatedAt: Math.floor(Date.now() / 1000),
+        sessions: { [base.runtime]: base.sessionId, ...current?.sessions, [runtime]: id },
         hops: [...(append ? hops : hops.slice(0, -1)), part],
       };
       const handoffs = { ...state.handoffs, [root]: link };
@@ -195,20 +317,24 @@ export function createHandoffSlice(set, get, { api, stored, persist }) {
           [key]: state[key].filter((row) => row.id !== id),
         }),
       });
-      persist(HANDOFF_KEY, handoffs);
+      record(root, link, plan.operation, runtime === "codex" ? "accept" : "commit");
     },
 
     async openLinkedThread(root, link) {
       const existing = get().conversations[root];
-      const runtime = existing?.runRuntime || link.hops.at(-1).runtime;
+      const runtime = existing?.runRuntime || link.hops.at(-1)?.runtime || link.origin;
       get()._restoreComposer(root, runtime);
       if (existing?.loaded || existing?.loading) return;
       const summary = get()[lists[link.origin]].find((thread) => thread.id === root);
       get()._mutateConv(root, (conv) => ({ ...conv, thread: summary, loading: true, error: null }));
       const histories = new Map();
       const missing = new Set();
-      let thread;
-      await Promise.all([...nativeSessions(link)].map(async ([id, agent]) => {
+      let thread = link.parent ? summary || branchRow(root, link, null, get().ui.language) : null;
+      // Each destination may contain the entire branch so far. Verify and
+      // discard duplicate prefixes immediately. Bound concurrent CLI loads.
+      const seeds = new Map(link.hops.filter((hop) => hop.seedDigest != null).map((hop) => [hop.sessionId, hop]));
+      const sessions = nativeSessions(link).entries();
+      async function loadSession(id, agent) {
         try {
           const result = agent === "codex"
             ? await api.rpc("thread/read", { threadId: id, includeTurns: true })
@@ -216,21 +342,35 @@ export function createHandoffSlice(set, get, { api, stored, persist }) {
           if (result?.thread?.id !== id || result.thread.archived || result.thread.deleted) throw new Error();
           const { turns, ...info } = result.thread;
           if (id === root) thread = { ...summary, ...info, runtime: agent };
-          histories.set(id, { turns: turns || result.turns || [], version: result.version });
+          const raw = turns || result.turns || [];
+          const seed = seeds.get(id);
+          if (seed && await verifyRange(raw, 0, seed.offset) !== seed.seedDigest) throw new Error("Native history changed");
+          histories.set(id, {
+            turns: seed ? raw.slice(seed.offset) : raw, skipped: seed?.offset, version: result.version,
+          });
         } catch {
           missing.add(agent);
         }
-      }));
+      }
+      async function loadNext() {
+        for (const [id, agent] of sessions) {
+          if (!get().conversations[root]?.loading) return;
+          await loadSession(id, agent);
+        }
+      }
+      await Promise.all([loadNext(), loadNext()]);
       if (get().isChatHidden(root) || !get().conversations[root]?.loading) return;
       const indexed = link.base ? link : upgradeLink(link, histories);
       if (!indexed) missing.add(link.origin);
       else if (indexed !== link) set((s) => ({ handoffs: { ...s.handoffs, [root]: indexed } }));
-      const turns = indexed ? replayHandoffs(indexed, histories, missing) : [];
+      const turns = indexed ? await replayHandoffs(indexed, histories, missing) : [];
+      if (get().isChatHidden(root) || !get().conversations[root]?.loading) return;
       const active = turns.findLast((turn) => turn.status === "inProgress");
       get()._mutateConv(root, (conv) => ({
         ...conv, thread: thread || summary, turns, loading: false, loaded: !!thread && !missing.size,
         activeTurnId: active?.id || null, runRuntime: active?.runtime,
-        error: thread ? null : "Could not load the original chat",
+        error: !thread ? "Could not load the original chat" : missing.size
+          ? "Some source history is missing or changed. Sending is paused." : null,
       }));
       if (missing.size) get().toast(`Could not load history for ${[...missing].join(", ")}`, "warn");
     },

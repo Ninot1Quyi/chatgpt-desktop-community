@@ -23,7 +23,14 @@ export function belongsToHistory(thread, runtime) {
 
 // Resolve IDs against the original lists on demand. A local archive must not
 // revive a deleted source session or duplicate a native Codex archive.
-export async function archivedHistory(api, entries, runtime, { signal, onPreview } = {}) {
+export function branchRow(root, link, title, language = "en") {
+  const zh = language.startsWith("zh");
+  const branch = (zh ? "分支 " : "Branch ") + (link.number || 1);
+  return { id: root, runtime: link.origin, source: link.origin, forkedFromId: link.parent,
+    name: branch + " · " + (title || (zh ? "第 " + link.cut + " 轮" : "Turn " + link.cut)), cwd: link.cwd, updatedAt: link.updatedAt };
+}
+
+export async function archivedHistory(api, entries, runtime, { signal, onPreview, handoffs } = {}) {
   const remaining = new Set(Object.keys(entries).filter((id) =>
     entries[id] === "archived" && historyRuntime(id) === runtime));
   const rows = new Map();
@@ -66,6 +73,11 @@ export async function archivedHistory(api, entries, runtime, { signal, onPreview
     }
   }
   if (!Object.hasOwn(lists, runtime)) return { rows: [], failed: true };
+  for (const id of remaining) {
+    if (!handoffs?.[id]?.parent) continue;
+    add(branchRow(id, handoffs[id]), false);
+    remaining.delete(id);
+  }
   const results = await Promise.allSettled(runtime === "codex" ? [codex(true), codex(false)] : [external()]);
   return { rows: snapshot(), failed: results.some((result) => result.status === "rejected") };
 }
@@ -92,6 +104,15 @@ export function historyListPatch(state, runtime, rows, complete) {
   const visible = rows.filter((row) => belongsToHistory(row, runtime)
     && !state.chatVisibility[row.id] && !state.sessionOwners?.[row.id]);
   const ids = new Set(visible.map((row) => row.id));
+  const byId = new Map(visible.map((row) => [row.id, row]));
+  for (const [id, link] of Object.entries(state.handoffs || {})) {
+    if (link.parent && link.origin === runtime && !state.chatVisibility[id] && !ids.has(id)) {
+      const title = state.sidebarEdits?.threadNames?.[link.parent] || byId.get(link.parent)?.name ||
+        byId.get(link.base.sessionId)?.name;
+      visible.push(branchRow(id, link, title, state.ui?.language));
+      ids.add(id);
+    }
+  }
   for (const id of ids) sourceHidden.delete(id);
   const missing = new Set();
   if (complete) {

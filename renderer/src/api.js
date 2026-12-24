@@ -5,6 +5,7 @@ export const rpc = (method, params) => b.request(method, params);
 export const respond = (id, result, error) => b.respond(id, result, error);
 export const onNotification = (cb) => b.onNotification(cb);
 export const chatHistoryRead = () => b.chatHistoryRead();
+export const conversationJournal = b.conversationJournal && ((request) => b.conversationJournal(request));
 export const chatHistorySet = (threadId, status) => b.chatHistorySet(threadId, status);
 export const onChatHistoryChanged = (cb) => b.onChatHistoryChanged(cb);
 export const onServerRequest = (cb) => b.onServerRequest(cb);

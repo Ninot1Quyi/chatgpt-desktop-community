@@ -60,6 +60,25 @@ function fixture({ toolOnly = false, replayPrompt = "previous", stopReason = "en
   return { binary: "agy", cwd: row.cwd, selected, calls, spawnImpl };
 }
 
+test("Antigravity verifies imported history before sending just the current question", async () => {
+  const request = {
+    sessionId, effort: "medium", prompt: "next", latestOnly: true, handoff: true,
+    nativeHistory: [{ user: "previous", reply: "answer" }],
+  };
+  const client = fixture();
+  const events = [];
+  const result = await runAntigravity(request, { ...client, onUpdate: (event) => events.push(event) });
+  assert.deepEqual(events[0], { handoffReady: true });
+  assert.deepEqual(client.calls.find((call) => call.method === "session/prompt").params.prompt,
+    [{ type: "text", text: "next" }]);
+  assert.equal(result.turnCount, 2);
+  assert.equal(result.turns.length, 1);
+  const mismatch = fixture({ replayPrompt: "a different question" });
+  await assert.rejects(runAntigravity(request, { ...mismatch, onUpdate: (e) => events.push(e) }), /verification failed/);
+  assert.equal(events.filter((event) => event.handoffReady).length, 1);
+  assert.equal(mismatch.calls.some((call) => call.method === "session/prompt"), false);
+});
+
 test("Antigravity groups only explicit effort variants and never infers the provider from Claude", () => {
   const models = parseModels([
     "Fetching available models...",
@@ -114,6 +133,15 @@ test("Antigravity pages native history, replays once, and skips unchanged versio
   assert.ok(check.unchanged);
   assert.ok(!options.calls.some((c) => c.method === "session/load"));
   assert.throws(() => readAntigravitySession(fixture(), "claude:" + sessionId), /Invalid/);
+});
+
+test("a changed Antigravity timestamp permits verification of the whole imported prefix before resuming", async () => {
+  const id = "antigravity:" + sessionId;
+  const options = fixture({ replayPrompt: ["first", "correction", "continue"] });
+  const replay = await readAntigravitySession(options, id, sessionId + ":older");
+  assert.equal(replay.turnCount, 3);
+  assert.deepEqual(replay.turns.map((t) => t.items[0].content[0].text), ["first", "correction", "continue"]);
+  assert.equal(options.calls.filter((call) => call.method === "session/load").length, 1);
 });
 
 test("Antigravity selects exact ACP model, preserves turn identity on resume, never streams replay", async () => {

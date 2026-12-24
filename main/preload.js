@@ -24,6 +24,7 @@ contextBridge.exposeInMainWorld("codexBridge", {
   upgradeProvider: (agent, version) => ipcRenderer.invoke("provider:upgrade", agent, version),
   onProviderChanged: subscribe("provider:changed"),
   chatHistoryRead: () => ipcRenderer.invoke("chat-history:read"),
+  conversationJournal: (request) => ipcRenderer.invoke("conversations:journal", request),
   chatHistorySet: (threadId, status) => ipcRenderer.invoke("chat-history:set", { threadId, status }),
   onChatHistoryChanged: subscribe("chat-history:changed"),
   onServerRequest: subscribe("rpc:server-request"),
