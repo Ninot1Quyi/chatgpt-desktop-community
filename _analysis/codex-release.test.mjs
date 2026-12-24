@@ -127,30 +127,19 @@ test("Codex release manifests round-trip through the CI artifact", async (t) => 
   assert.deepEqual(restored, manifest);
 });
 
-test("packaging resolves one latest stable CLI before platform builds", () => {
+test("packaging leaves the CLI out and keeps standalone smoke preparation", () => {
   const workflow = fs.readFileSync(
     new URL("../.github/workflows/release.yml", import.meta.url),
     "utf8",
   );
-  assert.match(workflow, /Resolve latest stable Codex CLI/);
-  assert.match(workflow, /name: codex-release-manifest/);
-  assert.match(
-    workflow,
-    /CODEX_RELEASE_MANIFEST_PATH: release\/codex-release-manifest\.json/,
-  );
+  assert.doesNotMatch(workflow, /codex-release-manifest|resolve-codex-release/);
 
   const targetScript = fs.readFileSync(
     new URL("../scripts/target.mjs", import.meta.url),
     "utf8",
   );
-  const packageBody = targetScript.match(
-    /async function packageApplication\(\) \{([\s\S]*?)\n\}/,
-  )?.[1] || "";
-  assert.ok(packageBody.indexOf("await prepareRuntime()") >= 0);
-  assert.ok(
-    packageBody.indexOf("await prepareRuntime()")
-      < packageBody.indexOf("await buildApplication()"),
-  );
+  assert.doesNotMatch(targetScript, /prepareRuntime|codex-runtime-stage|prepare-codex-runtime/);
+  assert.match(targetScript, /community-providers\.json/);
 
   const prepareScript = fs.readFileSync(
     new URL("../scripts/prepare-codex-runtime.mjs", import.meta.url),

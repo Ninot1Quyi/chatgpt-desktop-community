@@ -172,6 +172,32 @@ test("only a digest-verified matching Codex package activates on the next launch
   next.disable();
   assert.equal(next.selected, null);
   assert.equal(next.fallback, "original");
+
+  const calls = [];
+  const firstUse = createManagedCodex({
+    ...options,
+    fetchImpl: async (url) => {
+      calls.push(url);
+      if (url !== CODEX_RELEASE_API) return new Response(bytes);
+      return Response.json({
+        tag_name: "rust-v" + version,
+        assets: Object.values(CODEX_RUNTIME_SPECS).map(({ asset: name }) => ({
+          name, digest: "sha256:" + asset.sha256,
+          browser_download_url: "https://github.com/openai/codex/releases/download/rust-v" + version + "/" + name,
+        })),
+      });
+    },
+  });
+  assert.equal(await firstUse.ensure("system"), "system");
+  assert.deepEqual(calls, []);
+  const first = firstUse.ensure("codex");
+  assert.equal(firstUse.ensure("codex"), first);
+  const installed = await first;
+  assert.equal(firstUse.pending, undefined);
+  assert.equal(await firstUse.ensure("codex"), installed);
+  assert.equal(calls.length, 2);
+  assert.equal(createManagedCodex(options).choose("codex"), installed);
+  assert.equal(createManagedCodex(options).choose("system"), "system");
 });
 
 async function downloadFixture(t) {

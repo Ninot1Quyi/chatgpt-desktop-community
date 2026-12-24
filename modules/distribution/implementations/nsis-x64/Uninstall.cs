@@ -35,7 +35,8 @@ internal static class Uninstall {
     string exe = Path.Combine(folder, Executable);
     return Regular(exe) && FileVersionInfo.GetVersionInfo(exe).ProductName == Product &&
       Regular(Path.Combine(folder, "resources", "app.asar")) &&
-      Regular(Path.Combine(folder, "resources", "codex-runtime", "runtime-manifest.json"));
+      (Regular(Path.Combine(folder, "resources", "community-providers.json")) ||
+       Regular(Path.Combine(folder, "resources", "codex-runtime", "runtime-manifest.json")));
   }
 
   internal static bool IsPortable(string folder) {

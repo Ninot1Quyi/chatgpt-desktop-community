@@ -2,13 +2,65 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
+const { PassThrough } = require("node:stream");
 const test = require("node:test");
 const {
   getClaudeConfigDir,
   listClaudeSessions,
   normalizeSessionId,
   readClaudeSession,
+  watchClaudeActivity,
 } = require("./claude-history.cjs");
+
+test("Claude keeps stdin open through intermediate results with pending user input", () => {
+  const stream = new PassThrough();
+  let done = 0;
+  watchClaudeActivity(stream, undefined, undefined, () => done++);
+  const lifecycle = (state) => stream.write(JSON.stringify({ type: "command_lifecycle", command_uuid: "a", state }) + "\n");
+  const result = () => stream.write('{"type":"result","is_error":false}\n');
+  lifecycle("queued");
+  result();
+  assert.equal(done, 0);
+  lifecycle("started");
+  result();
+  assert.equal(done, 1);
+  stream.end();
+});
+
+test("Claude streams public actions as complete JSON lines without duplicating tool results", () => {
+  const stream = new PassThrough();
+  const updates = [];
+  const failures = [];
+  watchClaudeActivity(stream, ({ activityItem }) => updates.push(activityItem), (message) => failures.push(message));
+  const line = (type, content, extra) => JSON.stringify({ type, message: { content }, ...extra }) + "\r\n";
+  const text = { type: "text", text: "检查文件" };
+  stream.write("not json\n");
+  stream.write(line("assistant", [text], { parent_tool_use_id: "nested" }));
+  stream.write(line("assistant", [text], { isSidechain: true }));
+  stream.write(line("system", [text]));
+  const packet = Buffer.from(line("assistant", [
+    { type: "thinking", thinking: "private" }, text,
+    { type: "tool_use", name: "Bash", id: "a", input: { command: "npm test" } },
+    { type: "tool_use", name: "Read", id: "b", input: { file_path: "app.ts" } },
+  ]));
+  const split = packet.indexOf("检查") + 1;
+  stream.write(packet.subarray(0, split));
+  assert.equal(updates.length, 0);
+  stream.write(packet.subarray(split));
+  assert.equal(updates[0].text, text.text);
+  assert.equal(updates[1].command, "npm test");
+  assert.equal(updates[2].tool, "Read");
+  const done = { type: "tool_result", tool_use_id: "a", content: "failed check", is_error: true };
+  stream.write(line("user", [{ ...done, tool_use_id: "unknown" }, done, done]));
+  assert.equal(updates.length, 4);
+  assert.equal(updates[1].status, "inProgress");
+  assert.equal(updates[3].id, updates[1].id);
+  assert.equal(updates[3].status, "failed");
+  assert.equal(updates[3].aggregatedOutput, "failed check");
+  stream.write(line("result", [], { is_error: true, result: "Run stopped" }));
+  assert.deepEqual(failures, ["Run stopped"]);
+  stream.end();
+});
 
 const SESSION_ID = "11111111-2222-4333-8444-555555555555";
 const FALLBACK_ID = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";

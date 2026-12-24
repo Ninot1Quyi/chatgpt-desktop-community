@@ -2,6 +2,17 @@ const assert = require("node:assert/strict");
 const test = require("node:test");
 const { resolveCodexBinary } = require("./index.cjs");
 
+test("find a native Codex on PATH without searching relative directories", () => {
+  const file = String.raw`D:\tools\codex.exe`;
+  const result = resolveCodexBinary({
+    env: { Path: String.raw`.;tools;D:\tools` },
+    homePath: String.raw`C:\Users\Test`,
+    existsSync: (candidate) => candidate === file,
+  });
+  assert.equal(result.binary, file);
+  assert.equal(result.candidates.includes("codex.exe"), false);
+});
+
 test("win32 locator prefers an explicit override", () => {
   const override = String.raw`D:\tools\codex.exe`;
   const result = resolveCodexBinary({

@@ -69,7 +69,7 @@ function RemovedProjects({ resetScroll }) {
   const rows = useMemo(() => Object.keys(edits.hiddenProjects).flatMap((id) => {
     const shared = id.startsWith("shared:");
     const p = catalog.resolve(shared ? id.slice(7) : id);
-    const cwd = p?.path || id.match(/^(?:kimi|claude):cwd:(.+)$/)?.[1] || "";
+    const cwd = p?.path || id.match(/^(?:kimi|claude|antigravity):cwd:(.+)$/)?.[1] || "";
     const name = edits.projectNames[id] || p?.name || basename(cwd);
     if (!name) return [];
     const title = shared ? name : `${name} · ${runtimeMeta(historyRuntime(id)).label}`;

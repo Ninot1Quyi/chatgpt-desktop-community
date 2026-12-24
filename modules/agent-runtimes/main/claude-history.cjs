@@ -196,6 +196,50 @@ function applyToolResult(item, block) {
   }
 }
 
+// The CLI already writes stream-json. Only forward public text and tool
+// blocks from this run, never the raw event, credentials or thinking blocks.
+function watchClaudeActivity(stdout, onUpdate = () => {}, onFailure = () => {}, onResult = () => {}) {
+  const pending = new Map();
+  const queued = new Set();
+  const lines = readline.createInterface({ input: stdout, crlfDelay: Infinity });
+  let sequence = 0;
+  lines.on("line", (line) => {
+    let event;
+    try { event = JSON.parse(line); } catch { return; }
+    if (!event || event.isSidechain || event.parent_tool_use_id) return;
+    if (event.type === "command_lifecycle") {
+      if (event.state === "queued") queued.add(event.command_uuid);
+      else queued.delete(event.command_uuid);
+      return;
+    }
+    // Claude may emit an intermediate result while consuming more stdin.
+    if (event.type === "result" && (event.is_error || !queued.size)) onResult();
+    if (event.type === "result" && event.is_error) {
+      const message = typeof event.result === "string" ? event.result : event.errors?.[0];
+      if (typeof message === "string") onFailure(message.slice(0, 4096));
+      return;
+    }
+    const blocks = event.message?.content;
+    if (!Array.isArray(blocks)) return;
+    for (const block of blocks) {
+      if (event.type === "assistant" && block?.type === "text" && block.text) {
+        onUpdate({ activityItem: { id: "text-" + ++sequence, type: "agentMessage", text: block.text } });
+      } else if (event.type === "assistant" && block?.type === "tool_use" && block.id) {
+        const item = makeToolItem(block, "tool-" + block.id);
+        pending.set(block.id, item);
+        onUpdate({ activityItem: item });
+      } else if (event.type === "user" && block?.type === "tool_result") {
+        const item = pending.get(block.tool_use_id);
+        if (!item) continue;
+        pending.delete(block.tool_use_id);
+        const completed = { ...item };
+        applyToolResult(completed, block);
+        onUpdate({ activityItem: completed });
+      }
+    }
+  });
+}
+
 function createTranscriptParser(sessionId) {
   const turns = [];
   const toolItems = new Map();
@@ -442,4 +486,5 @@ module.exports = {
   listClaudeSessions,
   normalizeSessionId,
   readClaudeSession,
+  watchClaudeActivity,
 };

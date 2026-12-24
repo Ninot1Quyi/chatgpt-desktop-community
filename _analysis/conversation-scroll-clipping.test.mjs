@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import test from "node:test";
+import { followMessageTail } from "../modules/conversations/renderer/message-scroll.mjs";
 
 const conversationSource = fs.readFileSync(
   new URL("../modules/conversations/renderer/Conversation.jsx", import.meta.url),
@@ -60,4 +61,62 @@ test("the regular composer keeps the native sixteen-pixel bottom inset", () => {
     composerSource,
     /centered \? "w-full" : "px-4 pb-4"/,
   );
+});
+
+function followFixture(t) {
+  const observed = new Set();
+  let resize;
+  globalThis.ResizeObserver = class {
+    constructor(callback) { resize = callback; }
+    observe(node) { observed.add(node); }
+    disconnect() { observed.clear(); }
+  };
+  t.after(() => { delete globalThis.ResizeObserver; });
+  const selection = { isCollapsed: true, anchorNode: null, focusNode: null };
+  const message = {};
+  const content = {
+    contains: (node) => node === message,
+    matches: (selector) => selector === ":active" && content.pressed,
+  };
+  const viewport = {
+    ownerDocument: { getSelection: () => selection },
+    clientHeight: 500, scrollHeight: 1100, scrollTop: 500,
+  };
+  const pause = t.mock.fn();
+  const cleanup = followMessageTail(viewport, content, pause);
+  return { content, viewport, message, selection, pause, resize, observed, cleanup };
+}
+
+test("message growth leaves a drag in place even before the first character is selected", (t) => {
+  const { viewport, content, message, selection, pause, resize } = followFixture(t);
+  selection.anchorNode = message;
+  content.pressed = true;
+  resize();
+  assert.equal(viewport.scrollTop, 500);
+  assert.equal(pause.mock.callCount(), 1);
+});
+
+test("a selection ending inside the chat also pauses following", (t) => {
+  const { viewport, message, selection, pause, resize } = followFixture(t);
+  selection.isCollapsed = false;
+  selection.focusNode = message;
+  resize();
+  assert.equal(viewport.scrollTop, 500);
+  assert.equal(pause.mock.callCount(), 1);
+});
+
+test("ordinary clicks and selections outside chat do not block following on resize", (t) => {
+  const { viewport, content, message, selection, pause, resize, observed, cleanup } = followFixture(t);
+  assert.deepEqual(observed, new Set([content, viewport]));
+  selection.anchorNode = message;
+  resize();
+  assert.equal(viewport.scrollTop, 600);
+  selection.anchorNode = {};
+  selection.isCollapsed = false;
+  viewport.clientHeight = 450;
+  resize();
+  assert.equal(viewport.scrollTop, 650);
+  assert.equal(pause.mock.callCount(), 0);
+  cleanup();
+  assert.equal(observed.size, 0);
 });

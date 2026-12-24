@@ -1,9 +1,8 @@
-const lists = { codex: "threads", claude: "claudeThreads", kimi: "kimiThreads" };
+const lists = { codex: "threads", claude: "claudeThreads", kimi: "kimiThreads", antigravity: "antigravityThreads" };
 
 export function historyRuntime(id) {
-  if (id?.startsWith("claude:")) return "claude";
-  if (id?.startsWith("kimi:")) return "kimi";
-  return "codex";
+  const prefix = id?.split(":", 1)[0];
+  return id?.includes(":") && Object.hasOwn(lists, prefix) ? prefix : "codex";
 }
 
 // Keep a linked chat intact. Re-enable its sources to replay the full history.
@@ -48,7 +47,7 @@ export async function archivedHistory(api, entries, runtime, { signal, onPreview
       for (const row of page?.data || []) {
         if (!row.id || historyRuntime(row.id) !== "codex" || entries[row.id] === "removed") continue;
         if (row.runtime && row.runtime !== "codex") continue;
-        if (row.source === "kimi" || row.source === "claude") continue;
+        if (typeof row.source === "string" && Object.hasOwn(lists, row.source) && row.source !== "codex") continue;
         if (!archived && (!remaining.has(row.id) || !belongsToHistory(row, "codex"))) continue;
         remaining.delete(row.id);
         add(row, archived);
@@ -60,7 +59,7 @@ export async function archivedHistory(api, entries, runtime, { signal, onPreview
   }
   async function external() {
     if (!remaining.size || signal?.aborted) return;
-    const result = runtime === "claude" ? await api.claudeHistoryList() : await api.kimiHistoryList();
+    const result = await api[runtime + "HistoryList"]();
     if (signal?.aborted) return;
     for (const row of result.sessions || []) {
       if (remaining.has(row.id) && belongsToHistory(row, runtime)) add(row, false);
@@ -107,9 +106,9 @@ export function historyListPatch(state, runtime, rows, complete) {
 }
 
 export function createChatHistoryState(set, get, api) {
-  function reload(runtime) {
-    if (runtime === "codex") return get().loadThreads({ refresh: true });
-    return runtime === "claude" ? get().loadClaudeThreads() : get().loadKimiThreads();
+  function reload(runtime, { background = false } = {}) {
+    if (runtime === "codex") return get().loadThreads({ refresh: true, background });
+    if (Object.hasOwn(lists, runtime)) return get()["load" + runtime[0].toUpperCase() + runtime.slice(1) + "Threads"]({ background });
   }
 
   function applySnapshot({ entries, revision }) {
@@ -119,7 +118,7 @@ export function createChatHistoryState(set, get, api) {
     const restored = Object.keys(state.chatVisibility).filter((id) => !entries[id]);
     const patch = withoutChats(state, hidden);
     for (const key of Object.values(lists)) {
-      if (state[key].some((row) => hidden.has(row.id))) {
+      if (state[key]?.some((row) => hidden.has(row.id))) {
         patch[key] = state[key].filter((row) => !hidden.has(row.id));
       }
     }
@@ -177,8 +176,6 @@ export function createChatHistoryState(set, get, api) {
     unarchiveThread: (id) => change(id, "visible"),
     requestChatRemoval: (thread) => set({ pendingChatRemoval: thread }),
     deleteThread: (id) => change(id, "removed"),
-    refreshHistory(runtime) {
-      return reload(runtime);
-    },
+    refreshHistory: reload,
   };
 }

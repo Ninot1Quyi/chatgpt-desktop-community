@@ -5,19 +5,22 @@ import { selectProjectCatalog } from "@modules/projects-navigation/state";
 import { useStore } from "@app/store.js";
 import { cx } from "@app/lib/cx.js";
 import { rem } from "@app/lib/cssUnits.js";
-import { pollWhileVisible, whileVisible } from "@app/lib/visibility.mjs";
+import { whileVisible } from "@app/lib/visibility.mjs";
 import { useT } from "@app/i18n.jsx";
 import * as api from "@app/api.js";
 import { basename, formatDuration } from "@app/lib/time.js";
-import { commandActivity } from "@app/lib/commandActivity.mjs";
+import { commandActivity, commandBatch, displayCommand, shellCommand } from "@app/lib/commandActivity.mjs";
 import vscodeIcon from "@app/assets/vscode.png";
 import Composer from "./Composer.jsx";
-import { ItemView, PlanWidget, ApprovalCard, TurnActionRow, TurnDiffCard } from "./items.jsx";
+import { ThinkingStatus, ItemView, PlanWidget, ApprovalCard, TurnActionRow, TurnDiffCard } from "./items.jsx";
 import { ActivityDisclosure, Menu, Dialog, IconButton, Spinner } from "@app/components/ui.jsx";
-import { IconBranch, IconFolder, IconMore, IconChevronRight, IconChevronDown, IconX, IconFile, IconTerminal, IconGlobe, IconSparkle, IconFolderFilled, IconDots21, IconHeaderSidebar, IconHeaderOutputs, IconHeaderPanelBottom, IconHeaderChevronDown, IconCmdGoal, IconBookOpen, IconCodeSearching, IconEditFiles, IconGoalEdit, IconGoalPause, IconGoalResume, IconGoalTrash, IconGoalChevron, IconListFiles, IconMcpSource, IconRunCommand, IconWebSearch, IconClaude, IconKimi, LucideIcon } from "@app/components/icons.jsx";
+import { IconBranch, IconFolder, IconMore, IconChevronRight, IconChevronDown, IconX, IconFile, IconTerminal, IconGlobe, IconSparkle, IconFolderFilled, IconDots21, IconHeaderSidebar, IconHeaderOutputs, IconHeaderPanelBottom, IconHeaderChevronDown, IconCmdGoal, IconBookOpen, IconCodeSearching, IconEditFiles, IconGoalEdit, IconGoalPause, IconGoalResume, IconGoalTrash, IconGoalChevron, IconListFiles, IconMcpSource, IconRunCommand, IconWebSearch, IconClaude, LucideIcon } from "@app/components/icons.jsx";
 import { panelHook } from "@app/lib/panelHook.js";
 import { RUNTIMES, runtimeMeta } from "@modules/agent-runtimes";
 import { activeCodexId } from "./handoff.mjs";
+import { followMessageTail } from "./message-scroll.mjs";
+import { RevealMessage, useTurnWindow } from "./turn-window.js";
+import { groupTurnActivity, latestThought, WORK_ITEM_TYPES } from "./turn-activity.mjs";
 import { usePanelStore } from "@modules/workspace-panels/state";
 import {
   revealInFileManager,
@@ -105,35 +108,34 @@ export function ConversationHeaderContent() {
 function ThreadHeaderContent() {
   const t = useT();
   const alias = useStore((s) => s.sidebarEdits.threadNames[s.activeThreadId]);
+  const activeSource = useStore((s) => s.handoffs[s.activeThreadId]?.hops.at(-1)?.runtime);
   const thread = useStore((s) => {
     const id = s.activeThreadId;
     return id ? s.conversations[id]?.thread || s.threads.find((t) => t.id === id) : null;
   });
 
+  const agent = runtimeMeta(activeSource || thread?.source);
+  const external = agent?.stateKeys;
   return (
     <div className="flex items-center gap-2">
       <div className="flex min-w-0 flex-1 items-center gap-2">
         <div className="flex min-w-0 items-center gap-0.5">
           <span className="flex h-7 w-7 shrink-0 items-center justify-center">
-            {thread?.source === "claude"
-              ? <IconClaude size={16} className="text-[#d97757]" />
-              : thread?.source === "kimi"
-                ? <IconKimi size={16} className="text-[#7777e8]" />
-                : <IconFolderFilled size={16} className="text-(--fg-secondary)" />}
+            {external ? agent.icon(16) : <IconFolderFilled size={16} className="text-(--fg-secondary)" />}
           </span>
           <div className="max-w-[20rem] truncate text-[0.875rem] font-medium">{alias || thread?.name || t("New chat")}</div>
-          {(thread?.source === "claude" || thread?.source === "kimi") && (
+          {external && (
             <span className={cx(
               "shrink-0 rounded-full px-1.5 py-0.5 text-[0.625rem]",
-              thread.source === "claude"
+              agent.id === "claude"
                 ? "bg-[#d97757]/10 text-[#b85f43] dark:text-[#e39a80]"
                 : "bg-[#7777e8]/10 text-[#6262ce] dark:text-[#aaaaf4]",
             )}>
-              {thread.source === "claude" ? "Claude Code" : "Kimi Code"}
+              {agent.label}
             </span>
           )}
         </div>
-        {(thread?.source === "claude" || thread?.source === "kimi")
+        {runtimeMeta(thread?.source)?.stateKeys
           ? <RuntimeThreadMenu thread={thread} />
           : <ThreadMenu thread={thread} />}
       </div>
@@ -245,7 +247,7 @@ function OpenInEditorButton() {
 function RuntimeThreadMenu({ thread }) {
   const toast = useStore((s) => s.toast);
   const pinned = useStore((s) => s.pinnedThreadIds.includes(thread?.id));
-  const agentName = thread?.source === "kimi" ? "Kimi" : "Claude";
+  const agentName = runtimeMeta(thread?.source)?.label;
   const btnRef = useRef(null);
   const [menuOpen, setMenuOpen] = useState(false);
 
@@ -604,6 +606,7 @@ function WorktreeDialog({ open, thread, activeThreadId, onClose }) {
 // Find-in-thread bar (⌘F): query + match navigation with item highlighting.
 // ---------------------------------------------------------------------------
 function FindBar({ conv }) {
+  const reveal = React.useContext(RevealMessage);
   const t = useT();
   const setUi = useStore((s) => s.setUi);
   const [q, setQ] = useState("");
@@ -616,26 +619,34 @@ function FindBar({ conv }) {
     const needle = q.trim().toLowerCase();
     const out = [];
     for (const turn of conv?.turns || []) {
-      const showReasoning = (turn.runtime || source) === "kimi";
-      for (const item of turn.items || []) {
+      const showReasoning = ["kimi", "antigravity"].includes(turn.runtime || source);
+      const items = turn.items || [];
+      const thought = showReasoning && latestThought(items, turn.id === conv.activeTurnId);
+      for (const item of items) {
+        if (item.type === "reasoning" && item !== thought) continue;
         const text = itemText(item, showReasoning);
         if (text && text.toLowerCase().includes(needle)) out.push(item.id);
       }
     }
     return out;
-  }, [q, conv?.turns, source]);
+  }, [q, conv?.turns, conv?.activeTurnId, source]);
 
   useEffect(() => { inputRef.current?.focus(); }, []);
   useEffect(() => { setIdx(0); }, [q]);
   const matchId = matches[Math.min(idx, matches.length - 1)];
   useEffect(() => {
     if (!matchId) return;
-    const el = document.querySelector(`[data-item-id="${CSS.escape(matchId)}"]`);
-    if (!el) return;
-    el.scrollIntoView({ block: "center", behavior: "smooth" });
-    el.classList.add("ring-2", "ring-(--accent)", "rounded-[0.78125rem]");
-    return () => el.classList.remove("ring-2", "ring-(--accent)", "rounded-[0.78125rem]");
-  }, [matchId]);
+    let el;
+    const cancel = reveal(matchId, (behavior, slot) => {
+      el = slot?.querySelector(`[data-item-id="${CSS.escape(matchId)}"]`);
+      (el || slot)?.scrollIntoView({ block: "center", behavior });
+      el?.classList.add("ring-2", "ring-(--accent)", "rounded-[0.78125rem]");
+    });
+    return () => {
+      cancel?.();
+      el?.classList.remove("ring-2", "ring-(--accent)", "rounded-[0.78125rem]");
+    };
+  }, [matchId, reveal]);
 
   const close = () => {
     setUi({ findOpen: false });
@@ -694,24 +705,21 @@ function MessageList({ conv }) {
   const [stickBottom, setStickBottom] = useState(true);
   const [externalActivity, setExternalActivity] = useState(null);
   const turns = conv?.turns || [];
+  const { reveal, heightFor } = useTurnWindow(ref, contentRef, turns, stickBottom, setStickBottom);
   const source = conv?.thread?.source;
-  const showReasoning = (conv.runRuntime || source) === "kimi";
+  const showReasoning = ["kimi", "antigravity"].includes(conv.runRuntime || source);
   const activeTurnId = conv?.activeTurnId;
   const activeItems = activeTurnId ? turns.findLast((turn) => turn.id === activeTurnId)?.items || [] : [];
-  const nativeLiveActivity = externalActivity && activeItems.findLast((item) => item.status === "inProgress");
-  const showExternalActivity = externalActivity
-    && !(nativeLiveActivity?.type === "commandExecution"
-      && nativeLiveActivity.command === externalActivity.command);
+  // A command can arrive through both the app-server and the rollout watcher.
+  const showExternalActivity = externalActivity && !activeItems.some((item) =>
+    item.status === "inProgress" || (item.type === "commandExecution"
+      && displayCommand(item.command) === displayCommand(externalActivity.command)));
 
-  const itemCount = turns.reduce((n, t) => n + (t.items?.length || 0), 0) + (showExternalActivity ? 1 : 0);
-
-  // The active TurnView renders its own "Working for Xs" header once the turn
-  // has work items; until then the standalone WorkingRow fills in.
-  const hasActiveWork = activeItems.some((item) =>
-    item.type !== "userMessage"
-    && (showReasoning || item.type !== "reasoning")
-    && !(item.type === "agentMessage" && !item.text),
-  );
+  const lastItem = activeItems.at(-1);
+  const waiting = (!lastItem || lastItem.type === "userMessage"
+    || (lastItem.type === "reasoning" && !showReasoning)
+    || (lastItem.type === "agentMessage" && !lastItem.text))
+    && !activeItems.some((item) => WORK_ITEM_TYPES.has(item.type) && item.status === "inProgress");
 
   useEffect(() => {
     const file = conv?.thread?.path;
@@ -725,19 +733,9 @@ function MessageList({ conv }) {
     });
   }, [conv?.readOnly, conv?.thread?.path]);
 
-  useEffect(() => {
-    if (stickBottom && ref.current) {
-      ref.current.scrollTop = ref.current.scrollHeight;
-    }
-  }, [itemCount, stickBottom]);
-
-  useEffect(() => {
-    if (!contentRef.current) return;
-    const observer = new ResizeObserver(() => {
-      if (stickBottom && ref.current) ref.current.scrollTop = ref.current.scrollHeight;
-    });
-    observer.observe(contentRef.current);
-    return () => observer.disconnect();
+  React.useLayoutEffect(() => {
+    if (!stickBottom) return;
+    return followMessageTail(ref.current, contentRef.current, () => setStickBottom(false));
   }, [stickBottom]);
 
   const onScroll = () => {
@@ -754,21 +752,25 @@ function MessageList({ conv }) {
   return (
     <div className="relative flex min-h-0 flex-1 flex-col">
       <div ref={ref} onScroll={onScroll} className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto">
-        <div ref={contentRef} className="flex min-h-full shrink-0 flex-col justify-start">
+        <div ref={contentRef} className="flex min-h-full shrink-0 flex-col justify-start" style={turns.length > 12 ? { overflowAnchor: "none" } : undefined}>
           <div className="mx-auto flex w-full max-w-(--thread-content-max-width) flex-col gap-(--conversation-item-gap) px-4 pt-4 pb-11">
             {conv?.thread?.forkedFromId && <ForkedFromCard forkedFromId={conv.thread.forkedFromId} />}
-            {turns.map((turn, turnIndex) => (
-              <TurnView
-                key={turn.id}
-                turn={turn}
-                streaming={turn.id === activeTurnId}
-                latest={turnIndex === turns.length - 1}
-                showReasoning={(turn.runtime || source) === "kimi"}
-                turnDiff={turnIndex === turns.length - 1 ? conv.diff : null}
-              />
-            ))}
-            {activeTurnId && !hasActiveWork && !conv.plan && <WorkingRow conv={conv} />}
-            {showExternalActivity && <WorklogActionRow item={externalActivity} live />}
+            {turns.map((turn, turnIndex) => {
+              const height = turn.id === activeTurnId ? null : heightFor(turn, turnIndex);
+              return (
+                <div key={turn.id} data-turn-slot={turn.id} style={height ? { height } : undefined}>
+                  {!height && <TurnView
+                    turn={turn}
+                    streaming={turn.id === activeTurnId}
+                    latest={turnIndex === turns.length - 1}
+                    showReasoning={["kimi", "antigravity"].includes(turn.runtime || source)}
+                    turnDiff={turnIndex === turns.length - 1 ? conv.diff : null}
+                  />}
+                </div>
+              );
+            })}
+            {activeTurnId && waiting && !showExternalActivity && <ThinkingStatus />}
+            {showExternalActivity && <WorklogGroup items={[externalActivity]} live />}
           </div>
         </div>
       </div>
@@ -779,14 +781,25 @@ function MessageList({ conv }) {
           onScrollToBottom={!stickBottom ? scrollToBottom : null}
         />
       )}
-      {useStore((s) => s.ui.findOpen) && <FindBar conv={conv} />}
-      <MessageRail turns={turns} />
+      <RevealMessage.Provider value={reveal}>
+        {useStore((s) => s.ui.findOpen) && <FindBar conv={conv} />}
+        <MessageRail turns={turns} />
+      </RevealMessage.Provider>
       <div className="pointer-events-none absolute inset-x-0 top-0 h-4 bg-gradient-to-b from-(--surface) to-transparent" />
       {!conv?.readOnly && outputsOpen && (
         <React.Suspense fallback={null}>
           <OutputsPanel />
         </React.Suspense>
       )}
+    </div>
+  );
+}
+
+function TurnError({ error }) {
+  const t = useT();
+  return (
+    <div className="rounded-[0.78125rem] border border-(--danger) bg-(--danger-soft) px-3 py-2 text-[0.8125rem] text-(--danger)">
+      {t(error.message || String(error))}
     </div>
   );
 }
@@ -809,44 +822,20 @@ const TurnView = React.memo(function TurnView({ turn, streaming, latest, showRea
     [items],
   );
 
-  // Commentary remains visible. Only consecutive work items collapse into
-  // the reference activity summary row.
-  const segments = [];
-  {
-    let buf = [];
-    let firstIndex = 0;
-    const flush = () => {
-      if (buf.length) segments.push({ kind: "work", items: buf, index: firstIndex });
-      buf = [];
-    };
+  let visibleItems = items;
+  if (compactHistorical) {
+    visibleItems = [];
     items.forEach((item, index) => {
-      if (compactHistorical) {
-        if (item.type === "agentMessage" && index !== lastAgent) return;
-        if (WORK_ITEM_TYPES.has(item.type)) return;
-      }
-      if (item.type === "reasoning" && !showReasoning) return;
-      const emptyReasoning = item.type === "reasoning"
-        && !(item.summary?.length || item.content?.length);
-      if (emptyReasoning && !(streaming && index === items.length - 1)) return;
-      if (WORK_ITEM_TYPES.has(item.type)) {
-        const subAgentKind = item.type === "subAgentActivity" ? item.kind || "interacted" : null;
-        const bufferedSubAgentKind = buf[0]?.type === "subAgentActivity"
-          ? buf[0].kind || "interacted"
-          : null;
-        if (buf.length && subAgentKind !== bufferedSubAgentKind) flush();
-        if (buf.length === 0) firstIndex = index;
-        buf.push(item);
-      } else {
-        flush();
-        segments.push({ kind: "item", item, index });
-      }
+      if (item.type === "agentMessage" && index !== lastAgent) return;
+      if (WORK_ITEM_TYPES.has(item.type)) return;
+      visibleItems.push(item);
     });
-    flush();
   }
+  const { segments, active } = groupTurnActivity(visibleItems, { streaming, showReasoning });
 
   const renderItem = (item, index, streamLast) => {
     const body = (
-      <React.Fragment key={item.id ?? `i${index}`}>
+      <React.Fragment key={item.type === "reasoning" ? "turn-thought" : item.id ?? `i${index}`}>
         <ItemView
           item={item}
           streaming={streamLast}
@@ -862,15 +851,15 @@ const TurnView = React.memo(function TurnView({ turn, streaming, latest, showRea
 
   return (
     <div className="group/turn flex flex-col gap-(--conversation-item-gap)">
-      {segments.map((seg, segmentIndex) =>
+      {segments.map((seg) =>
         seg.kind === "work" ? (
           <WorklogGroup
             key={`w${seg.index}`}
             items={seg.items}
-            live={streaming && segmentIndex === segments.length - 1}
+            live={seg === active}
           />
         ) : (
-          renderItem(seg.item, seg.index, streaming && segmentIndex === segments.length - 1)
+          renderItem(seg.item, seg.index, seg === active)
         )
       )}
       {!streaming && (previewUrl || fileChanges.length > 0 || showActions) && (
@@ -884,11 +873,7 @@ const TurnView = React.memo(function TurnView({ turn, streaming, latest, showRea
           {showActions && <TurnActionRow turn={turn} />}
         </div>
       )}
-      {turn.status === "failed" && turn.error && (
-        <div className="rounded-[0.78125rem] border border-(--danger) bg-(--danger-soft) px-3 py-2 text-[0.8125rem] text-(--danger)">
-          {turn.error.message || String(turn.error)}
-        </div>
-      )}
+      {turn.status === "failed" && turn.error && <TurnError error={turn.error} />}
       {turn.status === "interrupted" && (
         <div className="flex items-center gap-3 py-1">
           <div className="h-[0.0625rem] flex-1 bg-(--border-light)" />
@@ -949,12 +934,6 @@ function WebPreviewCard({ url }) {
   );
 }
 
-const WORK_ITEM_TYPES = new Set([
-  "commandExecution", "mcpToolCall", "dynamicToolCall",
-  "webSearch", "sleep", "hookPrompt",
-  "fileChange", "collabAgentToolCall", "subAgentActivity",
-]);
-
 // Left-edge navigation rail: one tick per user message; click to jump,
 // hover to preview. Matches the reference client's thread rail.
 function MessageRail({ turns }) {
@@ -1005,6 +984,7 @@ function MessageRail({ turns }) {
 
 // Equal rows keep every message reachable when the rail hits its height limit.
 const RailMarkers = React.memo(function RailMarkers({ ids, hovered, setHovered }) {
+  const reveal = React.useContext(RevealMessage);
   const [current, setSelected] = useState(null);
   const scales = [1, 0.76924, 0.53848, 0.38464, 0.2308];
   return (
@@ -1019,8 +999,9 @@ const RailMarkers = React.memo(function RailMarkers({ ids, hovered, setHovered }
           onMouseLeave={() => setHovered(null)}
           onClick={() => {
             setSelected(i);
-            const el = document.getElementById(`um-${id}`);
-            el?.scrollIntoView({ behavior: "smooth", block: "start" });
+            reveal(id, (behavior) => {
+              document.getElementById(`um-${id}`)?.scrollIntoView({ behavior, block: "start" });
+            });
           }}
         >
           <span
@@ -1047,40 +1028,45 @@ const RailMarkers = React.memo(function RailMarkers({ ids, hovered, setHovered }
   && prev.ids.length === next.ids.length
   && prev.ids.every((id, index) => id === next.ids[index]));
 
-// "Read files, ran commands" — collapsible group of consecutive work items;
-// expands to one row per action (reference worklog rows). Live groups show
-// their rows directly under the turn's "Working for Xs" header.
+// Keep the same disclosure open as consecutive commands join the batch.
 function WorklogGroup({ items, live }) {
+  const t = useT();
   const [open, setOpen] = useState(false);
-  const activityKind = worklogActivityKind(items);
+  const batch = commandBatch(items, live, t);
+  const current = live && items.findLast((item) => item.status === "inProgress");
+  const active = batch?.item || current || items.at(-1);
+  const activityKind = batch?.kind || worklogActivityKind(active);
   if (items.every((item) => item.type === "subAgentActivity")) {
     return <SubAgentActivityGroup items={items} />;
   }
-  if (items.length === 1
+  if (!current && items.length === 1
     && items[0].type === "fileChange"
     && (items[0].changes || []).length === 1) {
     return <ItemView item={items[0]} streaming={live} turnId={undefined} />;
   }
-  if (items.length === 1 && items[0].type !== "fileChange") {
-    return <WorklogActionRow item={items[0]} live={live} />;
+  if (!batch && items.length === 1 && items[0].type !== "fileChange") {
+    return <WorklogActionRow item={items[0]} live={!!current} />;
   }
+  const label = batch?.label || (current ? liveActivityLabel(current, t) : worklogLabel(items, t));
+  const highlight = current && (!open || items.length === 1);
   return (
     <div className={cx("flex flex-col", open && "gap-1")}>
       <button
         type="button"
         aria-expanded={open}
         data-activity-icon={activityKind}
+        title={batch && displayCommand(active.command) || undefined}
         className={cx(
           "group/activity-header inline-flex min-w-0 max-w-full cursor-pointer self-start items-center gap-1 text-left text-[0.875rem] leading-[1.3125rem] font-[445]",
           "text-(--fg)",
         )}
         onClick={() => setOpen(!open)}
       >
-        <span className="inline-flex min-w-0 items-center gap-1.5 truncate">
-          <WorklogActivityIcon kind={activityKind} item={items[0]} live={live} />
-          <span className="min-w-0 truncate">{worklogLabel(items)}</span>
-          {live && <Spinner size={11} className="shrink-0" />}
+        <span className={cx("inline-flex min-w-0 items-center gap-1.5 truncate", highlight ? "activity-flow" : "text-(--fg-tertiary)")}>
+          <WorklogActivityIcon key={activityKind} kind={activityKind} item={active} />
+          <span className="min-w-0 truncate" aria-live="polite">{label}</span>
         </span>
+        {batch?.failed && <span className="text-xs text-(--danger)">{t("Failed")}</span>}
         <IconGoalChevron
           size={14}
           className={cx(
@@ -1090,11 +1076,9 @@ function WorklogGroup({ items, live }) {
         />
       </button>
       <ActivityDisclosure open={open}>
-        <div className="flex flex-col gap-1">
-          {items.map((item, i) => (
-            <WorklogActionRow key={item.id ?? i} item={item} live={false} />
-          ))}
-        </div>
+        {batch && items.length === 1
+          ? <CommandDetails item={batch.item} running={batch.running} />
+          : <WorklogActions items={items} current={current} />}
       </ActivityDisclosure>
     </div>
   );
@@ -1156,61 +1140,67 @@ function SubAgentActivityGroup({ items }) {
   );
 }
 
-function worklogActivityKind(items) {
-  if (items.some((item) => item.type === "mcpToolCall" || item.type === "dynamicToolCall")
-    && !items.some(isCommandAction)
-    && !items.some(isReadAction)) return "mcp-source";
-  if (items.some((item) => item.type === "fileChange")) return "edit-files";
-  const firstCommand = items.find((item) => item.type === "commandExecution");
-  if (firstCommand) return commandActivity(firstCommand).kind;
-  if (items.some(isReadAction)) return "read-files";
-  if (items.some(isCommandAction) || items.some(isReadAction)) return "run-command";
-  if (items.some((item) => item.type === "webSearch")) return "web-search";
+function worklogActivityKind(item) {
+  const command = shellCommand(item);
+  if (command) return commandActivity(command).kind;
+  if (isReadAction(item)) return "read-files";
+  if (item.type === "fileChange" || item.kind === "edit") return "edit-files";
+  if (item.type === "webSearch") return "web-search";
+  if (item.type === "mcpToolCall" || item.type === "dynamicToolCall") return "mcp-source";
   return "run-command";
 }
 
-function WorklogActivityIcon({ kind, item, live }) {
-  const tone = live ? "text-(--fg)" : "text-(--conversation-body)";
-  if (kind === "web-search") return <IconWebSearch size={16} className={cx("activity-web-search shrink-0", tone)} />;
-  if (kind === "read-files") return <IconBookOpen size={16} className={cx("activity-read-files shrink-0", tone)} />;
-  if (kind === "code-searching") return <IconCodeSearching size={16} className={cx("activity-code-searching shrink-0", tone)} />;
-  if (kind === "list-files") return <IconListFiles size={16} className={cx("activity-list-files shrink-0", tone)} />;
-  if (kind === "edit-files") return <IconEditFiles size={16} className={cx("activity-edit-files shrink-0", tone)} />;
+function WorklogActivityIcon({ kind, item }) {
+  if (kind === "web-search") return <IconWebSearch size={16} className="activity-web-search shrink-0" />;
+  if (kind === "read-files") return <IconBookOpen size={16} className="activity-read-files shrink-0" />;
+  if (kind === "code-searching") return <IconCodeSearching size={16} className="activity-code-searching shrink-0" />;
+  if (kind === "list-files") return <IconListFiles size={16} className="activity-list-files shrink-0" />;
+  if (kind === "edit-files") return <IconEditFiles size={16} className="activity-edit-files shrink-0" />;
   if (kind === "mcp-source") {
     const logo = item?.source?.logoUrl || item?.source?.logoUrlDark || item?.logoUrl || item?.toolIcons?.[0];
     return logo
       ? <img src={logo} alt="" className="size-4 shrink-0 rounded-[0.125rem] object-contain" />
-      : <IconMcpSource size={16} className={cx("activity-mcp-source shrink-0", tone)} />;
+      : <IconMcpSource size={16} className="activity-mcp-source shrink-0" />;
   }
-  return <IconRunCommand size={16} className={cx("activity-run-command shrink-0", tone)} />;
+  return <IconRunCommand size={16} className="activity-run-command shrink-0" />;
 }
 
 // Aggregated group label, e.g. "Read files, ran commands".
-function worklogLabel(items) {
-  if (items.length === 1 && (items[0].type === "mcpToolCall" || items[0].type === "dynamicToolCall")) {
-    return toolActivityLabel(items[0]);
+function liveActivityLabel(item, t) {
+  const command = shellCommand(item);
+  if (command) return commandActivity(command, t).label;
+  if (item.type === "fileChange") {
+    const path = item.changes?.[0]?.path;
+    return path ? t("Editing {target}", { target: basename(path) }) : t("Editing files");
   }
+  if (item.type === "webSearch") return t("Searching the web");
+  if (isReadAction(item)) return t("Reading {target}", { target: readActionPath(item) || t("file") });
+  return item.progressMessage || (item.tool ? t("Using {tool}", { tool: item.tool }) : t("Working…"));
+}
+
+function worklogLabel(items, t) {
   let reads = 0, cmds = 0, edits = 0, webs = 0, tools = 0;
   for (const it of items) {
     if (isReadAction(it)) reads++;
     else if (it.type === "commandExecution" && commandActivity(it).category === "exploration") reads++;
-    else if (isCommandAction(it)) cmds++;
+    else if (isCommandAction(it) || shellCommand(it)) cmds++;
     else if (it.type === "fileChange") edits += Math.max(1, (it.changes || []).length);
     else if (it.type === "webSearch") webs++;
     else tools++;
   }
   const parts = [];
-  if (edits) parts.push(edits === 1 ? "Edited a file" : "Edited files");
-  if (reads) parts.push("Read files");
-  if (cmds) parts.push(cmds === 1 ? "Ran a command" : "Ran commands");
-  if (webs) parts.push("searched the web");
+  if (edits) parts.push(t(edits === 1 ? "Edited a file" : "Edited files"));
+  if (reads) parts.push(t("Read files"));
+  if (cmds) parts.push(cmds === 1 ? t("Ran command") : t("Ran {count} commands", { count: cmds }));
+  if (webs) parts.push(t("Searched the web"));
   if (tools && !parts.length) {
     const toolItems = items.filter((item) =>
       item.type === "mcpToolCall" || item.type === "dynamicToolCall");
     const sources = new Set(toolItems.map((item) => item.server || item.tool || "tool"));
     parts.push(toolItems.length && sources.size === 1 ? toolActivityLabel(toolItems[0]) : "Used tools");
+    return parts[0] === "Used tools" ? t("Used tools") : t("Used {tool}", { tool: parts[0] });
   }
-  return parts.map((part, index) => index === 0 ? part : part.charAt(0).toLowerCase() + part.slice(1)).join(", ") || "Worked";
+  return parts.map((part, index) => index === 0 ? part : part.charAt(0).toLowerCase() + part.slice(1)).join(t(", ")) || t("Worked");
 }
 
 function toolActivityLabel(item) {
@@ -1220,13 +1210,13 @@ function toolActivityLabel(item) {
     .filter(Boolean)
     .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
     .join(" ");
-  return `Used ${name}`;
+  return name;
 }
 
 // Tool calls that present as "Read <file>" rows.
 function isReadAction(it) {
   if (it.type !== "mcpToolCall" && it.type !== "dynamicToolCall") return false;
-  return /read/i.test(it.tool || it.name || "");
+  return it.kind === "read" || /^read/i.test(it.tool || it.name || "");
 }
 
 function isCommandAction(it) {
@@ -1235,63 +1225,43 @@ function isCommandAction(it) {
 
 function readActionPath(it) {
   const args = it.arguments || it.input || {};
-  const p = args.path || args.file_path || args.filePath || args.target || "";
+  const p = it.path || args.path || args.file_path || args.filePath || args.AbsolutePath || args.target || "";
   return p ? basename(String(p)) : null;
 }
 
-// One worklog action row: "Read SKILL.md" / "Ran <cmd> ›" / fallback item.
+function CommandDetails({ item, running }) {
+  const t = useT();
+  const output = item.aggregatedOutput;
+  const text = typeof output === "string" ? output : JSON.stringify(output);
+  return (
+    <pre className="max-h-60 overflow-auto rounded-lg border border-(--border-light) bg-(--surface-under) px-3 py-2 font-mono text-xs leading-5 whitespace-pre-wrap break-all text-(--fg-secondary)">
+      {item.command && <div className="mb-1 text-(--fg)">{displayCommand(item.command)}</div>}
+      {text?.slice(-4000) || t(running ? "Running…" : "No output")}
+    </pre>
+  );
+}
+
+function WorklogActions({ items, current }) {
+  return (
+    <div className="flex flex-col gap-1">
+      {items.map((item, i) => (
+        <WorklogActionRow key={item.id ?? i} item={item} live={item === current} />
+      ))}
+    </div>
+  );
+}
+
 function WorklogActionRow({ item, live }) {
-  const [open, setOpen] = useState(false);
-  if (item.type === "fileChange") {
-    return <ItemView item={item} streaming={live} turnId={undefined} />;
-  }
+  const t = useT();
+  if (shellCommand(item)) return <WorklogGroup items={[item]} live={live} />;
   if (isReadAction(item)) {
-    const name = readActionPath(item) || item.title || "file";
+    const target = readActionPath(item) || item.title || t("file");
     return (
-      <div data-activity-icon="read-files" className={cx("flex items-center gap-1.5 text-[0.8125rem]", live ? "text-(--fg)" : "text-(--fg-tertiary)")}>
+      <div data-activity-icon="read-files" className={cx("inline-flex max-w-full items-center gap-1.5 self-start text-[0.875rem]", live ? "activity-flow" : "text-(--fg-tertiary)")}>
         <IconBookOpen size={16} className="activity-read-files shrink-0" />
-        <span className="min-w-0 truncate">Read <span className="underline">{name}</span></span>
-        {live && <Spinner size={11} className="shrink-0" />}
+        <span className="min-w-0 truncate">{t(live ? "Reading {target}" : "Read {target}", { target })}</span>
       </div>
     );
-  }
-  if (item.type === "commandExecution") {
-    const running = item.status === "inProgress";
-    const activity = commandActivity(item);
-    return (
-      <div className={cx("flex flex-col", open && "gap-1")}>
-        <button
-          type="button"
-          aria-expanded={open}
-          data-activity-icon={activity.kind}
-          className={cx(
-            "group/activity-header inline-flex min-w-0 max-w-full cursor-pointer self-start items-center gap-1 text-left text-[0.875rem] leading-[1.3125rem] font-[445]",
-            live ? "text-(--fg)" : "text-(--conversation-body)",
-          )}
-          onClick={() => setOpen(!open)}
-        >
-          <span className="inline-flex min-w-0 items-center gap-1.5 truncate">
-            <WorklogActivityIcon kind={activity.kind} item={item} live={live} />
-            <span className="min-w-0 truncate">{activity.label}</span>
-          </span>
-          <IconGoalChevron
-            size={14}
-            className={cx(
-              "activity-chevron shrink-0 opacity-0 transition-transform duration-[300ms] group-hover/activity-header:opacity-100 group-focus-visible/activity-header:opacity-100",
-              open && "rotate-90 opacity-100",
-            )}
-          />
-        </button>
-        <ActivityDisclosure open={open}>
-          <pre className="max-h-60 overflow-auto rounded-lg border border-(--border-light) bg-(--surface-under) px-3 py-2 font-mono text-xs leading-5 whitespace-pre-wrap break-all text-(--fg-secondary)">
-            {(item.aggregatedOutput || "").slice(-4000) || (running ? "Running…" : "No output")}
-          </pre>
-        </ActivityDisclosure>
-      </div>
-    );
-  }
-  if (item.type === "mcpToolCall" || item.type === "dynamicToolCall") {
-    return <ItemView item={item} streaming={live} turnId={undefined} />;
   }
   return <ItemView item={item} streaming={live} turnId={undefined} />;
 }
@@ -1319,24 +1289,6 @@ function ForkedFromCard({ forkedFromId }) {
         {source?.name || (source?.preview || "").split("\n")[0] || "source chat"}
       </span>
     </button>
-  );
-}
-
-// Turn-level "Working for Xs" header for the whole running turn (the
-// reference client keeps one such header for the active turn).
-function WorkingRow({ conv }) {
-  const turn = (conv.turns || []).find((t) => t.id === conv.activeTurnId);
-  const [elapsed, setElapsed] = useState(0);
-  useEffect(() => {
-    const startedMs = turn?.startedAt ? turn.startedAt * 1000 : Date.now();
-    const tick = () => setElapsed(Math.max(0, Date.now() - startedMs));
-    return pollWhileVisible(tick, 1000);
-  }, [turn?.startedAt]);
-  return (
-    <div className="flex flex-col items-start gap-2 text-[0.875rem] leading-[1.3125rem]">
-      <span className="text-(--conversation-body)">Working{elapsed > 1500 ? ` for ${formatDuration(elapsed)}` : ""}</span>
-      <div className="w-full border-t border-(--border)" />
-    </div>
   );
 }
 

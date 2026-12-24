@@ -2,7 +2,7 @@ import { boundary, legacyEnd, marker, turnStamp } from "./pull.mjs";
 
 // The original thread remains the sidebar, navigation and archive identity.
 export const HANDOFF_KEY = "community.handoffs";
-const agents = ["codex", "claude", "kimi"];
+const agents = ["codex", "claude", "kimi", "antigravity"];
 
 function validSession(runtime, id) {
   if (typeof id !== "string" || !id || Object.hasOwn(Object.prototype, id)) return false;
@@ -157,14 +157,14 @@ export function activeCodexId(state) {
   return state.handoffs[root]?.sessions.codex || (validSession("codex", root) ? root : null);
 }
 
-const lists = { codex: "threads", claude: "claudeThreads", kimi: "kimiThreads" };
+const lists = Object.fromEntries(agents.map((id) => [id, id === "codex" ? "threads" : id + "Threads"]));
 
 export function createHandoffSlice(set, get, { api, stored, persist }) {
   return {
     ...readHandoffs(stored(HANDOFF_KEY, {})),
     // Codex can emit turn/started before the turn/start promise settles.
     pendingCodex: {},
-    finishHandoff(root, plan, id, turn, version) {
+    finishHandoff(root, plan, id, turn, version, added = 1) {
       const state = get();
       const current = state.handoffs[root];
       const { base, segment, sessionId } = plan;
@@ -180,7 +180,7 @@ export function createHandoffSlice(set, get, { api, stored, persist }) {
       if (append ? segment.at !== (last || base).at + (last || base).count : segment !== last) {
         throw new Error("The conversation changed during the handoff");
       }
-      const part = { ...segment, sessionId: id, count: segment.count + 1, tail, version };
+      const part = { ...segment, sessionId: id, count: segment.count + added, tail, version };
       const link = {
         origin: base.runtime, base,
         sessions: { [base.runtime]: root, ...current?.sessions, [runtime]: id },
@@ -212,7 +212,7 @@ export function createHandoffSlice(set, get, { api, stored, persist }) {
         try {
           const result = agent === "codex"
             ? await api.rpc("thread/read", { threadId: id, includeTurns: true })
-            : agent === "claude" ? await api.claudeHistoryRead(id) : await api.kimiHistoryRead(id);
+            : await api[agent + "HistoryRead"](id);
           if (result?.thread?.id !== id || result.thread.archived || result.thread.deleted) throw new Error();
           const { turns, ...info } = result.thread;
           if (id === root) thread = { ...summary, ...info, runtime: agent };

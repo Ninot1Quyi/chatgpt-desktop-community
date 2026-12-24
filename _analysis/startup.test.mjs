@@ -49,6 +49,44 @@ function createStore(...args) {
   return createRenderer(...args).useStore;
 }
 
+test("returning to the app keeps cached lists visible and skips in-flight history reads", async () => {
+  const codex = Promise.withResolvers();
+  const agy = Promise.withResolvers();
+  let pages = 0;
+  let sessions = 0;
+  const store = createStore(async (method) => {
+    assert.equal(method, "thread/list");
+    pages++;
+    return codex.promise;
+  }, {
+    antigravityHistoryList: async () => { sessions++; return agy.promise; },
+  });
+  const get = store.getState;
+  store.setState({
+    providers: { ...get().providers, antigravity: "enabled" },
+    threads: [{ id: "one" }],
+    antigravityThreads: [{ id: "antigravity:archived" }],
+  });
+  const refresh = () => Promise.all(["codex", "antigravity"].map((runtime) =>
+    get().refreshHistory(runtime, { background: true })));
+  const pending = [refresh(), refresh()];
+  assert.equal(get().threadsLoading, false);
+  assert.equal(get().antigravityThreadsLoading, false);
+  assert.equal(get().threads[0].id, "one");
+  assert.equal(get().antigravityThreads[0].id, "antigravity:archived");
+  codex.resolve({ data: [{ id: "two" }] });
+  agy.resolve({ sessions: [] });
+  await Promise.all(pending);
+  assert.equal(pages, 1);
+  assert.equal(sessions, 1);
+  assert.equal(get().threads[0].id, "two");
+  assert.equal(get().antigravityThreads.length, 0);
+  const manual = get().refreshHistory("antigravity");
+  assert.equal(get().antigravityThreadsLoading, true);
+  await manual;
+  assert.equal(sessions, 2);
+});
+
 test("agent colors are opt-in and follow only accepted runtime changes, even with the sidebar closed", () => {
   const saved = new Map();
   const storage = {
@@ -79,7 +117,7 @@ test("agent colors are opt-in and follow only accepted runtime changes, even wit
 });
 
 function switchingFixture(origin) {
-  const ids = { codex: "native", claude: "claude:abc", kimi: "kimi:session_xyz" };
+  const ids = { codex: "native", claude: "claude:abc", kimi: "kimi:session_xyz", antigravity: "antigravity:abc" };
   const saved = new Map();
   const storage = {
     getItem: (key) => saved.get(key) ?? null,
@@ -109,6 +147,8 @@ function switchingFixture(origin) {
   sessions[root] = newSession(root);
   sessions[root].turns.push(turn(root, "Original objective"));
   const bridge = {
+    antigravityHistoryRead: async (id) => structuredClone(sessions[id]),
+    antigravityHistoryList: async () => ({ sessions: [sessions[ids.antigravity].thread] }),
     claudeHistoryRead: async (id) => structuredClone(sessions[id]),
     kimiHistoryRead: async (id) => structuredClone(sessions[id]),
     kimiHistoryList: async () => ({ sessions: [sessions[ids.kimi].thread] }),
@@ -151,7 +191,8 @@ function switchingFixture(origin) {
       return consent;
     });
     store.setState({
-      cwd: "C:/unrelated", externalAuth: { kimi: { loggedIn: true }, claude: { loggedIn: true } },
+      providers: { ...state().providers, antigravity: "enabled" },
+      cwd: "C:/unrelated", externalAuth: { kimi: { loggedIn: true }, claude: { loggedIn: true }, antigravity: { loggedIn: true } },
       modelsByRuntime: Object.fromEntries(Object.keys(ids).map((agent) => [agent, [{ model: agent }]])),
       toast() {},
     });
@@ -160,8 +201,11 @@ function switchingFixture(origin) {
   return { root, ids, saved, sessions, requests, confirmations, boot, state, bridge, turn };
 }
 
-for (const order of [["codex", "claude", "kimi"], ["kimi", "codex", "claude"], ["claude", "kimi", "codex"]]) {
-  test(`${order[0]} chat switches across all agents and replays from native histories`, async () => {
+for (const order of [
+  ["codex", "claude", "kimi"], ["kimi", "codex", "claude"], ["claude", "kimi", "codex"],
+  ["antigravity", "claude", "kimi"], ["codex", "antigravity", "claude"],
+]) {
+  test(`${order.join(" → ")} switches providers and replays from native histories`, async () => {
     const [origin, second, third] = order;
     const { root, ids, saved, requests, confirmations, boot, state } = switchingFixture(origin);
     await boot();
@@ -194,7 +238,7 @@ for (const order of [["codex", "claude", "kimi"], ["kimi", "codex", "claude"], [
     assert.equal(state().runtime, second);
     assert.deepEqual(questions(), prompts);
     for (const agent of order) await state().refreshHistory(agent);
-    assert.deepEqual([...state().threads, ...state().claudeThreads, ...state().kimiThreads].map((t) => t.id), [root]);
+    assert.deepEqual([...state().threads, ...state().claudeThreads, ...state().kimiThreads, ...state().antigravityThreads].map((t) => t.id), [root]);
     await state().sendMessage("same after restart");
     assert.equal(requests.at(-1).prompt || requests.at(-1).input[0].text, "same after restart");
     assert.deepEqual(questions(), [...prompts, "same after restart"]);
@@ -405,6 +449,37 @@ test("cancel, failed send and queued messages do not transfer a chat to the wron
   assert.equal(requests.length, 0);
 });
 
+test("Antigravity handoffs keep a single live view when history lists the child before the reply", async () => {
+  const { boot, root, state, ids, bridge, saved } = switchingFixture("codex");
+  const started = Promise.withResolvers();
+  const finish = Promise.withResolvers();
+  const child = ids.antigravity;
+  await boot(true, { async agentRuntimeSend(request) {
+    const result = await bridge.agentRuntimeSend(request);
+    const emit = (data) => state().handleAgentRuntimeEvent({
+      runId: request.runId, runtime: "antigravity", ...data,
+    });
+    emit({ createdSessionId: child.slice("antigravity:".length) });
+    emit({ update: { sessionUpdate: "tool_call", toolCallId: "read", kind: "read", title: "Read" } });
+    started.resolve();
+    await finish.promise;
+    return result;
+  } });
+  state().setModel("antigravity", "antigravity");
+  const sending = state().sendMessage("check structure");
+  await started.promise;
+  await state().refreshHistory("antigravity");
+  assert.equal(state().antigravityThreads.length, 0);
+  assert.equal(saved.has("community.handoffs"), false);
+  await state().openThread(child);
+  assert.equal(state().activeThreadId, root);
+  finish.resolve();
+  await sending;
+  assert.equal(state().sessionOwners[child], root);
+  assert.equal(state().activeConversation().turns.at(-1).items.at(-1).text, "Reply from " + child);
+  assert.equal(state().activeConversation().turns.at(-1).items[0].content[0].text, "check structure");
+});
+
 test("a handoff reads only the objective and recent text, even with a long history", () => {
   const turns = Array.from({ length: 20000 }, (_, index) => ({
     get items() {
@@ -428,14 +503,16 @@ test("a handoff reads only the objective and recent text, even with a long histo
   assert.equal(parsed.messages.at(-1).user, "question 19999");
 });
 
-test("streaming, approval and interrupt use the correct IDs during the first Codex handoff", async () => {
+test("steering, streaming, approval and interrupt use the native IDs during the first Codex handoff", async () => {
   const { boot, state, bridge, root, ids } = switchingFixture("kimi");
   const accepted = Promise.withResolvers();
   const started = Promise.withResolvers();
+  const steers = [];
   let stop;
   await boot(true, {
     request: async (method, params) => {
       if (method === "turn/interrupt") { stop = params; return {}; }
+      if (method === "turn/steer") { steers.push(params); return { turnId: "live" }; }
       if (method !== "turn/start") return bridge.request(method, params);
       const data = { threadId: params.threadId, turnId: "live" };
       state().handleNotification("turn/started", { ...data, turn: { id: "live" } });
@@ -449,10 +526,26 @@ test("streaming, approval and interrupt use the correct IDs during the first Cod
   assert.ok(state().setModel("codex", "codex"));
   assert.equal(activeCodexId(state()), null);
   const send = state().sendMessage("continue");
+  await state().sendMessage("early");
   await started.promise;
+  await state().sendMessage("correct", ["image.png"], [{ name: "file", path: "project/file" }]);
+  assert.deepEqual(steers.map((s) => s.input[0].text), ["early", "correct"]);
+  assert.ok(steers.every((s) => s.expectedTurnId === "live" && s.threadId === ids.codex));
+  assert.deepEqual(Array.from(steers[1].input, (i) => i.type), ["text", "mention", "localImage"]);
+  assert.notEqual(steers[0].clientUserMessageId, steers[1].clientUserMessageId);
+  assert.equal(state().queue.length, 0);
   const live = state().activeConversation().turns.at(-1);
   assert.equal(live.items[0].content[0].text, "continue");
-  assert.equal(live.items[1].text, "live answer");
+  assert.equal(live.items.find((i) => i.type === "agentMessage").text, "live answer");
+  assert.equal(live.items.filter((i) => i.type === "userMessage").length, 3);
+  for (const [index, steer] of steers.entries()) {
+    const item = { type: "userMessage", id: "native-" + index, clientId: steer.clientUserMessageId, content: steer.input };
+    for (const event of ["item/started", "item/completed"]) {
+      state().handleNotification(event, { threadId: ids.codex, turnId: "live", item });
+    }
+  }
+  const users = state().activeConversation().turns.at(-1).items.filter((i) => i.type === "userMessage");
+  assert.deepEqual(Array.from(users, (i) => i.id), ["q", "native-0", "native-1"]);
   assert.equal(state().approvals[0].threadId, root);
   assert.equal(state().approvals[0].raw.threadId, ids.codex);
   assert.equal(activeCodexId(state()), ids.codex);
@@ -462,6 +555,65 @@ test("streaming, approval and interrupt use the correct IDs during the first Cod
   accepted.resolve({});
   await send;
   assert.equal(state().handoffs[root].hops.length, 1);
+});
+
+for (const runtime of ["kimi", "claude", "antigravity"]) {
+  test(runtime + " accepts two corrections during one linked run and restores the native turns once", async () => {
+    const { boot, state, root, ids, sessions, turn } = switchingFixture("codex");
+    const ready = Promise.withResolvers();
+    const pending = Promise.withResolvers();
+    const deliveries = [];
+    await boot(true, {
+      agentRuntimeSend: (request) => { ready.resolve(request); return pending.promise; },
+      agentRuntimeSteer: async (request) => { deliveries.push(request); return true; },
+    });
+    assert.ok(state().setModel(runtime, runtime));
+    const send = state().sendMessage("start");
+    await state().sendMessage("a");
+    const { runId, prompt } = await ready.promise;
+    const event = (data) => state().handleAgentRuntimeEvent({ runId, runtime, ...data });
+    state().handleAgentRuntimeEvent({ runId, runtime: "codex", steering: true });
+    assert.equal(deliveries.length, 0);
+    event({ steering: true });
+    const chunk = (text) => event({ update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text } } });
+    chunk("before");
+    await state().sendMessage("b");
+    chunk("after");
+    assert.deepEqual(deliveries.map((d) => d.prompt), ["a", "b"]);
+    assert.ok(deliveries.every((d) => d.runtime === runtime && d.runId === runId));
+    assert.equal(state().queue.length, 0);
+    assert.deepEqual(Array.from(state().activeConversation().turns.at(-1).items,
+      (i) => i.text || i.content[0].text), ["start", "a", "before", "b", "after"]);
+    const id = ids[runtime];
+    const turns = (runtime === "claude" ? [prompt, "a\nb"] : [prompt, "a", "b"]).map((p) => turn(id, p));
+    sessions[id] = { thread: { id, cwd: "C:/project" }, turns };
+    pending.resolve({ ...sessions[id], steerCount: 2, turnCount: turns.length });
+    await send;
+    assert.equal(state().handoffs[root].hops[0].count, turns.length);
+    const prompts = () => Array.from(state().activeConversation().turns, (t) => t.items[0].content[0].text).join("\n");
+    assert.equal(prompts(), "Original objective\nstart\na\nb");
+    await boot();
+    assert.equal(prompts(), "Original objective\nstart\na\nb");
+  });
+}
+
+test("a stale external input is queued once without a duplicate user item", async () => {
+  const { boot, state, root, sessions } = switchingFixture("kimi");
+  const ready = Promise.withResolvers();
+  const pending = Promise.withResolvers();
+  await boot(true, {
+    agentRuntimeSend: (request) => { ready.resolve(request); return pending.promise; },
+    agentRuntimeSteer: async () => false,
+  });
+  const send = state().sendMessage("run");
+  const { runId, runtime } = await ready.promise;
+  state().handleAgentRuntimeEvent({ runId, runtime, steering: true });
+  await state().sendMessage("late correction");
+  assert.equal(state().activeConversation().turns.at(-1).items.length, 1);
+  assert.deepEqual(Array.from(state().queue, (q) => q.text), ["late correction"]);
+  state().newChat();
+  pending.resolve(sessions[root]);
+  await send;
 });
 
 test("invalid saved provider IDs cannot redirect a native session", () => {
@@ -676,6 +828,42 @@ test("late model catalogs respect the selected provider and the latest refresh",
   assert.equal(state.modelsByRuntime.codex[0].model, "new");
   assert.equal(state.runtime, "claude");
   assert.equal(state.model, "claude-model");
+});
+
+test("Antigravity is opt-in and cannot delay local models or route Claude by name", async () => {
+  const agy = Promise.withResolvers();
+  const local = { model: "sonnet" };
+  const store = createStore(async () => ({}), {
+    agentRuntimeCatalog: async (_refresh, requested) => requested.includes("antigravity")
+      ? agy.promise : { claude: { models: [local] } },
+    antigravityHistoryRead: async (id) => ({
+      thread: { id, modelId: "sonnet-medium" }, turns: [],
+    }),
+  });
+  const get = store.getState;
+  assert.equal(get().providers.antigravity, "removed");
+  assert.equal(get().setRuntime("antigravity"), false);
+  store.setState({
+    providers: { ...get().providers, antigravity: "enabled" },
+    externalAuth: { claude: { loggedIn: true }, antigravity: { loggedIn: true } },
+    toast() {},
+  });
+  const refresh = get().refreshRuntimeCatalog(false);
+  await get().openThread("antigravity:example");
+  assert.equal(get().runtime, "antigravity");
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(get().modelsByRuntime.claude[0], local);
+  agy.resolve({ antigravity: { models: [
+    { model: "gemini" },
+    { model: "sonnet", variants: { medium: "sonnet-medium" }, supportedReasoningEfforts: [{ reasoningEffort: "medium" }] },
+  ] } });
+  await refresh;
+  assert.equal(get().model, "sonnet");
+  assert.equal(get().effort, "medium");
+  assert.ok(get().setModel("gemini"));
+  assert.ok(get().setModel("sonnet"));
+  assert.equal(get().runtime, "antigravity");
+  assert.equal(get().handoffs["antigravity:example"], undefined);
 });
 
 test("a delayed external catalog cannot undo a successful retry or a model switch", async () => {

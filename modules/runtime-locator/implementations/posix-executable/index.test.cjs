@@ -2,6 +2,17 @@ const assert = require("node:assert/strict");
 const test = require("node:test");
 const { resolveCodexBinary } = require("./index.cjs");
 
+test("find a Homebrew or absolute PATH install from a GUI launch", () => {
+  for (const file of ["/opt/homebrew/bin/codex", "/custom/bin/codex"]) {
+    const result = resolveCodexBinary({
+      env: { PATH: ".:/custom/bin" }, homePath: "/Users/test",
+      existsSync: (candidate) => candidate === file,
+    });
+    assert.equal(result.binary, file);
+    assert.equal(result.candidates.includes("codex"), false);
+  }
+});
+
 test("posix locator prefers an explicit override", () => {
   const result = resolveCodexBinary({
     arch: "arm64",

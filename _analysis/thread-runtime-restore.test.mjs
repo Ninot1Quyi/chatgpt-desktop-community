@@ -8,9 +8,9 @@ const source = fs.readFileSync(
 );
 
 test("opening a persisted thread forces its runtime before async catalogs finish", () => {
-  for (const runtime of ["codex", "claude", "kimi"]) {
-    assert.ok(source.includes(`_restoreComposer(threadId, "${runtime}")`));
-  }
+  assert.ok(source.includes('_restoreComposer(threadId, "codex")'));
+  assert.ok(source.includes("_openExternalThread(threadId, historyRuntime(threadId))"));
+  assert.match(source, /async _openExternalThread\(threadId, runtime\) \{[^}]*?get\(\)\._restoreComposer\(threadId, runtime\)/);
   assert.match(source, /_restoreComposer\(threadId, runtime\) \{\s*get\(\)\.setRuntime\(runtime, \{ quiet: true, force: true, saveThreadPrefs: false \}\)/);
   assert.match(source, /if \(!force && !runtimeConnected\(get\(\), runtime\)\)/);
   assert.match(source, /if \(!force && !models\.length\)/);

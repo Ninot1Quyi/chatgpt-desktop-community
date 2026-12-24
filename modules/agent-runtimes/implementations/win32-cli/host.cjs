@@ -8,6 +8,11 @@ function firstExisting(candidates) {
   return candidates.find((candidate) => candidate && fs.existsSync(candidate)) || null;
 }
 
+function pathCandidates(env, name) {
+  return (env.PATH || env.Path || "").split(";").filter(path.win32.isAbsolute)
+    .map((dir) => path.win32.join(dir, name));
+}
+
 function resolveClaudeBinary(homePath, env = process.env) {
   return firstExisting([
     env.CLAUDE_CLI_PATH,
@@ -21,6 +26,16 @@ function resolveClaudeBinary(homePath, env = process.env) {
       "claude.exe",
     ),
     path.join(homePath, ".local", "bin", "claude.exe"),
+    ...pathCandidates(env, "claude.exe"),
+  ]);
+}
+
+function resolveAntigravityBinary(homePath, env = process.env, userDataPath) {
+  return firstExisting([
+    env.ANTIGRAVITY_CLI_PATH,
+    path.join(env.LOCALAPPDATA || path.join(homePath, "AppData", "Local"), "agy", "bin", "agy.exe"),
+    ...pathCandidates(env, "agy.exe"),
+    userDataPath && path.join(userDataPath, "agent-runtimes", "antigravity", "agy.exe"),
   ]);
 }
 
@@ -28,6 +43,7 @@ function resolveKimiBinary(homePath, env = process.env) {
   return firstExisting([
     env.KIMI_CLI_PATH,
     path.join(homePath, ".kimi-code", "bin", "kimi.exe"),
+    ...pathCandidates(env, "kimi.exe"),
   ]);
 }
 
@@ -76,9 +92,12 @@ function startUpgrade({ runtime, binary }, options) {
 }
 
 module.exports = {
+  runtimeFiles: { claude: "claude.exe", kimi: "kimi.exe", antigravity: "agy.exe" },
+  gravityRelease: { platform: "windows_amd64", archiveMember: null },
   codexPackageKey: "win32-x64",
   tarBinary: path.join(process.env.SystemRoot || "C:\\Windows", "System32", "tar.exe"),
   startUpgrade,
+  resolveAntigravityBinary,
   resolveClaudeBinary,
   resolveKimiBinary,
   startLogin,

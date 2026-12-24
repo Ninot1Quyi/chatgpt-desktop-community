@@ -34,7 +34,10 @@ function excerpt(value, limit) {
 }
 
 function question(turn) {
-  return excerpt(userText(turn), 440).split(/(?:^|\r?\n\r?\n)(?:Referenced paths|Attached local images):\r?\n/)[0].trim();
+  const messages = turn?.items?.filter((item) => item.type === "userMessage") || [];
+  const prompts = messages.map((item) => userText({ items: [item] })
+    .split(/(?:^|\r?\n\r?\n)(?:Referenced paths|Attached local images):\r?\n/)[0].trim());
+  return excerpt(prompts.join("\n"), 440);
 }
 
 // Older links have no saved end positions. When the next handoff quotes a
@@ -113,7 +116,7 @@ async function matchesHead(api, previous) {
   }
   const result = runtime === "codex"
     ? await api.rpc("thread/read", { threadId: sessionId, includeTurns: true })
-    : runtime === "kimi" ? await api.kimiHistoryRead(sessionId, version) : await api.claudeHistoryRead(sessionId, version);
+    : await api[runtime + "HistoryRead"](sessionId, version);
   if (version && result?.unchanged) return true;
   const turns = result?.thread?.turns || result?.turns;
   if (result?.thread?.id !== sessionId || result.thread.archived || result.thread.deleted || !Array.isArray(turns)) {

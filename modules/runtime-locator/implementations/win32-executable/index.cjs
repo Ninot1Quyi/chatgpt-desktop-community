@@ -60,6 +60,9 @@ function resolveCodexBinary({
     ));
   }
 
+  for (const dir of (env.PATH || env.Path || "").split(";")) {
+    if (path.win32.isAbsolute(dir)) candidates.push(path.win32.join(dir, executable));
+  }
   const binary = candidates.find((candidate) => existsSync(candidate)) || "codex";
   return { binary, candidates: [...candidates, "PATH: codex"] };
 }

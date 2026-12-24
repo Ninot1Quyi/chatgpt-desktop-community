@@ -1,5 +1,6 @@
 {
   "codex": { "label": "Codex", "enabledByDefault": true },
   "claude": { "label": "Claude Code", "enabledByDefault": true },
-  "kimi": { "label": "Kimi Code", "enabledByDefault": true }
+  "kimi": { "label": "Kimi Code", "enabledByDefault": true },
+  "antigravity": { "label": "Antigravity" }
 }

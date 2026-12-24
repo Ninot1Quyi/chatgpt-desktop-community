@@ -18,6 +18,29 @@ export function whileVisible(start) {
   };
 }
 
+// Coalesce quick app switches into one refresh, and don't start work after
+// focus has already moved elsewhere. No timer runs while the window is idle.
+export function refreshOnFocus(refresh, interval) {
+  let due = 0;
+  let timer;
+  const cancel = () => clearTimeout(timer);
+  function schedule() {
+    cancel();
+    timer = setTimeout(() => {
+      if (document.hidden) return;
+      due = Date.now() + interval;
+      refresh();
+    }, Math.max(180, due - Date.now()));
+  }
+  window.addEventListener("focus", schedule);
+  window.addEventListener("blur", cancel);
+  return () => {
+    cancel();
+    window.removeEventListener("focus", schedule);
+    window.removeEventListener("blur", cancel);
+  };
+}
+
 export function pollWhileVisible(refresh, interval) {
   let due = 0;
   let pending = false;

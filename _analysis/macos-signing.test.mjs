@@ -38,19 +38,8 @@ test("macOS distribution requires Developer ID signing and notarization", () => 
   assert.equal(typeof distribution.config.afterSign, "function");
   assert.ok(distribution.config.dmg.contents.some((item) =>
     item.type === "file" && item.path?.endsWith("Uninstall ChatGPT Desktop Community.app")));
-  assert.deepEqual(
-    distribution.config.mac.binaries.map((entry) => entry.split("/").at(-1)),
-    [
-      "codex",
-      "codex-code-mode-host",
-      "rg",
-      "zsh",
-      "codex",
-      "codex-code-mode-host",
-      "rg",
-      "zsh",
-    ],
-  );
+  assert.equal(distribution.config.mac.binaries, undefined);
+  assert.equal(distribution.config.mac.x64ArchFiles, undefined);
 });
 
 test("macOS CI signing credentials are decoded into temporary files", async (t) => {

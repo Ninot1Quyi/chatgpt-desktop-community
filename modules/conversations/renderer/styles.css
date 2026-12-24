@@ -1,3 +1,28 @@
+/* A narrow crest and a softer trailing reflection travel through the glyphs
+   and the icon together. Keep the mask confined to the inline activity. */
+.activity-flow {
+  color: var(--fg);
+  mask-image: linear-gradient(105deg,
+    #0008 32%, #0008 35%, #000b 39%, #0007 43%,
+    #000a 47%, #000f 51%, #000c 55%, #0008 62%);
+  mask-size: 260% 100%;
+  mask-repeat: no-repeat;
+  animation: activity-ripple 1.85s linear infinite;
+}
+
+@keyframes activity-ripple {
+  from { mask-position: 100% 0; }
+  to { mask-position: 0% 0; }
+}
+
+@media (prefers-reduced-motion: reduce), (forced-colors: active) {
+  .activity-flow {
+    animation: none;
+    mask-image: none;
+    color: var(--fg-secondary);
+  }
+}
+
 .shimmer-text {
   background-image: linear-gradient(
     100deg,
@@ -66,6 +91,12 @@
 .active-goal-bar > div:first-child > button:hover {
   color: var(--fg-tertiary);
   background: color-mix(in srgb, var(--fg) 5.5%, transparent);
+}
+
+/* Keep selection repaints local to the reply without clipping wide tables
+   or forcing a GPU layer for every message in a long thread. */
+[data-item-id] .md {
+  isolation: isolate;
 }
 
 .md {

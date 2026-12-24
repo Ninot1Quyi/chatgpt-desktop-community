@@ -6,7 +6,7 @@
 
 [English](README.md) · **简体中文** · [下载安装](https://github.com/Ninot1Quyi/chatgpt-desktop-community/releases/latest) · [从源码运行](#从源码运行)
 
-在 Windows 和 macOS 上，用一个窗口管理 **Codex、Claude Code 和 Kimi Code**。每个 Agent 保留自己的账号、模型和会话。哪些项目常驻侧栏，哪些对话留到以后再看，由你决定。
+在 Windows 和 macOS 上，用一个窗口管理 **Codex、Claude Code、Kimi Code 和 Antigravity**。每个 Agent 保留自己的账号、模型和会话。哪些项目常驻侧栏，哪些对话留到以后再看，由你决定。
 
 **Light 是这个项目的首要设计原则。** 我们保留原版 ChatGPT Desktop 的布局和交互，重点优化启动、长对话和空闲时的资源占用。打开应用能尽快接着上次的对话，长回复生成时可以往回翻，窗口隐藏后让暂时用不到的界面任务停下来。
 
@@ -30,8 +30,8 @@
 
 ## 按项目找对话
 
-1. **一个项目只显示一次。** Codex、Claude Code 和 Kimi Code 在同一项目下的对话各自独立，行首图标显示最近实际使用的 Agent。目录同名但路径不同的项目保持分开。
-2. **把相关仓库放在一起。** 在项目的「… → 管理仓库」里关联其他本地目录。新建对话时选择本次使用的仓库。取消关联会恢复按目录分组，已有对话继续使用原工作目录。
+1. **一个项目只显示一次。** Codex、Claude Code、Kimi Code 和 Antigravity 在同一项目下的对话各自独立，行首图标显示最近实际使用的 Agent。目录同名但路径不同的项目保持分开。
+2. **把相关仓库放在一起。** 在项目的「… → 管理仓库」里关联其他本地目录。新建对话时选择主工作目录。每次发送时，社区版会把同一项目下其他可用的目录作为额外工作区传给当前 Agent，包括切换 Agent 后的第一轮。关联或取消关联从下一轮生效，已有对话保留原工作目录。仅把对话移动到其他分组不会授予新目录的访问权限。
 3. **收藏和排序。** 在左侧列表中拖动项目调整顺序，点项目旁的星标将它收藏。收藏的项目靠前并默认展开。项目和对话的「…」菜单保留了置顶、改名和移除操作。
 4. **找回对话。** 在「设置 → 数据与隐私 → 已归档对话」选择原 Agent，再按项目筛选或搜索。要恢复整个项目，打开「已移除项目」。
 
@@ -55,7 +55,7 @@
 | 从侧栏移除项目 | 保留磁盘文件。未置顶的活跃对话归入「其他对话」，已置顶的对话和归档分组保持不变。 |
 | 在社区版归档或取消归档 | 只改变社区版中的可见状态，原客户端保留自己的归档状态。 |
 | 从社区版移除对话 | 从侧栏、搜索和归档页隐藏这条对话。刚移除时可以在提示中点「撤销」。原始记录仍由原客户端保留。 |
-| 给对话改名 | Claude Code 和 Kimi Code 使用本地别名。**Codex 对话的新名称会通过 app-server 写回 Codex。** |
+| 给对话改名 | Claude Code、Kimi Code 和 Antigravity 使用本地别名。**Codex 对话的新名称会通过 app-server 写回 Codex。** |
 | 点击「在 Codex 中恢复」 | 用于原先就在 Codex 中归档的对话，**会改变 Codex 的原生归档状态**。 |
 
 对话标题来自原 Agent 的历史记录或你手动设置的名称。缺少标题时，可能会看到提问原文或默认名称。浏览历史时，社区版不会在后台调用模型批量生成摘要。
@@ -66,9 +66,15 @@
 
 从[发行页](https://github.com/Ninot1Quyi/chatgpt-desktop-community/releases/latest)下载对应版本。**Windows x64** 可以使用安装程序或解压便携版 ZIP。**macOS** 通用版提供 DMG 和 ZIP，支持 Apple 芯片与 Intel 处理器。
 
-安装包内置 Codex 运行时，社区版通过本机的 `codex app-server` 与它通信。使用 Claude Code 或 Kimi Code 时，请先安装对应的命令行工具并登录。在「新建对话」里选择项目和模型。
+社区版优先复用本机的 Codex、Claude Code、Kimi Code 和 Antigravity CLI。安装包不附带这些工具。添加、连接或使用缺失的 Agent 时，社区版才会下载对应平台的官方运行时，校验摘要和版本后保存到社区版的用户数据目录。首次下载需要联网和额外磁盘空间。如果只用其他 Agent，可以跳过 Codex。已有的自定义 CLI 路径和在社区版里手动安装的 Codex 更新仍然有效。
+
+长对话只渲染视口附近的消息。全文查找和时间轴仍覆盖整段历史。切换对话后，社区版保留最近访问的对话，窗口隐藏时进一步释放可从本机重新读取的历史。正在运行、排队或等待审批的对话会保留。
 
 在「设置 → 通用 → 供应商」管理已支持的 Agent。关闭开关可以暂时停用，移除后可用「添加供应商」加回。社区版会隐藏依赖该 Agent 的对话，重新启用所有相关 Agent 后即可恢复显示。原客户端的会话和登录状态保持不变。全部移除后，可从登录页的「管理供应商」返回。停用 Codex 对话后，应用仍使用本机的 `codex app-server` 提供工作区功能。
+
+**添加 Antigravity。** 安装 [Google Antigravity CLI](https://antigravity.google/docs/getting-started/?app=antigravity&tab=cli)，在「设置 → 通用 → 供应商 → 添加供应商」选择 Antigravity。社区版会检查 `agy` 的登录状态，登录成功后才添加。非标准路径可用 `ANTIGRAVITY_CLI_PATH` 指定。模型和历史取自当前 CLI 账号，桌面版独有的会话可能不会出现。
+
+在 Antigravity 分组里切换 Gemini 和 Claude 会沿用同一个 Antigravity 会话。选择独立的 Claude Code 才会触发跨 Agent 接续。额度按 Antigravity 返回的模型组显示。
 
 **在同一条对话里切换 Agent。** 当前回复和排队消息处理完后，点输入框里的模型选择器即可切换。对话留在原项目，归档仍按原 Agent 分类。每个接收方首次接手这条对话前都会征求你的同意。仅切换选项不会发送内容。
 
@@ -83,7 +89,7 @@
 
 ### Agent 更新
 
-左下角头像旁出现蓝点和更新数量时，点数量即可查看可更新的 Agent。也可以从头像菜单打开「供应商」。蓝色上箭头表示有更新，绿点表示已登录。每个页签显示当前版本、可用版本和检查时间，刷新按钮可立即重新检查。
+左下角头像旁出现蓝点和更新数量时，点数量即可查看可更新的 Agent。也可以从头像菜单打开「供应商」。蓝色上箭头表示有更新，绿点表示已登录。支持应用内检查的页签显示版本信息和检查时间。Antigravity CLI 请通过官方工具更新。
 
 社区版在前台每天自动检查一次。点击「更新」或「重试」直接启动升级，社区版不会再次弹窗确认。Codex 更新仅供社区版使用，下载中断后支持续传，校验通过后下次启动生效。若新版本启动失败，应用会尝试原来的运行时。Claude Code 和 macOS 上的 Kimi Code 通过终端升级。通过环境变量指定的 CLI 由你自行更新。
 
@@ -131,7 +137,7 @@ node _analysis/smoke.mjs --target=win32-x64
 npm run package -- --target=win32-x64
 ```
 
-冒烟测试以只读方式访问本机 Codex app-server，输出中可能包含账户或会话信息，分享前请先脱敏。打包时解析最新稳定版 Codex CLI，校验 SHA-256 摘要，将校验通过的运行时一起打包。独立卸载工具输出到 `release/<target>/uninstaller/`。
+冒烟测试以只读方式访问本机 Codex app-server，输出中可能包含账户或会话信息，分享前请先脱敏。打包无需下载 Agent。独立卸载工具输出到 `release/<target>/uninstaller/`。
 
 Windows 打包使用 .NET Framework 编译器，macOS 使用 Xcode 命令行工具。Mac 正式包需要 Developer ID 签名和 Apple 公证。[发布流水线](.github/workflows/release.yml)会检查签名、强化运行时、Gatekeeper 评估结果和随包附带的公证票据。
 

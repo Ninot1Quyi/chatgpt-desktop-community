@@ -502,7 +502,7 @@ function Composer({ centered = false, quick = false }) {
       ...mentions.filter((mention) => mention.kind !== "site"),
       ...files.map((f) => ({ name: basename(f), path: f, kind: "file" })),
     ];
-    sendMessage(outText, images, allMentions, opts); // the store queues it when a turn is running
+    sendMessage(outText, images, allMentions, opts);
     setText("");
     setImages([]);
     setFiles([]);
@@ -1449,6 +1449,7 @@ function ModelChip() {
     codex: useStore((s) => runtimeConnected(s, "codex")),
     claude: useStore((s) => runtimeConnected(s, "claude")),
     kimi: useStore((s) => runtimeConnected(s, "kimi")),
+    antigravity: useStore((s) => runtimeConnected(s, "antigravity")),
   };
 
   // "/model" and "/reasoning" slash commands open this menu.
@@ -1460,9 +1461,9 @@ function ModelChip() {
 
   const current = models.find((m) => m.model === model);
   const effLabel = effortLabel(effort || current?.defaultReasoningEffort || null);
-  const providerName = runtime === "claude" ? "Claude" : runtime === "kimi" ? "Kimi" : "Codex";
+  const providerName = RUNTIMES.find(({ id }) => id === runtime)?.label.replace(/ Code$/, "") || "Codex";
   const rawModelName = shortModelName(current?.displayName || model) || "Model";
-  const modelName = rawModelName.replace(/^Claude\s+/i, "");
+  const modelName = runtime === "claude" ? rawModelName.replace(/^Claude\s+/i, "") : rawModelName;
   const chipName = `${providerName} · ${modelName}`;
   const modelGroups = open ? RUNTIMES
     .filter(({ id }) => (canSwitch || id === runtime) && connected[id])

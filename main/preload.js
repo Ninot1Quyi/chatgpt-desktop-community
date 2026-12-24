@@ -60,8 +60,18 @@ contextBridge.exposeInMainWorld("codexBridge", {
     if (r && r.ok === false) throw new Error(r.error);
     return r?.result;
   },
-  agentRuntimeCatalog: async (refresh) => {
-    const r = await ipcRenderer.invoke("agent-runtime:catalog", refresh);
+  antigravityHistoryList: async () => {
+    const r = await ipcRenderer.invoke("antigravity-history:list");
+    if (r && r.ok === false) throw new Error(r.error);
+    return r?.result;
+  },
+  antigravityHistoryRead: async (sessionId, ifVersion) => {
+    const r = await ipcRenderer.invoke("antigravity-history:read", { sessionId, ifVersion });
+    if (r && r.ok === false) throw new Error(r.error);
+    return r?.result;
+  },
+  agentRuntimeCatalog: async (refresh, requested) => {
+    const r = await ipcRenderer.invoke("agent-runtime:catalog", refresh, requested);
     if (r && r.ok === false) throw new Error(r.error);
     return r?.result;
   },
@@ -71,11 +81,16 @@ contextBridge.exposeInMainWorld("codexBridge", {
     return r?.result;
   },
   onAgentRuntimeEvent: subscribe("agent-runtime:event"),
+  agentRuntimeSteer: async (request) => {
+    const r = await ipcRenderer.invoke("agent-runtime:steer", request);
+    if (r?.ok === false) throw new Error(r.error);
+    return r?.result === true;
+  },
   agentRuntimeCancel: (runId) => ipcRenderer.invoke("agent-runtime:cancel", { runId }),
   agentRuntimePermissionResponse: (permissionId, optionId) =>
     ipcRenderer.invoke("agent-runtime:permission-response", { permissionId, optionId }),
-  agentRuntimeAuthStatus: async () => {
-    const r = await ipcRenderer.invoke("agent-runtime:auth-status");
+  agentRuntimeAuthStatus: async (check) => {
+    const r = await ipcRenderer.invoke("agent-runtime:auth-status", check);
     if (r && r.ok === false) throw new Error(r.error);
     return r?.result;
   },
@@ -91,6 +106,11 @@ contextBridge.exposeInMainWorld("codexBridge", {
   },
   agentRuntimeProfileLogout: async (runtime) => {
     const r = await ipcRenderer.invoke("agent-runtime:profile-logout", { runtime });
+    if (r && r.ok === false) throw new Error(r.error);
+    return r?.result;
+  },
+  agentRuntimePrepare: async (runtime) => {
+    const r = await ipcRenderer.invoke("agent-runtime:prepare", runtime);
     if (r && r.ok === false) throw new Error(r.error);
     return r?.result;
   },

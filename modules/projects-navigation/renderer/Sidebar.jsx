@@ -573,7 +573,7 @@ function ChatRow({ thread, active, archived = false }) {
   const hoverTimer = useRef(null);
   const running = thread.status?.type === "active";
   const title = thread.name || firstLine(thread.preview) || (external
-    ? t("{provider} Code session", { provider: runtime === "claude" ? "Claude" : "Kimi" }) : t("New chat"));
+    ? t("{provider} session", { provider: runtimeMeta(runtime).label }) : t("New chat"));
   const age = external && shortAge(thread.updatedAt || thread.createdAt);
   const copy = (value, label) => {
     if (!value) return;
@@ -984,7 +984,7 @@ function ProviderDialog({ rows, initialTab, onClose }) {
   const connected = runtimeConnected(authState, tab);
 
   return (
-    <Dialog open title="Providers" onClose={onClose} width={420}>
+    <Dialog open title="Providers" onClose={onClose} width={enabled.length > 3 ? 524 : 420}>
       {/* vendor tabs, with a connection dot on each */}
       <div className="mb-4 flex gap-1 rounded-xl border border-(--border-light) bg-(--surface-under) p-1">
         {enabled.map((m) => (
@@ -1012,7 +1012,7 @@ function ProviderDialog({ rows, initialTab, onClose }) {
       {connected
         ? <ProviderAccount key={tab} runtime={tab} meta={meta} />
         : <ProviderLogin runtime={tab} meta={meta} />}
-      <ProviderVersion agent={tab} rows={rows} />
+      {tab !== "antigravity" && <ProviderVersion agent={tab} rows={rows} />}
     </Dialog>
   );
 }
@@ -1058,10 +1058,12 @@ function ProviderAccount({ runtime, meta }) {
   const kimi = runtime === "kimi";
 
   useEffect(() => {
-    if (kimi && !externalAccount) {
+    if (runtime === "antigravity") {
+      useStore.getState().refreshExternalAccount(runtime);
+    } else if (kimi && !externalAccount) {
       useStore.getState().refreshExternalAccount("kimi");
     }
-  }, [kimi, externalAccount]);
+  }, [runtime]);
 
   if (kimi) {
     return (
@@ -1082,9 +1084,9 @@ function ProviderAccount({ runtime, meta }) {
   const name = codex ? profile?.name || account?.email || t("Codex account") : meta?.label;
   const accountLine = codex
     ? account?.email || t("Signed in")
-    : externalAuth?.claude?.detail === "oauth_token"
+    : externalAuth?.[runtime]?.detail === "oauth_token"
       ? t("OAuth token")
-      : externalAuth?.claude?.detail || t("Signed in");
+      : externalAuth?.[runtime]?.detail || t("Signed in");
   const plan = codex ? planLabel(account?.planType) : null;
 
   return (
@@ -1105,7 +1107,17 @@ function ProviderAccount({ runtime, meta }) {
       </div>
       {codex
         ? <CodexUsage />
-        : <UsageUnavailable label="Claude Code" />}
+        : runtime === "antigravity" && externalAccountLoading
+          ? <span className="text-xs text-(--fg-tertiary)">{t("Checking account…")}</span>
+          : externalAccount?.groups?.length ? externalAccount.groups.map((group) => (
+            <div key={group.name} className="flex flex-col gap-2">
+              <div className="text-[0.8125rem] font-medium">{group.name}</div>
+              {group.buckets.map((bucket) => (
+                <UsageBar key={bucket.id} label={bucket.name} pctLeft={bucket.remaining}
+                  reset={bucket.reset && new Date(bucket.reset).toLocaleString()} />
+              ))}
+            </div>
+          )) : <UsageUnavailable label={meta.label} />}
     </div>
   );
 }

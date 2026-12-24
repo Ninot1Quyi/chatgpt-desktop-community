@@ -63,6 +63,36 @@ function fakeAcpSpawn(handler) {
   return spawnImpl;
 }
 
+test("Kimi injects only on advertised support and returns unconsumed messages for fallback", async () => {
+  let finish;
+  const inputs = [];
+  const ready = Promise.withResolvers();
+  const spawnImpl = fakeAcpSpawn(({ message, respond }) => {
+    const { id, method, params } = message;
+    if (method === "initialize") return respond(id, { _meta: { steering: { supported: true } } });
+    if (method === "session/new") return respond(id, { sessionId: "test" });
+    if (method === "session/prompt") {
+      assert.equal(finish, undefined);
+      finish = () => respond(id, { stopReason: "end_turn" });
+      return;
+    }
+    if (method === "_session/steering") {
+      assert.equal(params.sessionId, "test");
+      inputs.push(params.prompt[0].text);
+      return respond(id, { outcome: inputs.length < 3 ? "injected" : "promptRequired" });
+    }
+    respond(id, {});
+  });
+  const running = runKimiAcp({ prompt: "start" }, { spawnImpl, onSteering: ready.resolve });
+  const steer = await ready.promise;
+  assert.deepEqual(await Promise.all(["a", "b", "late"].map(steer)), [true, true, false]);
+  finish();
+  assert.equal((await running).steerCount, 2);
+  assert.equal(await steer("after"), false);
+  assert.deepEqual(inputs, ["a", "b", "late"]);
+  assert.equal(spawnImpl.calls.length, 1);
+});
+
 test("parses JSON-RPC lines and truncates stderr from the tail", () => {
   assert.deepEqual(parseJsonRpcLine("  {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}  "), {
     jsonrpc: "2.0",
@@ -126,6 +156,7 @@ test("runKimiAcp initializes, creates a session, configures it, and streams upda
     cwd: "/tmp/project",
     env: { TEST_ONLY: "1" },
     spawnImpl,
+    onSteering: () => assert.fail("No steering capability advertised"),
     onUpdate: (update) => {
       assert.equal(promptResolved, false);
       updates.push(update);
@@ -183,11 +214,13 @@ test("runKimiAcp resumes existing sessions and uses plan mode without unavailabl
     prompt: "plan this",
   }, {
     cwd: "/tmp/project",
+    additionalDirectories: ["/tmp/back end"],
     spawnImpl,
   });
 
   assert.equal(result.sessionId, "session_22222222-2222-2222-2222-222222222222");
   assert.equal(seen[1].method, "session/resume");
+  assert.deepEqual(seen[1].params.additionalDirectories, ["/tmp/back end"]);
   assert.equal(seen[1].params.sessionId, "session_22222222-2222-2222-2222-222222222222");
   assert.deepEqual(seen.filter((message) => message.method === "session/set_config_option")
     .map((message) => [message.params.configId, message.params.value]), [
@@ -219,6 +252,7 @@ test("onSpawn cancel cancels the current session after it is known", async () =>
     prompt: "stop",
   }, {
     cwd: "/tmp/project",
+    additionalDirectories: ["/tmp/back end"],
     spawnImpl,
     onSpawn: (child, spawnedController) => {
       assert.equal(typeof child.kill, "function");
@@ -227,6 +261,8 @@ test("onSpawn cancel cancels the current session after it is known", async () =>
   });
 
   assert.equal(result.stopReason, "cancelled");
+  assert.deepEqual(seen.find((message) => message.method === "session/new").params.additionalDirectories,
+    ["/tmp/back end"]);
   const cancel = seen.find((message) => message.method === "session/cancel");
   assert.equal(cancel.params.sessionId, "session_33333333-3333-3333-3333-333333333333");
 });

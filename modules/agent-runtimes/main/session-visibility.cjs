@@ -14,7 +14,10 @@ function transcriptVersion(stat) {
 
 // Head checks and linked sends never need to transfer the entire file over IPC.
 function sessionResult(thread, turns, version, latestOnly) {
-  if (latestOnly) return { thread, version, turnCount: turns.length, turns: turns.slice(-1) };
+  if (latestOnly) {
+    const count = Number.isSafeInteger(latestOnly) && latestOnly > 0 ? latestOnly : 1;
+    return { thread, version, turnCount: turns.length, turns: turns.slice(-count) };
+  }
   return { thread, version, turns };
 }
 

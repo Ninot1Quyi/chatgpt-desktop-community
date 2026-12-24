@@ -82,6 +82,10 @@ test("portable removal rejects unrelated folders, junctions and installed copies
   assert.equal(inspect(folder), "N");
   await fs.copyFile(probe, path.join(folder, name + ".exe"));
   assert.equal(inspect(folder), "Y");
+  await fs.unlink(path.join(resources, "codex-runtime", "runtime-manifest.json"));
+  assert.equal(inspect(folder), "N");
+  await fs.writeFile(path.join(resources, "community-providers.json"), "{}");
+  assert.equal(inspect(folder), "Y");
   const other = path.join(root, "other");
   await fs.rename(folder, other);
   await fs.symlink(other, folder, "junction");

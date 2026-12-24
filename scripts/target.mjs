@@ -120,29 +120,15 @@ async function writeBuildMetadata(mainResult, rendererResult) {
   );
 }
 
-async function prepareRuntime() {
-  await new Promise((resolve, reject) => {
-    const child = spawn(
-      process.execPath,
-      [path.join(repoRoot, "scripts", "prepare-codex-runtime.mjs"), target.runtimeTarget],
-      { cwd: repoRoot, stdio: "inherit" },
-    );
-    child.on("error", reject);
-    child.on("exit", (code) => {
-      if (code === 0) resolve();
-      else reject(new Error(`Runtime preparation failed with exit code ${code}`));
-    });
-  });
-}
-
-function builderConfig() {
+function builderConfig(checksums) {
   const output = `release/${target.id}`;
-  const runtimeSource = `release/codex-runtime-stage/${target.runtimeTarget}/codex-runtime`;
   const common = {
     appId: PRODUCT.appId,
     productName: PRODUCT.productName,
     asar: true,
-    electronDownload: { version: "37.10.3" },
+    // Use the checksum list from the locked Electron dependency. Repacking
+    // can then verify a cached archive without fetching SHASUMS again.
+    electronDownload: { force: false, checksums },
     directories: { output },
     files: [
       "dist-main/**",
@@ -150,7 +136,7 @@ function builderConfig() {
       "assets/**",
       "package.json",
     ],
-    extraResources: [{ from: runtimeSource, to: "codex-runtime" }],
+    extraResources: [{ from: "modules/agent-runtimes/providers.json", to: "community-providers.json" }],
     extraMetadata: {
       name: PRODUCT.packageName,
       productName: PRODUCT.productName,
@@ -172,8 +158,10 @@ function builderConfig() {
 }
 
 async function packageApplication() {
-  await prepareRuntime();
   await buildApplication();
+  const checksums = JSON.parse(await fs.readFile(
+    path.join(repoRoot, "node_modules", "electron", "checksums.json"), "utf8",
+  ));
   const platform = Platform[distribution.builderPlatform];
   const arch = Arch[target.arch];
   await buildElectron({
@@ -181,7 +169,7 @@ async function packageApplication() {
       distribution.builderTargets,
       arch,
     ),
-    config: builderConfig(),
+    config: builderConfig(checksums),
     publish: "never",
   });
   await distribution.finalizeArtifacts({

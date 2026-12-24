@@ -4,7 +4,7 @@ const { randomUUID } = require("node:crypto");
 const { execFile } = require("node:child_process");
 const { downloadRuntime } = require("./runtime-download.cjs");
 const { promisify } = require("node:util");
-const { CODEX_RUNTIME_SPECS } = require("./codex-release.cjs");
+const { CODEX_RUNTIME_SPECS, CODEX_RELEASE_API, codexReleaseManifestFromPayload } = require("./codex-release.cjs");
 
 const execute = promisify(execFile);
 const STABLE = /^\d+\.\d+\.\d+$/;
@@ -25,8 +25,8 @@ async function binaryVersion(binary, timeout = 8000) {
   return version;
 }
 
-// The packaged executable stays intact. A verified update is selected only at
-// the next app start, and an explicit developer override always takes priority.
+// Explicit updates take effect on restart. Only a missing first install can
+// be activated immediately, before an app-server has started.
 function createManagedCodex({ directory, host, fetchImpl, probe = binaryVersion, pinned = false }) {
   const { codexPackageKey: key, tarBinary } = host;
   const spec = CODEX_RUNTIME_SPECS[key];
@@ -35,12 +35,15 @@ function createManagedCodex({ directory, host, fetchImpl, probe = binaryVersion,
   let selected;
   let fallback;
   let pending;
+  let preparing;
 
   function choose(original) {
     fallback = original;
     if (pinned || !spec) return original;
     try {
-      const { version } = JSON.parse(fs.readFileSync(pointer, "utf8"));
+      const { version, automatic } = JSON.parse(fs.readFileSync(pointer, "utf8"));
+      // A CLI installed by the user later supersedes our first-use fallback.
+      if (automatic && original !== "codex") return original;
       if (typeof version !== "string" || !STABLE.test(version)) return original;
       const folder = path.join(root, version);
       const binary = path.join(folder, spec.entrypoint);
@@ -59,7 +62,7 @@ function createManagedCodex({ directory, host, fetchImpl, probe = binaryVersion,
     }
   }
 
-  async function stage(release, progress = () => {}) {
+  async function stage(release, progress = () => {}, automatic = false) {
     if (pinned || !spec || !STABLE.test(release.version)) throw new Error("Invalid Codex installation");
     const asset = release.runtimes[key];
     progress({ step: "prepare" });
@@ -88,7 +91,7 @@ function createManagedCodex({ directory, host, fetchImpl, probe = binaryVersion,
       }
       await fs.promises.rename(folder, destination);
       const marker = path.join(work, randomUUID());
-      await fs.promises.writeFile(marker, JSON.stringify({ version: release.version }));
+      await fs.promises.writeFile(marker, JSON.stringify({ version: release.version, automatic }));
       await fs.promises.rename(marker, pointer);
       pending = release.version;
       await fs.promises.unlink(archive).catch(() => {});
@@ -97,8 +100,28 @@ function createManagedCodex({ directory, host, fetchImpl, probe = binaryVersion,
     }
   }
 
+  async function installMissing() {
+    if (pinned || !spec) throw new Error("Check CODEX_CLI_PATH or install Codex locally");
+    const response = await fetchImpl(CODEX_RELEASE_API, { signal: AbortSignal.timeout(12000), cache: "no-store" });
+    if (!response.ok) throw new Error("Codex release unavailable");
+    await stage(codexReleaseManifestFromPayload(await response.json()), undefined, true);
+    pending = undefined;
+    const binary = choose("codex");
+    if (!selected) throw new Error("Could not activate Codex");
+    return binary;
+  }
+
+  function ensure(original) {
+    if (selected) return Promise.resolve(selected);
+    if (original !== "codex") return Promise.resolve(original);
+    if (!fallback) choose(original);
+    if (selected) return Promise.resolve(selected);
+    preparing ??= installMissing().finally(() => { preparing = null; });
+    return preparing;
+  }
+
   return {
-    choose, stage,
+    choose, stage, ensure,
     get pending() { return pending; },
     get selected() { return selected; },
     get fallback() { return fallback; },

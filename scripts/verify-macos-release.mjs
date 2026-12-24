@@ -5,16 +5,6 @@ import process from "node:process";
 import { fileURLToPath } from "node:url";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const runtimeBinaries = [
-  "darwin-arm64/bin/codex",
-  "darwin-arm64/bin/codex-code-mode-host",
-  "darwin-arm64/codex-path/rg",
-  "darwin-arm64/codex-resources/zsh/bin/zsh",
-  "darwin-x64/bin/codex",
-  "darwin-x64/bin/codex-code-mode-host",
-  "darwin-x64/codex-path/rg",
-  "darwin-x64/codex-resources/zsh/bin/zsh",
-];
 
 function targetFromArguments(arguments_) {
   const value = arguments_.find((argument) => argument.startsWith("--target="));
@@ -55,13 +45,6 @@ function exactlyOne(directory, predicate, description) {
   return matches[0];
 }
 
-function verifySignedBinary(binaryPath) {
-  if (!fs.existsSync(binaryPath)) {
-    throw new Error(`Missing packaged runtime binary: ${binaryPath}`);
-  }
-  run("codesign", ["--verify", "--strict", "--verbose=2", binaryPath]);
-}
-
 function verifyApplication(appPath) {
   run("codesign", ["--verify", "--deep", "--strict", "--verbose=2", appPath]);
   const signature = run("codesign", ["-dv", "--verbose=4", appPath]);
@@ -99,10 +82,8 @@ function verifyMacosRelease() {
   verifyApplication(helper);
   run("unzip", ["-tq", exactlyOne(tools, (entry) => entry.endsWith(".zip"), "uninstaller ZIP")]);
 
-  for (const binary of runtimeBinaries) {
-    verifySignedBinary(
-      path.join(appPath, "Contents", "Resources", "codex-runtime", binary),
-    );
+  if (fs.existsSync(path.join(appPath, "Contents", "Resources", "codex-runtime"))) {
+    throw new Error("The application must not bundle Codex");
   }
 
   exactlyOne(
@@ -123,7 +104,7 @@ function verifyMacosRelease() {
 
   console.log(
     "Verified Developer ID signature, hardened runtime, notarization ticket, "
-    + "runtime binary signatures, and macOS update artifacts.",
+    + "uninstaller, and macOS update artifacts.",
   );
 }
 

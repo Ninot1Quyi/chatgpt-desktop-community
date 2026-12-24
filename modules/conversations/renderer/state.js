@@ -7,6 +7,8 @@ export {
   readHandoffs,
 } from "./handoff.mjs";
 export { boundary, preparePull, turnStamp } from "./pull.mjs";
+export { watchHistoryCache } from "./history-cache.mjs";
+export { createSteeringSlice, externalPrompt, messageInput, validateSteeredTurns } from "./steering.mjs";
 
 export function createConversationState(readPreference) {
   return {
@@ -102,9 +104,31 @@ export function reconcileExternalTurns(parsedTurns, localTurns, localTurnId) {
   const parsedOutput = parsedItems.filter((item) => item.type !== "userMessage");
   const parsedUserItems = parsedItems.filter((item) => item.type === "userMessage");
   const streamedUserItems = (streamedTurn.items || []).filter((item) => item.type === "userMessage");
+  if (streamedUserItems.length > 1) {
+    // A single run can span multiple persisted user turns. Keep their order
+    // and replace only the first prompt (it can contain private pull data).
+    const start = Math.min(local.indexOf(streamedTurn), currentIndex);
+    const first = result[start];
+    const items = [...first.items];
+    const index = items.findIndex((item) => item.type === "userMessage");
+    if (index !== -1) items[index] = streamedUserItems[0];
+    result[start] = { ...first, id: streamedTurn.id, items };
+    if (start === currentIndex && parsedUserItems.length <= 1) {
+      const live = streamedTurn.items.map(({ steerPrompt, ...item }) => item);
+      const final = parsedOutput.at(-1);
+      if (final?.type === "agentMessage" && live.at(-1)?.text !== final.text) live.push(final);
+      result[start].items = live;
+    }
+    return result;
+  }
   const compatibleParsedOutput = parsedOutput.length === streamedOutput.length
     && parsedOutput.every((item, index) => item.type === streamedOutput[index]?.type);
-  const reconciledOutput = streamedOutput.length === 0
+  // A tool-only preview or a different grouping of ACP chunks must not
+  // displace the final message returned by the runtime.
+  const authoritative = (parsedOutput.length > 0 && streamedTurn.runtime === "claude")
+    || (streamedTurn.runtime === "antigravity" && !compatibleParsedOutput
+      && parsedOutput.findLast((item) => item.type !== "reasoning")?.type === "agentMessage");
+  const reconciledOutput = streamedOutput.length === 0 || authoritative
     ? parsedOutput
     : compatibleParsedOutput
     ? parsedOutput.map((item, index) => ({
@@ -115,7 +139,7 @@ export function reconcileExternalTurns(parsedTurns, localTurns, localTurnId) {
   result[currentIndex] = {
     ...current,
     id: streamedTurn.id,
-    status: "completed",
+    status: current.status === "failed" || current.status === "interrupted" ? current.status : "completed",
     items: [
       ...(streamedUserItems.length ? streamedUserItems : parsedUserItems),
       ...reconciledOutput,

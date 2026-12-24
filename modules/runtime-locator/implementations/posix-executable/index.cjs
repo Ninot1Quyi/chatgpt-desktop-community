@@ -40,6 +40,10 @@ function resolveCodexBinary({
     "codex",
   ));
 
+  candidates.push("/opt/homebrew/bin/codex", "/usr/local/bin/codex", "/Applications/Codex.app/Contents/Resources/codex");
+  for (const dir of (env.PATH || "").split(":")) {
+    if (path.posix.isAbsolute(dir)) candidates.push(path.posix.join(dir, "codex"));
+  }
   const binary = candidates.find((candidate) => existsSync(candidate)) || "codex";
   return { binary, candidates: [...candidates, "PATH: codex"] };
 }

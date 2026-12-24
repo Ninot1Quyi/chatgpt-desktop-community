@@ -37,6 +37,7 @@ const {
 const {
   registerAgentRuntimeHandlers,
   createManagedCodex,
+  withCodexWorkspace,
 } = require("@modules/agent-runtimes");
 const { registerRolloutActivity } = require("./rollout-activity");
 const { initUpdater } = require("@modules/updater");
@@ -154,12 +155,28 @@ class AppServerBridge {
     this.restartSoon();
   }
 
+  async prepare() {
+    if (!this.proc) {
+      await managedCodex.ensure(this.resolveBinary());
+      if (app.isQuitting) throw new Error("Application closing");
+      this.start();
+    }
+    if (this.status === "starting") await this.initialized;
+    if (this.status !== "ready") throw new Error(this.lastError || "Codex unavailable");
+  }
+
   start() {
     if (this.proc) return;
+    const bin = this.resolveBinary();
+    if (bin === "codex") {
+      this.status = "offline";
+      this.binary = null;
+      this.broadcastStatus();
+      return;
+    }
     this.status = "starting";
     this.lastError = null;
     this.broadcastStatus();
-    const bin = this.resolveBinary();
     this.binary = bin;
     const args = [
       "-c",
@@ -224,6 +241,8 @@ class AppServerBridge {
   }
 
   handshake() {
+    const ready = Promise.withResolvers();
+    this.initialized = ready.promise;
     const id = "__codex_initialize__";
     this.sendRaw({
       id,
@@ -250,11 +269,13 @@ class AppServerBridge {
         this.codexHome = result?.codexHome || null;
         this.userAgent = result?.userAgent || null;
         this.status = "ready";
+        ready.resolve();
         this.lastError = null;
         console.log(`[bridge] ready. codexHome=${this.codexHome}`);
         this.broadcastStatus();
       },
       reject: (err) => {
+        ready.resolve();
         clearTimeout(timer);
         console.error("[bridge] initialize failed:", err.message);
         if (managedCodex.selected) this.killProcess();
@@ -619,7 +640,7 @@ function createMainWindow(query) {
     const u = new URL(process.env.ELECTRON_RENDERER_URL);
     if (query?.threadId) u.searchParams.set("thread", query.threadId);
     win.loadURL(u.toString());
-    if (!query?.threadId) win.webContents.openDevTools({ mode: "detach" });
+    if (!query?.threadId && process.env.COMMUNITY_DEVTOOLS === "1") win.webContents.openDevTools({ mode: "detach" });
   } else {
     win.loadFile(path.join(__dirname, "..", "dist-renderer", "index.html"), {
       query: query?.threadId ? { thread: query.threadId } : undefined,
@@ -647,12 +668,14 @@ registerChatHistory({
   userDataPath: app.getPath("userData"),
 });
 
-registerGlobalStateHandlers({
+const projectWorkspace = registerGlobalStateHandlers({
   broadcast: (channel, payload) => bridge.broadcast(channel, payload),
   fs,
   homePath: app.getPath("home"),
   ipcMain,
+  preferences,
 });
+app.once("before-quit", projectWorkspace.dispose);
 
 // ---------------------------------------------------------------------------
 // IPC
@@ -669,6 +692,7 @@ function rememberCodexModels(result) {
 
 ipcMain.handle("rpc:request", async (_e, { method, params }) => {
   try {
+    if (method === "account/login/start") await bridge.prepare();
     if (method === "thread/start" || method === "turn/start") {
       if (!codexModelIds.size) {
         rememberCodexModels(await bridge.request("model/list", { limit: 100 }));
@@ -682,6 +706,7 @@ ipcMain.handle("rpc:request", async (_e, { method, params }) => {
           throw new Error(`Model "${model}" does not belong to the Codex runtime`);
         }
       }
+      params = withCodexWorkspace(params, await projectWorkspace.additionalDirectories(params?.cwd));
     }
     const result = method === "account/rateLimits/read"
       ? await readCodexRateLimits()
@@ -742,16 +767,22 @@ ipcMain.handle("app:info", () => ({
   hostname: os.hostname().split(".")[0],
   theme: nativeTheme.shouldUseDarkColors ? "dark" : "light",
 }));
-registerAgentRuntimeHandlers({
+const runtimeProviders = registerAgentRuntimeHandlers({
   app,
   BrowserWindow,
   preferences,
+  additionalDirectories: projectWorkspace.additionalDirectories,
   host: agentRuntimeHost,
+  prepareCodex: () => bridge.prepare(),
+  downloadFetch: fetchCodexPackage,
   ipcMain,
   session,
   updates: {
     managed: managedCodex,
-    codexBinary: () => bridge.binary || bridge.resolveBinary(),
+    codexBinary: () => {
+      const binary = bridge.binary || bridge.resolveBinary();
+      return binary === "codex" ? null : binary;
+    },
     codexBusy: () => bridge.activeTurns.size > 0 || [...bridge.pending.values()].some((p) => p.method === "turn/start"),
     publish: (status) => bridge.broadcast("provider:changed", status),
     fetchImpl: globalThis.fetch,
@@ -898,7 +929,8 @@ app.whenReady().then(() => {
   });
 
   diagnostics.log("info", "app-server", "starting");
-  bridge.start();
+  if (runtimeProviders.enabled("codex")) bridge.start();
+  else bridge.status = "offline";
   initUpdater({ broadcast: (channel, payload) => bridge.broadcast(channel, payload) });
   createMainWindow();
   const { globalShortcut } = require("electron");

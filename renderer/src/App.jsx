@@ -2,11 +2,12 @@ import React, { useEffect, useState } from "react";
 import DesktopShell from "@modules/desktop-shell";
 import { COMMANDS, bindingsFor, matchAccel } from "@modules/shortcuts";
 import { hasChatProviders, mostRecentThreadId } from "@modules/projects-navigation/state";
+import { watchHistoryCache } from "@modules/conversations/state";
 import * as api from "./api.js";
 import { useStore, runtimeConnected, selectAgentTheme } from "./store.js";
 import { cx } from "./lib/cx.js";
 import { panelHook } from "./lib/panelHook.js";
-import { pollWhileVisible } from "./lib/visibility.mjs";
+import { pollWhileVisible, refreshOnFocus } from "./lib/visibility.mjs";
 import {
   EXTERNAL_RUNTIMES,
   RUNTIMES,
@@ -48,28 +49,22 @@ export default function App() {
 
   useEffect(() => {
     init();
+    return watchHistoryCache(useStore, document);
   }, []);
 
   // A different client can archive or delete a session while we are away.
   // Refresh on returning to this window without polling in the background.
   useEffect(() => {
     if (status !== "ready" || !accountChecked || !anyConnected) return;
-    let timer;
-    const refresh = () => {
-      clearTimeout(timer);
-      timer = setTimeout(() => {
-        const state = useStore.getState();
-        for (const runtime of RUNTIME_IDS) {
-          if (state.providers[runtime] !== "enabled") continue;
-          if (runtime !== "codex" || runtimeConnected(state, runtime)) state.refreshHistory(runtime);
+    return refreshOnFocus(() => {
+      const state = useStore.getState();
+      for (const runtime of RUNTIME_IDS) {
+        if (state.providers[runtime] !== "enabled") continue;
+        if (runtime !== "codex" || runtimeConnected(state, runtime)) {
+          state.refreshHistory(runtime, { background: true });
         }
-      }, 180);
-    };
-    window.addEventListener("focus", refresh);
-    return () => {
-      window.removeEventListener("focus", refresh);
-      clearTimeout(timer);
-    };
+      }
+    }, 10000);
   }, [status, accountChecked, anyConnected]);
 
   useEffect(() => {
@@ -352,6 +347,7 @@ function AuthScreen() {
 
 function AuthVendorRow({ meta }) {
   const t = useT();
+  const preparing = useStore((state) => state.preparingAgents?.[meta.id]);
   const connected = useStore((state) => runtimeConnected(state, meta.id));
   const loginStatus = useStore((state) => state.loginStatus);
   const startLogin = useStore((state) => state.startChatgptLogin);
@@ -391,10 +387,10 @@ function AuthVendorRow({ meta }) {
       ) : (
         <button
           className="flex h-7 shrink-0 items-center rounded-lg bg-(--fg) px-3 text-[0.75rem] font-medium text-(--surface) disabled:opacity-60"
-          disabled={waiting}
+          disabled={waiting || preparing}
           onClick={() => (codex ? startLogin() : startExternalLogin(meta.id))}
         >
-          {codex ? label : t("Connect")}
+          {codex ? label : preparing ? t("Starting…") : t("Connect")}
         </button>
       )}
       {!connected && codex && loginStatus === "waiting" && (

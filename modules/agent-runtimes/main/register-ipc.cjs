@@ -1,10 +1,13 @@
 const crypto = require("node:crypto");
+const { listAntigravitySessions, readAntigravitySession } = require("./antigravity.cjs");
 const registry = require("../providers.json");
 const { createManagedCodex } = require("./managed-codex.cjs");
 const { createProviderUpdates } = require("./provider-updates.cjs");
+const { createLocalRuntimes } = require("./local-runtimes.cjs");
 
 const {
   createKimiWebProfileService,
+  getAntigravityAccount,
   getClaudeConfigDir,
   getExternalAuthStatus,
   getKimiAccount,
@@ -32,15 +35,36 @@ function resultOrError(operation) {
     }));
 }
 
+function withCodexWorkspace(params, directories) {
+  if (!params?.cwd || (!directories.length && !params.threadId)) return params;
+  // Codex remembers runtimeWorkspaceRoots across turns. Send the primary
+  // directory alone after unlinking, including when continuing a handoff.
+  const next = { ...params, runtimeWorkspaceRoots: [params.cwd, ...directories] };
+  const policy = params.sandboxPolicy;
+  if (directories.length && policy?.type === "workspaceWrite") {
+    next.sandboxPolicy = {
+      ...policy,
+      writableRoots: [...new Set([...(policy.writableRoots || []), ...directories])],
+    };
+  }
+  return next;
+}
+
 function registerAgentRuntimeHandlers({
   app,
   BrowserWindow,
-  host,
+  additionalDirectories,
+  host: platformHost,
   ipcMain,
   preferences,
+  prepareCodex,
+  downloadFetch,
   session,
   updates,
 }) {
+  const { host, ensure } = createLocalRuntimes({
+    directory: app.getPath("userData"), platformHost, fetchImpl: downloadFetch,
+  });
   let settings;
   const enabled = (id) => Object.hasOwn(registry, id) && (
     ["enabled", "disabled", "removed"].includes(settings?.[id])
@@ -75,21 +99,31 @@ function registerAgentRuntimeHandlers({
       const configDir = getKimiConfigDir(app.getPath("home"));
       return readKimiSession({ configDir, sessionId, ifVersion, latestOnly: !!ifVersion });
     }));
-  ipcMain.handle("agent-runtime:catalog", (_event, refresh) => resultOrError(() =>
+  function antigravityOptions() {
+    if (!enabled("antigravity")) throw new Error("Provider disabled");
+    const cwd = app.getPath("home");
+    return { cwd, binary: host.resolveAntigravityBinary(cwd, process.env) };
+  }
+  ipcMain.handle("antigravity-history:list", () =>
+    resultOrError(() => listAntigravitySessions(antigravityOptions())));
+  ipcMain.handle("antigravity-history:read", (_event, { sessionId, ifVersion } = {}) =>
+    resultOrError(() => readAntigravitySession(antigravityOptions(), sessionId, ifVersion)));
+  ipcMain.handle("agent-runtime:catalog", (_event, refresh, requested) => resultOrError(() =>
     getRuntimeCatalog({
-      providers: external(),
+      providers: external().filter((id) => !Array.isArray(requested) || requested.includes(id)),
       refresh: refresh === true,
       homePath: app.getPath("home"),
       host,
     })));
-  ipcMain.handle("agent-runtime:auth-status", () => resultOrError(() =>
+  ipcMain.handle("agent-runtime:auth-status", (_event, check) => resultOrError(() =>
     getExternalAuthStatus({
-      providers: external(),
+      providers: check && Object.hasOwn(registry, check) ? [check] : external(),
       homePath: app.getPath("home"),
       host,
     })));
   ipcMain.handle("agent-runtime:account", (_event, { runtime, refresh } = {}) =>
     resultOrError(() => {
+      if (runtime === "antigravity" && enabled(runtime)) return getAntigravityAccount(app.getPath("home"), host);
       if (runtime !== "kimi") throw new Error(`Account details are not available for "${runtime || "unknown"}"`);
       return getKimiAccount({
         homePath: app.getPath("home"),
@@ -113,11 +147,17 @@ function registerAgentRuntimeHandlers({
       }
       return kimiWebProfile.logout();
     }));
+  ipcMain.handle("agent-runtime:prepare", (_event, runtime) => resultOrError(async () => {
+    if (runtime === "codex") await prepareCodex();
+    else await ensure(runtime, app.getPath("home"));
+    return true;
+  }));
   ipcMain.handle("agent-runtime:login", (_event, { runtime } = {}) =>
-    resultOrError(() => startExternalLogin(String(runtime || ""), {
-      homePath: app.getPath("home"),
-      host,
-    })));
+    resultOrError(async () => {
+      const homePath = app.getPath("home");
+      await ensure(runtime, homePath);
+      return startExternalLogin(runtime, { homePath, host });
+    }));
   ipcMain.handle("agent-runtime:plugin-targets", (_event, { plugin } = {}) =>
     resultOrError(() => getPluginInstallTargets({
       enabled,
@@ -141,12 +181,11 @@ function registerAgentRuntimeHandlers({
   );
 
   const externalRuns = new Map();
-  const sending = new Map();
   const providers = createProviderUpdates({
     homePath: app.getPath("home"), directory: app.getPath("userData"), host,
     enabled,
     ...updates,
-    busy: (agent) => agent === "codex" ? updates.codexBusy() : [...sending.values()].includes(agent),
+    busy: (agent) => agent === "codex" ? updates.codexBusy() : [...externalRuns.values()].some((run) => run.runtime === agent),
   });
   ipcMain.handle("provider:status", () => providers.status());
   ipcMain.handle("provider:check", () => providers.check(true));
@@ -191,13 +230,24 @@ function registerAgentRuntimeHandlers({
       settlePermission(permissionId, { outcome: { outcome: "cancelled" } });
     }
   };
+  ipcMain.handle("agent-runtime:steer", (event, { runId, runtime, prompt } = {}) =>
+    resultOrError(async () => {
+      const active = externalRuns.get(runId);
+      if (!active?.steer || active.sender !== event.sender || active.runtime !== runtime
+        || active.cancelled || !enabled(runtime)) return false;
+      if (typeof prompt !== "string" || !prompt.trim() || prompt.length > 1024 * 1024) {
+        throw new Error("Invalid runtime prompt");
+      }
+      return active.steer(prompt);
+    }));
   ipcMain.handle("agent-runtime:send", (event, request = {}) =>
     resultOrError(async () => {
       const runId = String(request.runId || "");
       if (!enabled(request.runtime)) throw new Error("Provider disabled");
       if (providers.isInstalling(request.runtime)) throw new Error("Agent update in progress");
-      if (sending.has(runId)) throw new Error("Duplicate runtime request");
-      sending.set(runId, request.runtime);
+      if (externalRuns.has(runId)) throw new Error("Duplicate runtime request");
+      const active = { runtime: request.runtime, sender: event.sender };
+      externalRuns.set(runId, active);
       try {
         if (!/^[0-9a-f-]{36}$/i.test(runId)) {
           throw new Error("Invalid runtime request ID");
@@ -209,11 +259,22 @@ function registerAgentRuntimeHandlers({
           throw new Error("Invalid runtime prompt");
         }
         const homePath = app.getPath("home");
+        await ensure(request.runtime, homePath);
+        if (active.cancelled || event.sender.isDestroyed?.() || !enabled(request.runtime)) throw new Error("Run cancelled");
         const result = await runExternalAgent(request, {
           homePath,
           host,
+          additionalDirectories,
           onSpawn: (child, controller) => {
-            externalRuns.set(runId, { child, controller });
+            Object.assign(active, { child, controller });
+            if (active.cancelled) child.kill();
+          },
+          onSteering: (steer) => {
+            if (active.cancelled || event.sender.isDestroyed?.()) return;
+            active.steer = steer;
+            event.sender.send("agent-runtime:event", {
+              runId, runtime: request.runtime, steering: !!steer,
+            });
           },
           onUpdate: (payload) => {
             if (event.sender.isDestroyed?.()) return;
@@ -256,19 +317,22 @@ function registerAgentRuntimeHandlers({
             }
           }),
         });
-        return result.runtime === "claude"
-          ? readClaudeSession({
+        if (result.runtime === "antigravity") return result;
+        // Some CLIs persist each steering message as a separate native turn.
+        const limit = request.latestOnly ? 1 + (result.steerCount || 0) : false;
+        const history = result.runtime === "claude"
+          ? await readClaudeSession({
             configDir: getClaudeConfigDir(homePath),
             sessionId: result.sessionId,
-            latestOnly: request.latestOnly === true,
+            latestOnly: limit,
           })
-          : readKimiSession({
+          : await readKimiSession({
             configDir: getKimiConfigDir(homePath),
             sessionId: result.sessionId,
-            latestOnly: request.latestOnly === true,
+            latestOnly: limit,
           });
+        return { ...history, steerCount: result.steerCount };
       } finally {
-        sending.delete(runId);
         cancelPermissionsForRun(runId);
         externalRuns.delete(runId);
       }
@@ -286,10 +350,12 @@ function registerAgentRuntimeHandlers({
       : { outcome: { outcome: "cancelled" } });
     return true;
   });
-  ipcMain.handle("agent-runtime:cancel", async (_event, { runId } = {}) => {
+  ipcMain.handle("agent-runtime:cancel", async (event, { runId } = {}) => {
     const id = String(runId || "");
     const active = externalRuns.get(id);
-    if (!active) return false;
+    if (!active || active.sender !== event.sender) return false;
+    active.cancelled = true;
+    if (!active.child) return true;
     cancelPermissionsForRun(id);
     if (typeof active.controller?.cancel === "function") {
       await active.controller.cancel();
@@ -298,6 +364,7 @@ function registerAgentRuntimeHandlers({
     active.child.kill();
     return true;
   });
+  return { enabled };
 }
 
-module.exports = { registerAgentRuntimeHandlers, createManagedCodex };
+module.exports = { registerAgentRuntimeHandlers, createManagedCodex, withCodexWorkspace };

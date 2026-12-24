@@ -87,9 +87,11 @@ function waitForExit(child, timeoutMs = EXIT_GRACE_MS) {
   });
 }
 
-class KimiAcpClient {
+class AcpClient {
   constructor({
+    label = "Kimi",
     binary = DEFAULT_BINARY,
+    acpArgs = [],
     cwd,
     env = process.env,
     spawnImpl = spawn,
@@ -97,7 +99,9 @@ class KimiAcpClient {
     onPermissionRequest,
     permission = "ask",
   } = {}) {
+    this.label = label;
     this.binary = binary;
+    this.acpArgs = acpArgs;
     this.cwd = cwd;
     this.env = env;
     this.spawnImpl = spawnImpl;
@@ -115,7 +119,7 @@ class KimiAcpClient {
 
   start() {
     if (this.child) return this.child;
-    this.child = this.spawnImpl(this.binary, ["acp"], {
+    this.child = this.spawnImpl(this.binary, ["acp", ...this.acpArgs], {
       cwd: this.cwd,
       windowsHide: true,
       stdio: ["pipe", "pipe", "pipe"],
@@ -128,6 +132,7 @@ class KimiAcpClient {
         ...this.env,
       },
     });
+    this.child.stdin?.on?.("error", (error) => this.rejectAll(error));
     this.child.stdout?.setEncoding?.("utf8");
     this.child.stderr?.setEncoding?.("utf8");
     this.child.stdout?.on("data", (chunk) => this.handleStdout(chunk));
@@ -137,16 +142,16 @@ class KimiAcpClient {
     this.child.once("error", (error) => this.rejectAll(errorWithStderr(error.message, this.stderr)));
     this.child.once("exit", (code, signal) => {
       const label = signal ? `signal ${signal}` : `code ${code}`;
-      this.exitError = errorWithStderr(`Kimi ACP exited before completing pending requests (${label})`, this.stderr);
+      this.exitError = errorWithStderr(`${this.label} ACP exited before completing pending requests (${label})`, this.stderr);
       if (this.pending.size > 0) this.rejectAll(this.exitError);
     });
     return this.child;
   }
 
   request(method, params = {}) {
-    if (!this.child) throw new Error("Kimi ACP client has not been started");
+    if (!this.child) throw new Error(`${this.label} ACP client has not been started`);
     if (childExited(this.child)) {
-      return Promise.reject(this.exitError || errorWithStderr("Kimi ACP process is not running", this.stderr));
+      return Promise.reject(this.exitError || errorWithStderr(`${this.label} ACP process is not running`, this.stderr));
     }
     const id = this.nextId++;
     const message = { jsonrpc: "2.0", id, method, params };
@@ -171,7 +176,7 @@ class KimiAcpClient {
 
   write(message) {
     if (!this.child?.stdin?.writable) {
-      throw errorWithStderr("Kimi ACP stdin is not writable", this.stderr);
+      throw errorWithStderr(`${this.label} ACP stdin is not writable`, this.stderr);
     }
     this.child.stdin.write(`${JSON.stringify(message)}\n`, "utf8");
   }
@@ -185,7 +190,7 @@ class KimiAcpClient {
       try {
         message = parseJsonRpcLine(line);
       } catch (error) {
-        this.rejectAll(errorWithStderr(`Invalid Kimi ACP JSON-RPC message: ${error.message}`, this.stderr));
+        this.rejectAll(errorWithStderr(`Invalid ${this.label} ACP JSON-RPC message: ${error.message}`, this.stderr));
         continue;
       }
       if (message) this.handleMessage(message);
@@ -303,6 +308,38 @@ class KimiAcpClient {
     });
   }
 
+  // Some ACP providers keep the steering RPC open until the turn ends.
+  // Dispatch independently so a second correction never waits for the first.
+  async promptWithSteering(sessionId, text, onSteering, inject) {
+    const primary = this.prompt(sessionId, text);
+    if (!onSteering) return primary;
+    const pending = new Set();
+    let accepting = true;
+    let steerCount = 0;
+    const steer = async (message) => {
+      if (!accepting) return false;
+      const request = inject(message);
+      pending.add(request);
+      try {
+        if (!await request) return false;
+        steerCount++;
+        return true;
+      } finally {
+        pending.delete(request);
+      }
+    };
+    onSteering(steer);
+    let result;
+    try {
+      result = await primary;
+    } finally {
+      accepting = false;
+      onSteering(null);
+    }
+    await Promise.allSettled(pending);
+    return { ...result, steerCount };
+  }
+
   cancel(sessionId = this.sessionId) {
     if (sessionId && this.child?.stdin?.writable) {
       this.notify("session/cancel", { sessionId });
@@ -325,13 +362,15 @@ class KimiAcpClient {
 async function runKimiAcp(request, {
   binary = DEFAULT_BINARY,
   cwd = request?.cwd || process.cwd(),
+  additionalDirectories = [],
   env = process.env,
   spawnImpl = spawn,
   onSpawn,
+  onSteering,
   onUpdate,
   onPermissionRequest,
 } = {}) {
-  const client = new KimiAcpClient({
+  const client = new AcpClient({
     binary,
     cwd,
     env,
@@ -344,10 +383,10 @@ async function runKimiAcp(request, {
   onSpawn?.(child, { cancel: () => client.cancel() });
 
   try {
-    await client.initialize();
+    const capabilities = await client.initialize();
     const session = request?.sessionId
-      ? await client.resumeSession({ sessionId: request.sessionId, cwd })
-      : await client.createSession({ cwd });
+      ? await client.resumeSession({ sessionId: request.sessionId, cwd, additionalDirectories })
+      : await client.createSession({ cwd, additionalDirectories });
     const sessionId = request?.sessionId || session.sessionId;
     if (!sessionId) throw new Error("Kimi ACP did not return a session ID");
 
@@ -361,9 +400,20 @@ async function runKimiAcp(request, {
       await client.setConfigOption(sessionId, "thinking", "on");
     }
 
-    const promptResult = await client.prompt(sessionId, request?.prompt);
+    const { stopReason, steerCount } = await client.promptWithSteering(
+      sessionId, request?.prompt,
+      capabilities?._meta?.steering?.supported === true ? onSteering : null,
+      async (text) => {
+        const response = await client.request("_session/steering", {
+          sessionId, prompt: [{ type: "text", text }],
+        });
+        if (response?.outcome === "promptRequired") return false;
+        if (response?.outcome !== "injected") throw new Error("Unexpected Kimi steering response");
+        return true;
+      },
+    );
     await client.close();
-    return { sessionId, stopReason: promptResult.stopReason || null };
+    return { sessionId, stopReason: stopReason || null, ...(steerCount && { steerCount }) };
   } catch (error) {
     if (!childExited(child)) child.kill();
     throw errorWithStderr(error.message, client.stderr);
@@ -371,7 +421,8 @@ async function runKimiAcp(request, {
 }
 
 module.exports = {
-  KimiAcpClient,
+  AcpClient,
+  KimiAcpClient: AcpClient,
   choosePermissionOption,
   isThinkingConfigAvailable,
   kimiMode,

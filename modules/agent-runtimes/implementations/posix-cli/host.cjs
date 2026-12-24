@@ -7,28 +7,32 @@ function firstExisting(candidates) {
   return candidates.find((candidate) => candidate && fs.existsSync(candidate)) || null;
 }
 
-function executableCandidates(homePath, envPath, executable) {
+function executableCandidates(homePath, env, executable) {
   return [
-    envPath,
     path.join(homePath, ".local", "bin", executable),
     path.join("/opt", "homebrew", "bin", executable),
     path.join("/usr", "local", "bin", executable),
+    ...(env.PATH || "").split(":").filter(path.posix.isAbsolute).map((dir) => path.posix.join(dir, executable)),
   ];
 }
 
 function resolveClaudeBinary(homePath, env = process.env) {
-  return firstExisting(executableCandidates(
-    homePath,
-    env.CLAUDE_CLI_PATH,
-    "claude",
-  ));
+  return firstExisting([env.CLAUDE_CLI_PATH, ...executableCandidates(homePath, env, "claude")]);
+}
+
+function resolveAntigravityBinary(homePath, env = process.env, userDataPath) {
+  return firstExisting([
+    env.ANTIGRAVITY_CLI_PATH,
+    ...executableCandidates(homePath, env, "agy"),
+    userDataPath && path.join(userDataPath, "agent-runtimes", "antigravity", "agy"),
+  ]);
 }
 
 function resolveKimiBinary(homePath, env = process.env) {
   return firstExisting([
     env.KIMI_CLI_PATH,
     path.join(homePath, ".kimi-code", "bin", "kimi"),
-    ...executableCandidates(homePath, null, "kimi"),
+    ...executableCandidates(homePath, env, "kimi"),
   ]);
 }
 
@@ -84,9 +88,12 @@ function startUpgrade({ runtime, binary }, options) {
 }
 
 module.exports = {
+  runtimeFiles: { claude: "claude", kimi: "kimi", antigravity: "agy" },
+  gravityRelease: { platform: process.arch === "arm64" ? "darwin_arm64" : "darwin_amd64", archiveMember: "antigravity" },
   codexPackageKey: `darwin-${process.arch}`,
   tarBinary: "/usr/bin/tar",
   startUpgrade,
+  resolveAntigravityBinary,
   resolveClaudeBinary,
   resolveKimiBinary,
   startLogin,

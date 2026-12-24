@@ -31,14 +31,18 @@ import {
   canSwitchAgent,
   createConversationState,
   createHandoffSlice,
+  createSteeringSlice,
   displayItem,
   enqueueConversationMessage,
+  externalPrompt,
   markExternalToolSegment,
+  messageInput,
   preparePull,
   readHandoffs,
   reconcileExternalTurns,
   removeConversationQueueItem,
   turnStamp,
+  validateSteeredTurns,
 } from "@modules/conversations/state";
 import { belongsToHistory, createProjectsNavigationState, historyListPatch, historyRuntime } from "@modules/projects-navigation/state";
 
@@ -78,7 +82,7 @@ export function normalizePermission(p) {
 }
 
 // Whether a vendor is signed in and usable. Codex sign-in is the app-server
-// account; claude/kimi come from `externalAuth` (CLI credential checks).
+// account; external agents come from `externalAuth` (CLI credential checks).
 export { runtimeConnected };
 
 // Human-readable plan names for the raw account.planType ids.
@@ -101,6 +105,13 @@ const PERSISTED_UI_KEYS = [
 export function selectAgentTheme(state) {
   if (state.ui.followAgentTheme !== true) return null;
   return RUNTIME_IDS.includes(state.runtime) ? state.runtime : "codex";
+}
+
+// A new native session belongs to the visible chat while its first turn runs.
+// Only finishHandoff persists ownership, after the response has been verified.
+function sessionOwner(state, id) {
+  return state.sessionOwners[id] || Object.values(state.externalRunContexts)
+    .find((run) => run.pendingThreadId === id)?.threadId;
 }
 
 let toastSeq = 0;
@@ -138,6 +149,7 @@ export const useStore = create((set, get) => ({
   ...createProjectsNavigationState(set, get, api),
   ...createConversationState(stored),
   ...createHandoffSlice(set, get, { api, stored, persist }),
+  ...createSteeringSlice(set, get, { api, runtimeForThread, enqueue: enqueueConversationMessage }),
 
   // ---- ui ----
   ui: {
@@ -239,16 +251,23 @@ export const useStore = create((set, get) => ({
       const providers = normalizeProviders(stored(event.key, null));
       for (const id of RUNTIME_IDS) get().setProviderStatus(id, providers[id], { remote: true });
     });
-    api.onStatus(({ status, codexHome, binary, binaryCandidates, error }) => {
+    const applyStatus = ({ status, codexHome, binary, binaryCandidates, error }) => {
+      // A missing or disabled Codex must not block other providers.
+      if (status === "starting" && get().codexOffline) return;
+      const offline = status === "offline";
       set({
-        status,
+        status: offline ? "ready" : status,
+        codexOffline: offline,
+        ...(offline && { accountChecked: true, requiresOpenaiAuth: true, account: null, _booted: false }),
         codexHome,
         binary,
         binaryCandidates: binaryCandidates || [],
         backendError: error || null,
       });
-      if (status === "ready") get().bootstrap();
-    });
+      if (offline) get().selectAvailableProvider();
+      else if (status === "ready") get().bootstrap();
+    };
+    api.onStatus(applyStatus);
     api.onNotification(({ method, params }) => get().handleNotification(method, params));
     api.onServerRequest((req) => get().handleServerRequest(req));
     api.onAgentRuntimeEvent?.((event) => get().handleAgentRuntimeEvent(event));
@@ -309,16 +328,7 @@ export const useStore = create((set, get) => ({
     applyAppearance();
     // Status may have become ready before we subscribed — pull it explicitly.
     const st = await api.getStatus().catch(() => null);
-    if (st) {
-      set({
-        status: st.status,
-        codexHome: st.codexHome,
-        binary: st.binary,
-        binaryCandidates: st.binaryCandidates || [],
-        backendError: st.error || null,
-      });
-      if (st.status === "ready") get().bootstrap();
-    }
+    if (st) applyStatus(st);
   },
 
   applyTheme() {
@@ -360,6 +370,10 @@ export const useStore = create((set, get) => ({
       // credential refresh here makes the entire renderer wait on the network
       // before it can leave the account-check screen. Explicit sign-in
       // completion still requests a forced refresh below.
+      if (get().codexOffline) {
+        await api.agentRuntimePrepare("codex");
+        return; // The ready notification bootstraps the newly started server.
+      }
       const account = await get().refreshAccountAndModels(false);
       if (get().providers.codex === "enabled" && (account || !get().requiresOpenaiAuth)) {
         api.profileRead().then((p) => p && get().providers.codex === "enabled" && set({ profile: p })).catch(() => {});
@@ -439,12 +453,18 @@ export const useStore = create((set, get) => ({
   async refreshRuntimeCatalog(refresh = true) {
     const seq = ++runtimeCatalogSeq;
     const { providers } = get();
-    if (!hasExternalProvider(providers)) return;
+    const enabled = EXTERNAL_RUNTIME_IDS.filter((id) => providers[id] === "enabled");
+    // agy models can wait on the network. Local catalogs should stay usable.
+    const groups = [enabled.filter((id) => id !== "antigravity"), enabled.filter((id) => id === "antigravity")];
+    await Promise.all(groups.filter((group) => group.length).map((group) => get()._loadRuntimeCatalog(group, refresh, seq)));
+  },
+
+  async _loadRuntimeCatalog(group, refresh, seq) {
     try {
-      const catalog = await api.agentRuntimeCatalog(refresh);
+      const catalog = await api.agentRuntimeCatalog(refresh, group);
       if (seq !== runtimeCatalogSeq) return;
       const available = Object.fromEntries(Object.entries(catalog || {}).filter(([id]) =>
-        id !== "codex" && get().providers[id] === "enabled"));
+        group.includes(id) && get().providers[id] === "enabled"));
       const external = Object.fromEntries(Object.entries(available).map(([id, entry]) => [id, entry?.models || []]));
       set((s) => ({
         runtimeCatalog: { ...s.runtimeCatalog, ...available },
@@ -453,7 +473,11 @@ export const useStore = create((set, get) => ({
       }));
       get().selectAvailableProvider();
       const runtime = get().runtime;
-      if (external[runtime]) get().setRuntime(runtime, { quiet: true, saveThreadPrefs: false });
+      if (external[runtime]) {
+        get().setRuntime(runtime, { quiet: true, saveThreadPrefs: false });
+        const id = get().activeThreadId;
+        if (id && runtime === "antigravity") get()._restoreAntigravityModel(id);
+      }
     } catch (error) {
       if (seq !== runtimeCatalogSeq) return;
       get().toast(`Could not load local model providers: ${error.message}`, "error");
@@ -461,9 +485,12 @@ export const useStore = create((set, get) => ({
   },
 
   async startExternalLogin(runtime) {
+    if (get().preparingAgents?.[runtime]) return;
+    set((s) => ({ preparingAgents: { ...s.preparingAgents, [runtime]: true } }));
     api.reportDiagnostic("runtime_login_started", { runtime });
     try {
       await api.agentRuntimeLogin(runtime);
+      get().refreshRuntimeCatalog(true);
       api.reportDiagnostic("runtime_login_window_opened", { runtime });
       get().toast(`Complete the ${runtimeLabel(runtime)} sign-in in the window that just opened`, "info");
     } catch (error) {
@@ -472,6 +499,8 @@ export const useStore = create((set, get) => ({
         runtime,
       }, "error");
       get().toast(error.message, "error");
+    } finally {
+      set((s) => ({ preparingAgents: { ...s.preparingAgents, [runtime]: false } }));
     }
   },
 
@@ -620,6 +649,7 @@ export const useStore = create((set, get) => ({
     if (seq !== externalAuthSeq) return;
     api.reportDiagnostic("external_auth_refresh_completed", {
       claudeLoggedIn: !!status?.claude?.loggedIn,
+      antigravityLoggedIn: !!status?.antigravity?.loggedIn,
       kimiLoggedIn: !!status?.kimi?.loggedIn,
       statusAvailable: !!status,
     }, status ? "info" : "warn");
@@ -701,14 +731,15 @@ export const useStore = create((set, get) => ({
   // =======================================================================
   // thread list
   // =======================================================================
-  async loadThreads({ append = false, refresh = false } = {}) {
-    if (get().providers.codex !== "enabled") return;
+  async loadThreads({ append = false, refresh = false, background = false } = {}) {
+    if (get().codexOffline || get().providers.codex !== "enabled") return;
+    if (background && get()._threadListRequest) return;
     const { threadsCursor, archivedView, searchTerm } = get();
     const request = Symbol();
     const isCurrent = () => get()._threadListRequest === request
       && get().archivedView === archivedView && get().searchTerm === searchTerm;
     api.reportDiagnostic("thread_list_started", { append, archived: archivedView, hasSearch: !!searchTerm });
-    set({ _threadListRequest: request, threadsLoading: true });
+    set({ _threadListRequest: request, threadsLoading: !background });
     try {
       const rows = new Map(append ? get().threads.map((row) => [row.id, row]) : []);
       const target = refresh ? get().threads.length : 0;
@@ -739,43 +770,54 @@ export const useStore = create((set, get) => ({
       set((s) => ({
         ...(archivedView ? { threads: data } : historyListPatch(s, "codex", data, !append && !searchTerm && !cursor)),
         threadsCursor: cursor,
+        _threadListRequest: null,
         threadsLoading: false,
       }));
       api.reportDiagnostic("thread_list_completed", { append, count: added, hasNextPage: !!cursor });
     } catch (e) {
       if (!isCurrent()) return;
       api.reportDiagnostic("thread_list_failed", { append, message: e.message }, "error");
-      set({ threadsLoading: false });
+      set({ _threadListRequest: null, threadsLoading: false });
       if (!refresh) get().toast(`Failed to load chats: ${e.message}`, "error");
     }
   },
 
-  loadClaudeThreads() {
-    return get()._loadExternalHistory("claude", api.claudeHistoryList);
+  loadClaudeThreads(options) {
+    return get()._loadExternalHistory("claude", api.claudeHistoryList, options);
   },
 
-  loadKimiThreads() {
-    return get()._loadExternalHistory("kimi", api.kimiHistoryList);
+  loadKimiThreads(options) {
+    return get()._loadExternalHistory("kimi", api.kimiHistoryList, options);
   },
 
-  async _loadExternalHistory(runtime, load) {
+  loadAntigravityThreads(options) {
+    return get()._loadExternalHistory("antigravity", api.antigravityHistoryList, options);
+  },
+
+  async _loadExternalHistory(runtime, load, { background = false } = {}) {
     if (get().providers[runtime] !== "enabled") return;
     const request = Symbol();
     const requestKey = `_${runtime}ListRequest`;
     const loadingKey = `${runtime}ThreadsLoading`;
     const errorKey = `${runtime}ThreadsError`;
-    set({ [requestKey]: request, [loadingKey]: true, [errorKey]: null });
+    if (background && get()[requestKey]) return;
+    set({ [requestKey]: request, [loadingKey]: !background, [errorKey]: null });
     try {
       const result = await load();
       if (get()[requestKey] !== request) return;
+      const sessions = result?.sessions || [];
+      const pending = new Set(Object.values(get().externalRunContexts)
+        .filter((run) => run.runtime === runtime && run.pendingThreadId)
+        .map((run) => run.pendingThreadId));
       set((s) => ({
-        ...historyListPatch(s, runtime, result?.sessions || [], true),
+        ...historyListPatch(s, runtime, pending.size ? sessions.filter((row) => !pending.has(row.id)) : sessions, true),
         [`${runtime}ConfigDir`]: result?.configDir || null,
+        [requestKey]: null,
         [loadingKey]: false,
       }));
     } catch (error) {
       if (get()[requestKey] !== request) return;
-      set({ [loadingKey]: false, [errorKey]: error.message });
+      set({ [requestKey]: null, [loadingKey]: false, [errorKey]: error.message });
     }
   },
 
@@ -792,7 +834,7 @@ export const useStore = create((set, get) => ({
     });
   },
 
-  upsertThread(thread) {
+  upsertThread({ turns: _turns, ...thread }) {
     if (get().providers.codex !== "enabled") return;
     if (!belongsToHistory(thread, "codex") || get().sessionOwners[thread.id] || get().isChatHidden(thread.id) || get().archivedView) return;
     set((s) => {
@@ -828,7 +870,7 @@ export const useStore = create((set, get) => ({
   },
 
   async openThread(threadId) {
-    threadId = get().sessionOwners[threadId] || threadId;
+    threadId = sessionOwner(get(), threadId) || threadId;
     if (get().isChatHidden(threadId)) return;
     const cur = get().activeThreadId;
     if (cur !== threadId && get().ui.navView === "chats" && !get()._navigating) {
@@ -843,12 +885,7 @@ export const useStore = create((set, get) => ({
       get()._restoreComposer(threadId, running);
       return;
     }
-    if (isClaudeThreadId(threadId)) {
-      return get()._openClaudeThread(threadId);
-    }
-    if (isKimiThreadId(threadId)) {
-      return get()._openKimiThread(threadId);
-    }
+    if (isExternalThreadId(threadId)) return get()._openExternalThread(threadId, historyRuntime(threadId));
     get()._restoreComposer(threadId, "codex");
     const conv = get().conversations[threadId];
     if (conv?.loaded) return;
@@ -871,8 +908,9 @@ export const useStore = create((set, get) => ({
     try {
       const res = await api.rpc("thread/read", { threadId, includeTurns: true });
       if (get().isChatHidden(threadId)) return;
-      const thread = res?.thread;
-      const turns = normalizeTurns(thread?.turns);
+      const { turns: rawTurns, ...summary } = res?.thread || {};
+      const thread = res?.thread && summary;
+      const turns = normalizeTurns(rawTurns);
       const resumedTurnId = [...turns].reverse().find((turn) => turn.status === "inProgress")?.id ?? null;
       // Existing goal, if any.
       api.rpc("thread/goal/get", { threadId })
@@ -905,17 +943,18 @@ export const useStore = create((set, get) => ({
     }
   },
 
-  async _openClaudeThread(threadId) {
-    get()._restoreComposer(threadId, "claude");
+  async _openExternalThread(threadId, runtime) {
+    const key = runtime + "Threads";
+    get()._restoreComposer(threadId, runtime);
     const existing = get().conversations[threadId];
-    if (existing?.loaded) return;
-    const summary = get().claudeThreads.find((thread) => thread.id === threadId) || {
+    if (existing?.loaded || existing?.loading) return;
+    const summary = get()[key].find((thread) => thread.id === threadId) || {
       id: threadId,
-      sessionId: threadId.slice("claude:".length),
-      source: "claude",
-      runtime: "claude",
+      sessionId: threadId.slice(runtime.length + 1),
+      source: runtime,
+      runtime,
       readOnly: false,
-      name: "Claude Code session",
+      name: runtimeLabel(runtime) + " session",
     };
     set((s) => ({
       conversations: {
@@ -927,8 +966,8 @@ export const useStore = create((set, get) => ({
           plan: null,
           tokenUsage: null,
           diff: null,
-          source: "claude",
-          runtime: "claude",
+          source: runtime,
+          runtime,
           readOnly: false,
           loaded: false,
           loading: true,
@@ -937,13 +976,20 @@ export const useStore = create((set, get) => ({
       },
     }));
     try {
-      const result = await api.claudeHistoryRead(threadId);
-      if (get().isChatHidden(threadId)) return;
-      const thread = { ...summary, ...(result?.thread || {}), source: "claude", runtime: "claude", readOnly: false };
+      const result = await api[runtime + "HistoryRead"](threadId);
+      if (get().isChatHidden(threadId) || sessionOwner(get(), threadId)) return;
+      const { turns: _turns, ...info } = result?.thread || {};
+      const thread = { ...summary, ...info, source: runtime, runtime, readOnly: false };
+      if (get().activeThreadId === threadId && get().runtime === runtime) {
+        const models = get().modelsByRuntime[runtime];
+        if (runtime === "kimi" && thread.model && models.some((m) => m.model === thread.model)) {
+          get().setModel(thread.model, runtime);
+        } else if (runtime === "antigravity") get()._restoreAntigravityModel(threadId, thread.modelId);
+      }
       set((s) => ({
-        claudeThreads: [
+        [key]: [
           thread,
-          ...s.claudeThreads.filter((candidate) => candidate.id !== threadId),
+          ...s[key].filter((candidate) => candidate.id !== threadId),
         ].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)),
         conversations: {
           ...s.conversations,
@@ -953,8 +999,8 @@ export const useStore = create((set, get) => ({
             turns: normalizeTurns(result?.turns),
             nativeVersion: result?.version,
             activeTurnId: null,
-            source: "claude",
-            runtime: "claude",
+            source: runtime,
+            runtime,
             readOnly: false,
             loaded: true,
             loading: false,
@@ -963,91 +1009,26 @@ export const useStore = create((set, get) => ({
         },
       }));
     } catch (error) {
-      set((s) => ({
-        conversations: {
-          ...s.conversations,
-          [threadId]: {
-            ...(s.conversations[threadId] || {}),
-            loading: false,
-            error: error.message,
-          },
-        },
-      }));
+      if (!sessionOwner(get(), threadId)) {
+        get()._mutateConv(threadId, (conv) => ({ ...conv, loading: false, error: error.message }));
+      }
     }
   },
 
-  async _openKimiThread(threadId) {
-    get()._restoreComposer(threadId, "kimi");
-    const existing = get().conversations[threadId];
-    if (existing?.loaded) return;
-    const summary = get().kimiThreads.find((thread) => thread.id === threadId) || {
-      id: threadId,
-      sessionId: threadId.slice("kimi:".length),
-      source: "kimi",
-      runtime: "kimi",
-      readOnly: false,
-      name: "Kimi Code session",
-    };
-    set((s) => ({
-      conversations: {
-        ...s.conversations,
-        [threadId]: {
-          thread: summary,
-          turns: [],
-          activeTurnId: null,
-          plan: null,
-          tokenUsage: null,
-          diff: null,
-          source: "kimi",
-          runtime: "kimi",
-          readOnly: false,
-          loaded: false,
-          loading: true,
-          error: null,
-        },
-      },
+  _restoreAntigravityModel(threadId, modelId = get().conversations[threadId]?.thread?.modelId) {
+    if (get().conversations[threadId]?.activeTurnId) return;
+    const prefs = stored("thread.prefs." + threadId, null);
+    const models = get().modelsByRuntime.antigravity;
+    const preferred = prefs?.runtime === "antigravity" && models.find((m) => m.model === prefs.model);
+    const selected = preferred || (modelId && models.find((m) => Object.values(m.variants || {}).includes(modelId)));
+    if (!selected) return;
+    const effort = preferred ? prefs.effort : Object.keys(selected.variants).find((key) => selected.variants[key] === modelId);
+    set((state) => ({
+      model: selected.model,
+      modelSelections: { ...state.modelSelections, antigravity: selected.model },
+      effort: selected.supportedReasoningEfforts?.some((e) => e.reasoningEffort === effort)
+        ? effort : selected.defaultReasoningEffort || null,
     }));
-    try {
-      const result = await api.kimiHistoryRead(threadId);
-      if (get().isChatHidden(threadId)) return;
-      const thread = { ...summary, ...(result?.thread || {}), source: "kimi", runtime: "kimi", readOnly: false };
-      if (get().activeThreadId === threadId && thread.model && get().modelsByRuntime.kimi.some((m) => m.model === thread.model)) {
-        get().setModel(thread.model, "kimi");
-      }
-      set((s) => ({
-        kimiThreads: [
-          thread,
-          ...s.kimiThreads.filter((candidate) => candidate.id !== threadId),
-        ].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)),
-        conversations: {
-          ...s.conversations,
-          [threadId]: {
-            ...(s.conversations[threadId] || {}),
-            thread,
-            turns: normalizeTurns(result?.turns),
-            nativeVersion: result?.version,
-            activeTurnId: null,
-            source: "kimi",
-            runtime: "kimi",
-            readOnly: false,
-            loaded: true,
-            loading: false,
-            error: null,
-          },
-        },
-      }));
-    } catch (error) {
-      set((s) => ({
-        conversations: {
-          ...s.conversations,
-          [threadId]: {
-            ...(s.conversations[threadId] || {}),
-            loading: false,
-            error: error.message,
-          },
-        },
-      }));
-    }
   },
 
   newChat() {
@@ -1089,7 +1070,7 @@ export const useStore = create((set, get) => ({
     return !!conv?.activeTurnId;
   },
 
-  async sendMessage(text, images = [], mentions = [], { steer = false } = {}) {
+  async sendMessage(text, images = [], mentions = [], { steer = true } = {}) {
     text = text.trim();
     if (!text && images.length === 0 && mentions.length === 0) return;
     const { activeThreadId, runtime } = get();
@@ -1101,23 +1082,14 @@ export const useStore = create((set, get) => ({
       return;
     }
 
-    // Queue while a turn is running on this thread (unless steering).
-    if (activeThreadId && get().isTurnActive(activeThreadId)
-      && (!steer || runtime !== "codex" || get().handoffs[activeThreadId] || current.handoffTarget)) {
-      set((s) => ({
-        queue: enqueueConversationMessage(
-          s.queue,
-          { threadId: activeThreadId, runtime, text, images, mentions },
-          crypto.randomUUID(),
-        ),
-      }));
-      return;
+    if (activeThreadId && current.activeTurnId) {
+      return get().sendDuringTurn({
+        id: crypto.randomUUID(), threadId: activeThreadId, runtime, text, images, mentions,
+        steerTurnId: steer ? current.activeTurnId : null,
+      });
     }
 
-    const input = [];
-    if (text) input.push({ type: "text", text, text_elements: [] });
-    for (const m of mentions) input.push({ type: "mention", name: m.name, path: m.path });
-    for (const img of images) input.push({ type: "localImage", path: img });
+    const input = messageInput(text, images, mentions);
 
     const perm = PERMISSIONS[normalizePermission(get().permission)] || PERMISSIONS.ask;
     const link = get().handoffs[activeThreadId];
@@ -1189,12 +1161,6 @@ export const useStore = create((set, get) => ({
       if (runtime !== "codex") {
         const runId = crypto.randomUUID();
         const sessionId = threadId ? threadId.slice(`${runtime}:`.length) : null;
-        const promptParts = [text];
-        if (mentions.length) {
-          promptParts.push(`Referenced paths:\n${mentions.map((mention) => mention.path || mention.name).filter(Boolean).join("\n")}`);
-        }
-        if (images.length) promptParts.push(`Attached local images:\n${images.join("\n")}`);
-        if (context) promptParts.push(context);
         set((s) => ({
           pendingNewThread: !!tempThreadId,
           externalRunContexts: {
@@ -1204,6 +1170,7 @@ export const useStore = create((set, get) => ({
               runtime,
               threadId: shownId,
               turnId: localTurnId,
+              newHandoff: linked && !sessionId,
               streamSegmentIndex: 0,
               activeTextKind: null,
               activeTextItemId: null,
@@ -1216,7 +1183,11 @@ export const useStore = create((set, get) => ({
           runtime,
           sessionId,
           latestOnly: linked,
-          prompt: promptParts.filter(Boolean).join("\n\n"),
+          ...(runtime === "antigravity" && sessionId && {
+            nativeVersion: linked ? plan.segment.version : current.nativeVersion,
+            nativeCount: linked ? plan.segment.offset + plan.segment.count : current.turns.length,
+          }),
+          prompt: externalPrompt(text, images, mentions, context),
           cwd,
           model,
           effort: effort || undefined,
@@ -1233,13 +1204,16 @@ export const useStore = create((set, get) => ({
           throw new Error(`${runtimeLabel(runtime)} returned an invalid session`);
         }
         const latest = result?.turns?.at(-1);
+        let added = result.appendOnly ? result.turns.length : 1;
         if (plan) {
           const { segment } = plan;
-          if (!latest || (result.turnCount ?? result.turns.length) !== segment.offset + segment.count + 1
-            || (context && boundary(latest) !== segment.id)) {
+          added = (result.turnCount ?? result.turns.length) - segment.offset - segment.count;
+          if (!latest || added < 1 || added > result.turns.length || added > 1 + (result.steerCount || 0)
+            || (context && boundary(result.turns.at(-added)) !== segment.id)
+            || (added > 1 && !validateSteeredTurns(result.turns.slice(1 - added), get().conversations[shownId].turns.at(-1)))) {
             throw new Error("The native chat changed while the agent was running");
           }
-          get().finishHandoff(shownId, plan, thread.id, latest, result.version);
+          get().finishHandoff(shownId, plan, thread.id, latest, result.version, added);
         }
         const realThreadId = linked ? shownId : thread.id;
         set((s) => {
@@ -1247,10 +1221,10 @@ export const useStore = create((set, get) => ({
           const conversations = { ...s.conversations };
           const externalRunContexts = { ...s.externalRunContexts };
           delete externalRunContexts[runId];
-          // Linked sends only append the latest response to the shared timeline.
-          const turns = linked
+          // A steered run may have produced several new native turns.
+          const turns = linked || result.appendOnly
             ? [...conv.turns.slice(0, -1), ...reconcileExternalTurns(
-                normalizeTurns(result?.turns?.slice(-1)), conv.turns.slice(-1), localTurnId,
+                normalizeTurns(result.turns.slice(-added)), conv.turns.slice(-1), localTurnId,
               ).map((turn) => ({ ...turn, runtime }))]
             : reconcileExternalTurns(normalizeTurns(result?.turns), conv.turns, localTurnId);
           if (!linked && latest) {
@@ -1280,13 +1254,8 @@ export const useStore = create((set, get) => ({
             approvals: s.approvals.filter((approval) => approval.runId !== runId),
             queue: s.queue.map((queued) => queued.threadId === shownId ? { ...queued, threadId: realThreadId } : queued),
             ...(get().isChatHidden(realThreadId) ? {} : linked
-              ? updatedChat(s, realThreadId, origin) : runtime === "claude"
-              ? {
-                  claudeThreads: [thread, ...s.claudeThreads.filter((candidate) => candidate.id !== realThreadId)]
-                    .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)),
-                }
-              : {
-                  kimiThreads: [thread, ...s.kimiThreads.filter((candidate) => candidate.id !== realThreadId)]
+              ? updatedChat(s, realThreadId, origin) : {
+                  [runtime + "Threads"]: [thread, ...s[runtime + "Threads"].filter((candidate) => candidate.id !== realThreadId)]
                     .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)),
                 }),
           };
@@ -1545,9 +1514,8 @@ export const useStore = create((set, get) => ({
     return true;
   },
   setModel(model, requestedRuntime = null) {
-    const runtime = requestedRuntime
-      || Object.keys(get().modelsByRuntime).find((key) => get().modelsByRuntime[key].some((entry) => entry.model === model))
-      || get().runtime;
+    // A model name is not a provider identity. Unqualified choices stay local.
+    const runtime = requestedRuntime || get().runtime;
     if (get().providers[runtime] !== "enabled") return false;
     const models = get().modelsByRuntime[runtime] || [];
     const m = models.find((x) => x.model === model);
@@ -1738,6 +1706,41 @@ export const useStore = create((set, get) => ({
     ) {
       return;
     }
+    if (typeof event.steering === "boolean") {
+      set((s) => ({ externalRunContexts: {
+        ...s.externalRunContexts,
+        [context.runId]: { ...context, steering: event.steering },
+      } }));
+      if (event.steering) get().drainSteering(context.threadId, context.turnId);
+      return;
+    }
+    if (context.runtime === "antigravity" && context.newHandoff && event.createdSessionId) {
+      const id = "antigravity:" + event.createdSessionId;
+      if (context.pendingThreadId || sessionOwner(get(), id) || get().handoffs[id] || id === context.threadId
+        || get().conversations[id]?.activeTurnId) return;
+      set((s) => {
+        const conversations = { ...s.conversations };
+        delete conversations[id];
+        return {
+          conversations,
+          activeThreadId: s.activeThreadId === id ? context.threadId : s.activeThreadId,
+          antigravityThreads: s.antigravityThreads.filter((row) => row.id !== id),
+          externalRunContexts: {
+            ...s.externalRunContexts,
+            [context.runId]: { ...context, pendingThreadId: id },
+          },
+        };
+      });
+      return;
+    }
+    if (context.runtime === "claude" && event.activityItem?.id) {
+      const item = event.activityItem;
+      get()._upsertItem(context.threadId, context.turnId, {
+        ...item,
+        id: `claude-live:${context.runId}:${item.id}`,
+      }, item.status !== "inProgress");
+      return;
+    }
     if (event.permissionRequest?.id) {
       const request = event.permissionRequest;
       set((s) => {
@@ -1748,6 +1751,7 @@ export const useStore = create((set, get) => ({
             reqId,
             permissionId: request.id,
             runId: context.runId,
+            providerLabel: runtimeLabel(context.runtime),
             kind: "externalPermission",
             title: request.toolCall?.title
               ? `Allow ${request.toolCall.title}?`
@@ -1839,12 +1843,13 @@ export const useStore = create((set, get) => ({
           type: "dynamicToolCall",
           status,
         };
+        if (update.kind) item.kind = update.kind;
+        if (update.locations?.[0]?.path) item.path = update.locations[0].path;
         if (update.namespace !== undefined) item.namespace = update.namespace;
         const argumentsValue = acpToolArguments(update);
         if (argumentsValue !== undefined) item.arguments = argumentsValue;
-        if (update.sessionUpdate === "tool_call" || update.rawInput !== undefined) {
-          item.tool = update.title || update.tool || update.name || "tool";
-        }
+        const name = update.title || update.tool || update.name;
+        if (name) item.tool = name;
         const completed = status === "completed" || status === "failed";
         if (completed) {
           const output = update.rawOutput !== undefined
@@ -1855,7 +1860,7 @@ export const useStore = create((set, get) => ({
           item.result = { content: output ?? "" };
           if (status === "failed") {
             item.error = {
-              message: typeof output === "string" ? output : "Kimi tool call failed",
+              message: typeof output === "string" ? output : runtimeLabel(context.runtime) + " tool call failed",
             };
           }
         }
@@ -1927,7 +1932,8 @@ export const useStore = create((set, get) => ({
       case "thread/unarchived":
         s.loadThreads({ refresh: true });
         break;
-      case "turn/started":
+      case "turn/started": {
+        const localTurnId = s.conversations[params.threadId]?.activeTurnId;
         if (pending) {
           s.finishHandoff(root, pending.plan, nativeId, params.turn);
           const pendingCodex = { ...get().pendingCodex };
@@ -1936,6 +1942,11 @@ export const useStore = create((set, get) => ({
         }
         s._mutateConv(params.threadId, (c) => {
           const turn = { ...params.turn, threadId: nativeId, runtime: "codex", items: normalizeItems(params.turn?.items).map(clean) };
+          // An early steer can arrive before the server echoes the initial
+          // prompt. Reserve its position so corrections stay below it.
+          if (!turn.items.length && localTurnId?.startsWith("local-turn:") && c.turns.at(-1)?.id === localTurnId) {
+            turn.items = c.turns.at(-1).items;
+          }
           return {
             ...c,
             runRuntime: "codex",
@@ -1945,7 +1956,9 @@ export const useStore = create((set, get) => ({
             turns: upsertTurn(c.turns.filter((t) => t.id !== c.activeTurnId || !String(t.id).startsWith("local-turn:")), turn),
           };
         });
+        s.drainSteering(params.threadId, localTurnId);
         break;
+      }
       case "turn/completed": {
         s._mutateConv(params.threadId, (c) => {
           const turn = { ...params.turn, threadId: nativeId, runtime: "codex", items: normalizeItems(params.turn?.items).map(clean) };
@@ -1980,11 +1993,15 @@ export const useStore = create((set, get) => ({
         s._mutateConv(params.threadId, (c) => ({ ...c, goal: null, plan: null }));
         break;
       case "item/started":
-        s._upsertItem(params.threadId, params.turnId, clean(params.item));
+      case "item/completed": {
+        const completed = method === "item/completed";
+        const item = clean(params.item);
+        const needsStatus = !item?.status && ["commandExecution", "fileChange", "webSearch", "mcpToolCall", "dynamicToolCall"].includes(item?.type);
+        s._upsertItem(params.threadId, params.turnId, needsStatus
+          ? { ...item, status: completed ? "completed" : "inProgress" }
+          : item, completed);
         break;
-      case "item/completed":
-        s._upsertItem(params.threadId, params.turnId, clean(params.item), true);
-        break;
+      }
       case "item/agentMessage/delta":
         s._appendToItem(params.threadId, params.turnId, params.itemId, "agentMessage", (it) => ({
           ...it,
@@ -2118,7 +2135,10 @@ export const useStore = create((set, get) => ({
       }
       const turn = { ...turns[ti] };
       const items = [...(turn.items || [])];
-      const ii = items.findIndex((i) => i.id === item.id);
+      const echo = item.type === "userMessage" && item.clientId ? "steer:" + item.clientId : null;
+      let ii = items.findIndex((i) => i.id === item.id || (echo && i.id === echo));
+      if (ii < 0 && item.type === "userMessage" && !item.id.startsWith("steer:")
+        && items[0]?.id?.startsWith("local-item:")) ii = 0;
       items[ii < 0 ? items.length : ii] = ii < 0 ? item : { ...items[ii], ...item };
       turn.items = items;
       turns[ti] = turn;
@@ -2192,23 +2212,13 @@ export const useStore = create((set, get) => ({
 }));
 
 // ---------------------------------------------------------------------------
-function isClaudeThreadId(threadId) {
-  return typeof threadId === "string" && threadId.startsWith("claude:");
-}
-
-function isKimiThreadId(threadId) {
-  return typeof threadId === "string" && threadId.startsWith("kimi:");
-}
-
 function isExternalThreadId(threadId) {
-  return isClaudeThreadId(threadId) || isKimiThreadId(threadId);
+  return historyRuntime(threadId) !== "codex";
 }
 
 function runtimeForThread(thread, threadId) {
   if (thread?.runtime) return thread.runtime;
-  if (thread?.source === "claude" || isClaudeThreadId(threadId)) return "claude";
-  if (thread?.source === "kimi" || isKimiThreadId(threadId)) return "kimi";
-  return "codex";
+  return EXTERNAL_RUNTIME_IDS.includes(thread?.source) ? thread.source : historyRuntime(threadId);
 }
 
 function updatedChat(state, id, origin) {

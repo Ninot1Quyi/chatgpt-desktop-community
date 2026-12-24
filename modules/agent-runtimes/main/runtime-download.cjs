@@ -7,8 +7,8 @@ function failure(code) {
   return Object.assign(new Error(code), { code });
 }
 
-async function checksum(file) {
-  const hash = createHash("sha256");
+async function checksum(file, algorithm) {
+  const hash = createHash(algorithm);
   for await (const chunk of fs.createReadStream(file)) hash.update(chunk);
   return hash.digest("hex");
 }
@@ -16,9 +16,12 @@ async function checksum(file) {
 // The digest identifies immutable bytes, including across release changes. A
 // partial file is never extracted or executed until the entire digest matches.
 async function downloadRuntime({ root, asset, fetchImpl, progress, idleMs = 60000 }) {
-  const { sha256, size, downloadUrl } = asset;
-  if (!/^[0-9a-f]{64}$/.test(sha256)) throw new Error("Invalid runtime digest");
-  const file = path.join(root, `download-${sha256}.part`);
+  const { size, downloadUrl } = asset;
+  const algorithm = asset.sha512 ? "sha512" : "sha256";
+  const digest = asset[algorithm];
+  const pattern = asset.sha512 ? /^[0-9a-f]{128}$/ : /^[0-9a-f]{64}$/;
+  if (typeof digest !== "string" || !pattern.test(digest)) throw new Error("Invalid runtime digest");
+  const file = path.join(root, `download-${digest}.part`);
   const stat = await fs.promises.lstat(file).catch((err) => {
     if (err.code !== "ENOENT") throw err;
   });
@@ -76,7 +79,7 @@ async function downloadRuntime({ root, asset, fetchImpl, progress, idleMs = 6000
   }
 
   progress({ step: "verify" });
-  if (await checksum(file) !== sha256) {
+  if (await checksum(file, algorithm) !== digest) {
     await fs.promises.unlink(file);
     throw failure("DIGEST_MISMATCH");
   }

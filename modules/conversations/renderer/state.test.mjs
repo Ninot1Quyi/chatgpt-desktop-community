@@ -19,6 +19,18 @@ const localTurn = {
   ],
 };
 
+test("Claude live tools do not replace the final transcript when it contains additional blocks", () => {
+  const preview = { ...localTurn, runtime: "claude", items: [localTurn.items[0], localTurn.items[2]] };
+  const output = [
+    { id: "tool", type: "dynamicToolCall", tool: "Shell", status: "completed" },
+    { id: "answer", type: "agentMessage", text: "Result" },
+  ];
+  const [turn] = reconcileExternalTurns([{ id: "native", items: output }], [preview], preview.id);
+  assert.deepEqual(turn.items, [localTurn.items[0], ...output]);
+  assert.equal(turn.id, preview.id);
+  assert.deepEqual(reconcileExternalTurns([{ items: [] }], [preview], preview.id)[0].items, preview.items);
+});
+
 test("preserves streamed output when final external history is prompt-only", () => {
   const result = reconcileExternalTurns([
     {
@@ -35,6 +47,19 @@ test("preserves streamed output when final external history is prompt-only", () 
   ]);
   assert.equal(result[0].status, "completed");
   assert.equal(result[0].id, "local-turn");
+});
+
+test("Antigravity keeps the final response when the live turn ended at a tool call", () => {
+  const preview = { ...localTurn, runtime: "antigravity", items: [localTurn.items[0], localTurn.items[2]] };
+  const reply = { id: "answer", type: "agentMessage", text: "Final result" };
+  const parsed = [{ id: "native", items: [
+    { type: "userMessage", content: "prompt and handoff" },
+    { type: "reasoning", content: ["saved"] }, preview.items[1], reply,
+  ] }];
+  const [result] = reconcileExternalTurns(parsed, [preview], preview.id);
+  assert.equal(result.items.at(-1).text, reply.text);
+  assert.equal(result.items[0].content, "hello");
+  assert.equal(result.items.filter((item) => item.type === "agentMessage").length, 1);
 });
 
 test("adopts complete parsed output without replacing live item identities", () => {

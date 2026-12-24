@@ -6,7 +6,7 @@
 
 **English** · [简体中文](README.zh-CN.md) · [Download](https://github.com/Ninot1Quyi/chatgpt-desktop-community/releases/latest) · [Build from source](#build-from-source)
 
-Use **Codex, Claude Code, and Kimi Code** in one desktop window on Windows or macOS. Each agent keeps its own conversations, models, and sign-in. You choose which projects and chats stay in view.
+Use **Codex, Claude Code, Kimi Code, and Antigravity** in one desktop window on Windows or macOS. Each agent keeps its own conversations, models, and sign-in. You choose which projects and chats stay in view.
 
 **Light** is our first design principle. Keep the familiar ChatGPT Desktop layout and interactions. Spend less time waiting for the app, finding a conversation, or getting back to where you were.
 
@@ -30,8 +30,8 @@ After a hundred turns, how easily can you get back to the third one? When you hi
 
 ## Find chats by project
 
-1. **One entry per project.** Codex, Claude Code, and Kimi Code chats appear together and keep separate histories. Each chat shows the last agent used. Folders with the same name at different paths stay separate.
-2. **Link repositories.** Choose **… → Manage repositories** on a local project to add another folder. Pick a repository when starting a chat. Unlinking restores the separate groups and keeps existing working directories intact.
+1. **One entry per project.** Codex, Claude Code, Kimi Code, and Antigravity chats appear together and keep separate histories. Each chat shows the last agent used. Folders with the same name at different paths stay separate.
+2. **Link repositories.** Choose **… → Manage repositories** on a local project to add another folder. Pick a primary working directory when starting a chat. On each send, Community passes the project's other available directories to the current agent, including after an agent switch. Linking or unlinking takes effect on the next turn and preserves the chat's working directory. Moving a chat between sidebar groups alone grants no additional folder access.
 3. **Star and sort projects.** Drag projects in the sidebar to reorder them. Click a project's star to move it to the top and expand it by default. The **…** menu on projects and chats still offers pin, rename, and remove.
 4. **Find it again.** Open **Settings → Data & privacy → Archived chats**, select the original agent, then search or filter by project. Restore a whole project from **Removed projects**.
 
@@ -55,7 +55,7 @@ Community reads history from the agent that owns it. A local archive stores a co
 | Remove a project from the sidebar | Keeps files on disk. Unpinned active chats appear in **Other chats**. Pins and archive groups are preserved. |
 | Archive or unarchive a chat locally | Changes visibility in Community. The original client keeps its own archive status. |
 | Remove a chat from this app | Hides it from the sidebar, search, and archive. Use **Undo** in the confirmation toast to bring it back immediately. The source record remains. |
-| Rename a chat | Claude Code and Kimi Code use local aliases. **Codex** saves the new name through its app-server. |
+| Rename a chat | Claude Code, Kimi Code, and Antigravity use local aliases. **Codex** saves the new name through its app-server. |
 | Choose **Restore in Codex** | Restores a chat that was archived in Codex itself. This explicitly changes the native archive. |
 
 Chat titles come from the agent’s history or your own edits. When a title is missing, you may see the opening prompt or a default label. Browsing history does not start a background model request to generate new titles.
@@ -66,9 +66,15 @@ Community refreshes its lists when the window regains focus. You can also refres
 
 Download the [latest release](https://github.com/Ninot1Quyi/chatgpt-desktop-community/releases/latest). On **Windows x64**, use the installer or extract the portable ZIP. On **macOS**, use the universal DMG or ZIP for Apple silicon and Intel.
 
-Packaged builds include the Codex runtime. Community connects to its local `codex app-server`. To use Claude Code or Kimi Code, install the corresponding CLI and sign in with that agent. Choose a project and model in **New chat**.
+Community reuses local Codex, Claude Code, Kimi Code, and Antigravity CLIs. Installers ship without these tools. When you add, connect, or run a missing agent, Community downloads the official runtime for your platform, verifies its digest and version, and stores it in the Community profile. The first download needs internet access and additional disk space. You can use other agents without installing Codex. Explicit CLI overrides and Codex updates installed through Community still take precedence.
+
+Long chats render messages near the viewport. Search and timeline navigation still cover the full conversation. Community keeps recently visited chats in memory and releases more reloadable history when the window is hidden. Active runs, queued messages, and pending approvals stay available.
 
 Manage supported agents in **Settings → General → Providers**. Switch an agent off temporarily or remove it and use **Add provider** to bring it back. Chats that depend on an agent stay hidden until all their agents are enabled again. Your original chats and sign-ins are preserved. If you remove every agent, choose **Manage providers** on the sign-in screen. The workspace still uses the local `codex app-server` when Codex chat is disabled.
+
+**Add Antigravity.** Install the [Google Antigravity CLI](https://antigravity.google/docs/getting-started/?app=antigravity&tab=cli) and select **Settings → General → Providers → Add provider → Antigravity**. Community checks the `agy` sign-in before adding it. Set `ANTIGRAVITY_CLI_PATH` for a custom installation. Models and history come from the signed-in CLI. Desktop-only chats may be absent.
+
+Switching between Gemini and Claude inside the Antigravity group keeps the same Antigravity session. Choosing the separate Claude Code provider starts a handoff. Quotas follow the groups reported by Antigravity.
 
 **Switch agents in the same chat** from the model picker once the current turn and queue finish. The chat stays in the project and is archived under its original agent. Community asks before sharing context with each destination in that chat. Switching the selection alone sends nothing.
 
@@ -83,7 +89,7 @@ If you continued in the original client, Community starts a separate native sess
 
 ### Agent updates
 
-When a blue dot and update count appear next to your avatar, click the count to see which agents have updates. You can also open **Provider** from your profile menu. A blue arrow marks an update and a green dot indicates a signed-in account. Each tab shows version information, the last check time and a refresh button.
+When a blue dot and update count appear next to your avatar, click the count to see which agents have updates. You can also open **Provider** from your profile menu. A blue arrow marks an update and a green dot indicates a signed-in account. Providers with in-app update checks show version information, the last check time and a refresh button. Use the official CLI to update Antigravity.
 
 Community checks once a day while in the foreground. Selecting Update or Retry starts the upgrade without a second confirmation in Community. Interrupted Codex downloads can resume. Verified Codex updates apply to Community on its next launch. If the new runtime fails to start, Community tries the original runtime. Claude Code and Kimi Code on macOS use their terminal updaters. Update custom CLI paths set through environment variables manually.
 
@@ -131,7 +137,7 @@ node _analysis/smoke.mjs --target=win32-x64
 npm run package -- --target=win32-x64
 ```
 
-The smoke test exercises the local Codex app-server in read-only mode. Its output may contain account or thread details, so redact it before sharing. Packaging resolves the latest stable Codex CLI release, checks its SHA-256 digest, and bundles the verified runtime. Standalone uninstallers go under `release/<target>/uninstaller/`.
+The smoke test exercises the local Codex app-server in read-only mode. Its output may contain account or thread details, so redact it before sharing. Packaging requires no agent downloads. Standalone uninstallers go under `release/<target>/uninstaller/`.
 
 Windows packaging uses the .NET Framework compiler. macOS packaging uses Xcode command line tools. The [release workflow](.github/workflows/release.yml) requires Developer ID signing and notarization for official Mac packages and checks the signature, hardened runtime, Gatekeeper assessment, and stapled ticket.
 

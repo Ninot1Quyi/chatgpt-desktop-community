@@ -3,7 +3,9 @@ const path = require("node:path");
 const { execFile, spawn } = require("node:child_process");
 const crypto = require("node:crypto");
 const { getKimiConfigDir } = require("./kimi-history.cjs");
+const { watchClaudeActivity } = require("./claude-history.cjs");
 const { runKimiAcp } = require("./kimi-acp.cjs");
+const { parseModels, parseUsage, runAntigravity } = require("./antigravity.cjs");
 const { fetchKimiAccount } = require("./kimi-account.cjs");
 const { parseKimiOAuthProfile } = require("./kimi-profile.cjs");
 const { parseKimiUsagePayload } = require("./kimi-usage.cjs");
@@ -50,7 +52,7 @@ function requireHost(host) {
 
 function execFileUtf8(binary, args, options = {}) {
   return new Promise((resolve, reject) => {
-    execFile(binary, args, {
+    const child = execFile(binary, args, {
       ...options,
       encoding: "utf8",
       windowsHide: true,
@@ -69,6 +71,7 @@ function execFileUtf8(binary, args, options = {}) {
         reject(error);
       } else resolve({ stdout, stderr });
     });
+    child.stdin?.end();
   });
 }
 
@@ -86,7 +89,7 @@ async function loadKimiModels(binary, env = process.env) {
 }
 
 // One process-wide entry for the active installation. No watcher or idle timer.
-function createModelCache(load, now = Date.now) {
+function createModelCache(load, now = Date.now, { sessionValidates = false } = {}) {
   let entry;
   async function stamp(file) {
     try {
@@ -97,11 +100,14 @@ function createModelCache(load, now = Date.now) {
     }
   }
   return async (binary, homePath, env, { model, refresh } = {}) => {
-    const config = path.join(getKimiConfigDir(homePath, env), "config.toml");
-    const key = JSON.stringify([binary, config, ...await Promise.all([stamp(binary), stamp(config)])]);
+    const config = sessionValidates ? null : path.join(getKimiConfigDir(homePath, env), "config.toml");
+    const key = JSON.stringify([binary, homePath, config, ...await Promise.all([stamp(binary), config && stamp(config)])]);
     if (entry?.key === key) {
       if (entry.pending) return entry.pending;
-      if (!refresh && entry.until > now() && (!model || entry.models.some((item) => item.model === model))) {
+      // Antigravity validates the exact variant against the live ACP session.
+      // Don't run another network-backed model listing before every prompt.
+      if (!refresh && (entry.until > now() || (sessionValidates && model))
+        && (!model || entry.models.some((item) => item.model === model))) {
         return entry.models;
       }
     }
@@ -121,6 +127,12 @@ function createModelCache(load, now = Date.now) {
 }
 
 const kimiModelsFor = createModelCache(loadKimiModels);
+const antigravityModelsFor = createModelCache(async (binary, env) => {
+  const { stdout } = await execFileUtf8(binary, ["models"], { env, timeout: 25000 });
+  return parseModels(stdout).map(({ model, variants, ...options }) => ({
+    ...modelRecord("antigravity", model, options), variants,
+  }));
+}, Date.now, { sessionValidates: true });
 
 async function getRuntimeCatalog({
   homePath,
@@ -134,15 +146,19 @@ async function getRuntimeCatalog({
   const implementation = requireHost(host);
   const claudeBinary = providers.includes("claude") ? implementation.resolveClaudeBinary(homePath, env) : null;
   const kimiBinary = providers.includes("kimi") ? implementation.resolveKimiBinary(homePath, env) : null;
-  let kimiModels = [];
-  let kimiError = null;
-  if (kimiBinary) {
+  const agy = providers.includes("antigravity") ? implementation.resolveAntigravityBinary(homePath, env) : null;
+  async function modelsFor(binary, load) {
+    if (!binary) return { models: [] };
     try {
-      kimiModels = await kimiModelsFor(kimiBinary, homePath, env, { model, refresh });
+      return { models: await load(binary, homePath, env, { model, refresh }) };
     } catch (error) {
-      kimiError = error.message;
+      return { models: [], error: error.message };
     }
   }
+  const [{ models: kimiModels, error: kimiError }, gravity] = await Promise.all([
+    modelsFor(kimiBinary, kimiModelsFor),
+    modelsFor(agy, antigravityModelsFor),
+  ]);
   const catalog = {
     claude: {
       id: "claude",
@@ -164,13 +180,21 @@ async function getRuntimeCatalog({
         : kimiBinary ? "No Kimi models are configured" : "Kimi Code CLI was not found"),
       models: kimiModels,
     },
+    antigravity: {
+      id: "antigravity",
+      label: "Antigravity",
+      available: gravity.models.length > 0,
+      error: gravity.error || (gravity.models.length ? null
+        : agy ? "No models available for Antigravity" : "Antigravity CLI (agy) was not found"),
+      models: gravity.models,
+    },
   };
   return Object.fromEntries(Object.entries(catalog).filter(([id]) => providers.includes(id)));
 }
 
 function validateRun(request, catalog) {
   const runtime = request?.runtime;
-  if (runtime !== "claude" && runtime !== "kimi") throw new Error("Unsupported external runtime");
+  if (!["claude", "kimi", "antigravity"].includes(runtime)) throw new Error("Unsupported external runtime");
   const entry = catalog[runtime];
   if (!entry?.available) throw new Error(entry?.error || `${runtime} runtime is unavailable`);
   const selected = entry.models.find((model) => model.model === request.model);
@@ -184,11 +208,12 @@ function validateRun(request, catalog) {
     }
   }
   if (request.sessionId) {
-    const valid = runtime === "claude"
+    const valid = runtime !== "kimi"
       ? /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(request.sessionId)
       : /^session_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(request.sessionId);
     if (!valid) throw new Error(`Invalid ${entry.label} session ID`);
   }
+  return selected;
 }
 
 function spawnUtf8(binary, args, options = {}) {
@@ -209,20 +234,37 @@ function spawnUtf8(binary, args, options = {}) {
   return child;
 }
 
-function waitForChild(child, { stdin = null } = {}) {
+function waitForClaude(child, sessionId, prompt, onUpdate, onSteering) {
   return new Promise((resolve, reject) => {
-    let stdout = "";
+    let failure = "";
     let stderr = "";
-    const append = (current, chunk) => (current + chunk).slice(-4 * 1024 * 1024);
-    child.stdout.on("data", (chunk) => { stdout = append(stdout, chunk); });
-    child.stderr.on("data", (chunk) => { stderr = append(stderr, chunk); });
-    child.once("error", reject);
-    child.once("exit", (code, signal) => {
-      if (code === 0) resolve({ stdout, stderr });
-      else reject(new Error((stderr || stdout || `Runtime exited with code ${code}${signal ? ` (${signal})` : ""}`).trim()));
+    let steerCount = 0;
+    const write = (text) => {
+      if (!child.stdin.writable) return false;
+      child.stdin.write(JSON.stringify({
+        type: "user", session_id: sessionId, parent_tool_use_id: null,
+        uuid: crypto.randomUUID(), message: { role: "user", content: text },
+      }) + "\n");
+      return true;
+    };
+    watchClaudeActivity(child.stdout, onUpdate, (message) => { failure = message; }, () => {
+      if (!child.stdin.writable) return;
+      onSteering?.(null);
+      child.stdin.end();
     });
-    if (stdin != null) child.stdin.end(stdin, "utf8");
-    else child.stdin.end();
+    child.stdin.on("error", (error) => { failure ||= error.message; });
+    child.stderr.on("data", (chunk) => { stderr = (stderr + chunk).slice(-4096); });
+    child.once("error", reject);
+    child.once("close", (code, signal) => {
+      if (code === 0 && !failure) resolve(steerCount);
+      else reject(new Error(failure || stderr.trim() || `Runtime exited with code ${code}${signal ? ` (${signal})` : ""}`));
+    });
+    write(prompt);
+    onSteering?.((text) => {
+      if (!write(text)) return false;
+      steerCount++;
+      return true;
+    });
   });
 }
 
@@ -233,56 +275,70 @@ function claudePermissionArgs(permission, planMode) {
 
 async function runExternalAgent(request, {
   homePath,
+  additionalDirectories,
   env = process.env,
   host,
   onSpawn,
+  onSteering,
   onUpdate,
   onPermissionRequest,
 } = {}) {
   const implementation = requireHost(host);
   const runtime = request.runtime;
   const catalog = await getRuntimeCatalog({ homePath, env, host: implementation, runtime, model: request.model });
-  validateRun(request, catalog);
+  const selected = validateRun(request, catalog);
   const cwd = request.cwd && fs.existsSync(request.cwd) ? request.cwd : homePath;
+  const directories = cwd === request.cwd && additionalDirectories ? await additionalDirectories(cwd) : [];
   let sessionId = request.sessionId || null;
+  let steerCount = 0;
   let child;
 
+  if (runtime === "antigravity") {
+    return runAntigravity(request, {
+      binary: implementation.resolveAntigravityBinary(homePath, env),
+      selected, cwd, env, onSpawn, onUpdate, onSteering, onPermissionRequest, additionalDirectories: directories,
+    });
+  }
   if (runtime === "claude") {
     const binary = implementation.resolveClaudeBinary(homePath, env);
     if (!sessionId) sessionId = crypto.randomUUID();
     const args = [
       "-p",
+      "--input-format", "stream-json",
       "--output-format", "stream-json",
       "--verbose",
       "--model", request.model,
       "--effort", request.effort || "high",
+      ...(directories.length ? ["--add-dir", ...directories] : []),
       ...claudePermissionArgs(request.permission, request.planMode),
     ];
     if (request.sessionId) args.push("--resume", sessionId);
     else args.push("--session-id", sessionId);
     child = spawnUtf8(binary, args, { cwd });
     onSpawn?.(child);
-    await waitForChild(child, { stdin: request.prompt });
+    steerCount = await waitForClaude(child, sessionId, request.prompt, onUpdate, onSteering);
   } else {
     const binary = implementation.resolveKimiBinary(homePath, env);
     const result = await runKimiAcp(request, {
       binary,
       cwd,
+      additionalDirectories: directories,
       env,
       onSpawn,
+      onSteering,
       onUpdate,
       onPermissionRequest,
     });
     sessionId = result.sessionId;
+    steerCount = result.steerCount || 0;
     if (!sessionId) throw new Error("Kimi Code completed but its session ID could not be identified");
   }
-  return { runtime, sessionId };
+  return { runtime, sessionId, steerCount };
 }
 
 // ---------------------------------------------------------------------------
 // External vendor auth: status detection + login flow launch.
-// Codex auth is owned by the app-server (account/read); these cover the two
-// CLI-based vendors.
+// Codex auth is owned by the app-server (account/read).
 // ---------------------------------------------------------------------------
 
 // Claude: `claude auth status` prints JSON ({ loggedIn, authMethod, ... }).
@@ -352,34 +408,55 @@ async function getKimiAccount({
   });
 }
 
+async function getAntigravityAuth(homePath, env, host) {
+  const binary = host.resolveAntigravityBinary(homePath, env);
+  if (!binary) return { loggedIn: false, missing: true };
+  try {
+    await execFileUtf8(binary, ["login", "--status"], { env, timeout: 12000 });
+    return { loggedIn: true };
+  } catch (error) {
+    return { loggedIn: false, failed: error.code !== 1 };
+  }
+}
+
+async function getAntigravityAccount(homePath, host) {
+  const binary = host.resolveAntigravityBinary(homePath, process.env);
+  if (!binary) throw new Error("Antigravity CLI (agy) was not found");
+  const { stdout } = await execFileUtf8(binary, ["usage", "--json"], { timeout: 25000 });
+  return { groups: parseUsage(JSON.parse(stdout)) };
+}
+
 async function getExternalAuthStatus({
   homePath,
   env = process.env,
   host,
   providers = ["claude", "kimi"],
 } = {}) {
-  const [claude, kimi] = await Promise.all([
+  const [claude, kimi, antigravity] = await Promise.all([
     providers.includes("claude") ? getClaudeAuth(homePath, env, host) : null,
-    providers.includes("kimi") ? getKimiAuth(homePath, env) : null,
+    !providers.includes("kimi") ? null : requireHost(host).resolveKimiBinary(homePath, env)
+      ? getKimiAuth(homePath, env) : { loggedIn: false, missing: true },
+    providers.includes("antigravity") ? getAntigravityAuth(homePath, env, host) : null,
   ]);
-  return { claude, kimi };
+  return { claude, kimi, ...(antigravity && { antigravity }) };
 }
 
 // Login flows are interactive; the selected host module owns how a real
 // terminal window is launched.
-const LOGIN_ARGS = { claude: ["auth", "login"], kimi: ["login"] };
+const LOGIN_ARGS = { claude: ["auth", "login"], kimi: ["login"], antigravity: ["login"] };
 function startExternalLogin(runtime, {
   homePath,
   env = process.env,
   host,
 } = {}) {
   const args = LOGIN_ARGS[runtime];
-  if (!args) throw new Error(`Unsupported runtime "${runtime}"`);
+  if (!Object.hasOwn(LOGIN_ARGS, runtime)) throw new Error(`Unsupported runtime "${runtime}"`);
   const implementation = requireHost(host);
   const binary = runtime === "claude"
     ? implementation.resolveClaudeBinary(homePath, env)
-    : implementation.resolveKimiBinary(homePath, env);
-  if (!binary) throw new Error(`${runtime === "claude" ? "Claude Code" : "Kimi Code"} CLI was not found`);
+    : runtime === "antigravity" ? implementation.resolveAntigravityBinary(homePath, env)
+      : implementation.resolveKimiBinary(homePath, env);
+  if (!binary) throw new Error(`${require("../providers.json")[runtime].label} CLI was not found`);
   return implementation.startLogin({ args, binary, runtime });
 }
 
@@ -389,6 +466,7 @@ module.exports = {
   CLAUDE_MODELS,
   createModelCache,
   createKimiWebProfileService,
+  getAntigravityAccount,
   getExternalAuthStatus,
   getKimiAccount,
   getKimiAuth,

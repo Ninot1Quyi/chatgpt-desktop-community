@@ -26,6 +26,7 @@ import {
   IconListFiles, IconMcpSource, IconRunCommand, IconWebSearch, IconCmdFork,
 } from "@app/components/icons.jsx";
 import { revealInFileManager } from "@modules/host-copy";
+import { useT } from "@app/i18n.jsx";
 
 const IconThumbUp = (p) => <LucideIcon name="ThumbsUp" size={p.size || 16} className={p.className} style={p.style} />;
 const IconThumbDown = (p) => <LucideIcon name="ThumbsDown" size={p.size || 16} className={p.className} style={p.style} />;
@@ -49,8 +50,8 @@ export const ItemView = React.memo(function ItemView({ item, streaming, turnId, 
       case "commandExecution": return <CommandCard item={item} streaming={streaming} />;
       case "fileChange": return <FileChangeCard item={item} />;
       case "mcpToolCall":
-      case "dynamicToolCall": return <ToolCallRow item={item} />;
-      case "webSearch": return <WebSearchRow item={item} />;
+      case "dynamicToolCall": return <ToolCallRow item={item} streaming={streaming} />;
+      case "webSearch": return <WebSearchRow item={item} streaming={streaming} />;
       case "imageView": return <ImageView item={item} />;
       case "imageGeneration": return <ImageGeneration item={item} />;
       case "collabAgentToolCall": return <CollabRow item={item} />;
@@ -193,9 +194,27 @@ function HoverAction({ icon, title, onClick }) {
 // ---------------------------------------------------------------------------
 // agentMessage — markdown; shimmer while empty.
 // ---------------------------------------------------------------------------
+const ThinkingOrb = React.lazy(() =>
+  import("thinking-orbs").then(({ ThinkingOrb }) => ({ default: ThinkingOrb })));
+
+export function ThinkingStatus() {
+  const t = useT();
+  const theme = useStore((s) => s.ui.theme);
+  return (
+    <span role="status" className="inline-flex items-center gap-1.5 self-start text-[0.875rem] leading-[1.3125rem]">
+      <span aria-hidden="true" className="inline-flex size-5 shrink-0">
+        <React.Suspense fallback={null}>
+          <ThinkingOrb state="working" size={20} theme={theme === "system" ? "auto" : theme} />
+        </React.Suspense>
+      </span>
+      <span className="activity-flow">{t("Thinking")}</span>
+    </span>
+  );
+}
+
 function AgentMessage({ item, streaming, showThinking }) {
   if (!item.text) {
-    return streaming && showThinking ? <span className="shimmer-text text-[0.875rem]">Thinking</span> : null;
+    return streaming && showThinking ? <ThinkingStatus /> : null;
   }
   return (
     <div className="min-w-0">
@@ -355,6 +374,7 @@ function ActionIcon({ icon, title, onClick, disabled }) {
 // reasoning — collapsible "Thought".
 // ---------------------------------------------------------------------------
 function Reasoning({ item, streaming }) {
+  const t = useT();
   const [open, setOpen] = useState(false);
   const text = (item.summary && item.summary.length ? item.summary : item.content || []).join("\n\n");
   if (!text && !streaming) return null;
@@ -367,10 +387,10 @@ function Reasoning({ item, streaming }) {
         onClick={() => setOpen(!open)}
       >
         {streaming ? (
-          <span className="shimmer-text">Thinking</span>
+          <ThinkingStatus />
         ) : (
           <>
-            <span>Thought</span>
+            <span>{t("Thought")}</span>
             <IconChevronRight
               size={14}
               className={cx("shrink-0 text-(--fg-tertiary) transition-transform", open && "rotate-90")}
@@ -776,11 +796,13 @@ function mcpToolLabel(item) {
 // ---------------------------------------------------------------------------
 // mcpToolCall / dynamicToolCall — compact tool row.
 // ---------------------------------------------------------------------------
-function ToolCallRow({ item }) {
+function ToolCallRow({ item, streaming }) {
+  const t = useT();
   const [open, setOpen] = useState(false);
   const [logoFailed, setLogoFailed] = useState(false);
   const name = item.type === "mcpToolCall" ? mcpToolLabel(item) : item.tool || "tool";
-  const running = item.status === "inProgress";
+  const running = streaming && item.status === "inProgress";
+  const label = running ? item.progressMessage || t("Using {tool}", { tool: name }) : name;
   const failed = item.status === "failed" || item.success === false;
   const nodeRepl = /node.?repl/i.test(`${item.server || ""} ${item.tool || ""}`);
   const sourceLogo = item.source?.logoUrl
@@ -788,9 +810,6 @@ function ToolCallRow({ item }) {
     || item.logoUrl
     || item.toolIcons?.[0]
     || null;
-  let detail = "";
-  try { detail = JSON.stringify(item.arguments, null, 2); } catch {}
-  const output = toolOutputDetail(item);
   return (
     <div className={cx("flex flex-col", open && "gap-1")}>
       <button
@@ -800,15 +819,14 @@ function ToolCallRow({ item }) {
         className="group/activity-header inline-flex min-w-0 max-w-full cursor-pointer self-start items-center gap-1 text-left text-[0.875rem] leading-[1.3125rem] font-[445] text-(--conversation-body) hover:text-(--fg)"
         onClick={() => setOpen(!open)}
       >
-        <span className="inline-flex min-w-0 items-center gap-1.5 truncate">
+        <span className={cx("inline-flex min-w-0 items-center gap-1.5 truncate", running && "activity-flow")}>
           {nodeRepl
             ? <IconRunCommand size={16} className="activity-run-command shrink-0" />
             : sourceLogo && !logoFailed
               ? <img src={sourceLogo} alt="" className="size-4 shrink-0 rounded-[0.125rem] object-contain" onError={() => setLogoFailed(true)} />
               : <IconMcpSource size={16} className="activity-mcp-source shrink-0" />}
-          <span className="min-w-0 truncate">{name}</span>
-          {running ? <Spinner size={12} className="shrink-0 text-(--fg-tertiary)" />
-            : failed ? <span className="shrink-0 text-[0.6875rem] text-(--danger)">failed</span>
+          <span className="min-w-0 truncate">{label}</span>
+          {failed ? <span className="shrink-0 text-[0.6875rem] text-(--danger)">{t("Failed")}</span>
             : item.durationMs != null && <span className="shrink-0 text-[0.6875rem] text-(--fg-faint)">{formatDuration(item.durationMs)}</span>}
         </span>
         <IconGoalChevron
@@ -820,20 +838,29 @@ function ToolCallRow({ item }) {
         />
       </button>
       <ActivityDisclosure open={open}>
-        <div className="ml-[2.125rem] min-w-0 py-1">
-          {item.namespace && <div className="mb-1 text-[0.6875rem] text-(--fg-faint)">Namespace: {item.namespace}</div>}
-          {item.progressMessage && <div className="mb-1 text-xs text-(--fg-tertiary)">{item.progressMessage}</div>}
-          {detail && detail !== "{}" && (
-            <pre className="max-h-48 overflow-auto font-mono text-xs whitespace-pre-wrap break-all text-(--fg-secondary)">{detail}</pre>
-          )}
-          {item.error && <div className="mt-1 text-xs text-(--danger)">{item.error.message || String(item.error)}</div>}
-          {output && (
-            <pre className="mt-1 max-h-48 overflow-auto font-mono text-xs whitespace-pre-wrap break-all text-(--fg-tertiary)">
-              {output}
-            </pre>
-          )}
-        </div>
+        <ToolCallDetails item={item} />
       </ActivityDisclosure>
+    </div>
+  );
+}
+
+function ToolCallDetails({ item }) {
+  let detail = "";
+  try { detail = JSON.stringify(item.arguments, null, 2); } catch {}
+  const output = toolOutputDetail(item);
+  return (
+    <div className="ml-[2.125rem] min-w-0 py-1">
+      {item.namespace && <div className="mb-1 text-[0.6875rem] text-(--fg-faint)">Namespace: {item.namespace}</div>}
+      {item.progressMessage && <div className="mb-1 text-xs text-(--fg-tertiary)">{item.progressMessage}</div>}
+      {detail && detail !== "{}" && (
+        <pre className="max-h-48 overflow-auto font-mono text-xs whitespace-pre-wrap break-all text-(--fg-secondary)">{detail}</pre>
+      )}
+      {item.error && <div className="mt-1 text-xs text-(--danger)">{item.error.message || String(item.error)}</div>}
+      {output && (
+        <pre className="mt-1 max-h-48 overflow-auto font-mono text-xs whitespace-pre-wrap break-all text-(--fg-tertiary)">
+          {output}
+        </pre>
+      )}
     </div>
   );
 }
@@ -853,11 +880,13 @@ function toolOutputDetail(item) {
 // ---------------------------------------------------------------------------
 // webSearch / images / collab / misc subtle rows.
 // ---------------------------------------------------------------------------
-function WebSearchRow({ item }) {
+function WebSearchRow({ item, streaming }) {
+  const t = useT();
+  const live = streaming && item.status === "inProgress";
   return (
-    <div className="flex items-center gap-2 text-[0.8125rem] text-(--fg-tertiary)">
+    <div className={cx("inline-flex max-w-full items-center gap-2 self-start text-[0.875rem]", live ? "activity-flow" : "text-(--fg-tertiary)")}>
       <IconWebSearch size={16} className="activity-web-search shrink-0" />
-      <span className="truncate">Searched the web for <span className="text-(--fg-secondary)">{item.query}</span></span>
+      <span className="truncate">{t(live ? "Searching the web" : "Searched the web")} {item.query}</span>
     </div>
   );
 }
@@ -1171,7 +1200,7 @@ const KIND_META = {
   command: { icon: IconTerminal, badge: "Terminal" },
   fileChange: { icon: IconFile, badge: "Edit files" },
   permissions: { icon: IconShield, badge: "Permissions" },
-  externalPermission: { icon: IconShield, badge: "Kimi Code" },
+  externalPermission: { icon: IconShield, badge: "Permissions" },
   userInput: { icon: IconChat, badge: "Question" },
   elicitation: { icon: IconChat, badge: "Request" },
 };
@@ -1188,7 +1217,7 @@ export function ApprovalCard({ approval: a }) {
         </span>
         <div className="min-w-0 flex-1 truncate text-[0.8125rem] font-medium">{a.title}</div>
         <span className="shrink-0 rounded-md bg-(--surface-hover) px-1.5 py-0.5 text-[0.6875rem] text-(--fg-tertiary)">
-          {meta.badge}
+          {a.providerLabel || meta.badge}
         </span>
       </div>
 
@@ -1223,7 +1252,7 @@ export function ApprovalCard({ approval: a }) {
         {a.kind === "externalPermission" && (
           <>
             <div className="text-xs text-(--fg-tertiary)">
-              Kimi Code is waiting for your decision before continuing.
+              {a.providerLabel} is waiting for your decision before continuing.
             </div>
             {a.toolCall?.rawInput !== undefined && (
               <pre className="mt-1.5 max-h-32 overflow-auto rounded-lg bg-(--code-bg) p-2.5 font-mono text-[0.6875rem] whitespace-pre-wrap break-all">

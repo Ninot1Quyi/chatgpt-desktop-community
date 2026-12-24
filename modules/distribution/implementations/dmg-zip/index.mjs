@@ -3,16 +3,6 @@ import { macUninstaller } from "./uninstaller.mjs";
 
 export function createDistribution({ target }) {
   const uninstaller = macUninstaller(target);
-  const runtimeBinaries = [
-    "Contents/Resources/codex-runtime/darwin-arm64/bin/codex",
-    "Contents/Resources/codex-runtime/darwin-arm64/bin/codex-code-mode-host",
-    "Contents/Resources/codex-runtime/darwin-arm64/codex-path/rg",
-    "Contents/Resources/codex-runtime/darwin-arm64/codex-resources/zsh/bin/zsh",
-    "Contents/Resources/codex-runtime/darwin-x64/bin/codex",
-    "Contents/Resources/codex-runtime/darwin-x64/bin/codex-code-mode-host",
-    "Contents/Resources/codex-runtime/darwin-x64/codex-path/rg",
-    "Contents/Resources/codex-runtime/darwin-x64/codex-resources/zsh/bin/zsh",
-  ];
 
   return {
     builderPlatform: "MAC",
@@ -42,8 +32,6 @@ export function createDistribution({ target }) {
         notarize: true,
         strictVerify: true,
         preAutoEntitlements: true,
-        binaries: runtimeBinaries,
-        x64ArchFiles: "Contents/Resources/codex-runtime/**",
       },
     },
   };
