@@ -167,6 +167,7 @@ export const useStore = create((set, get) => ({
     language: stored("ui.language", DEFAULT_LANGUAGE),
     commandMenuOpen: false,
     settingsOpen: false,
+    updatesOpen: false,
     settingsSection: null, // deep-link target section consumed on open
     pluginsTab: "plugins", // plugins | skills (header-band tabs)
     navView: "chats", // chats | pull-requests | scheduled | sites | plugins
@@ -282,11 +283,20 @@ export const useStore = create((set, get) => ({
     // process already caches the latest status, so late renderer loads hydrate
     // once and then follow broadcasts without each view making its own request.
     let receivedLiveUpdateStatus = false;
+    let announcedVersion;
     const applyUpdateStatus = (s) => {
       if (!s) return;
       const previous = get().updateStatus;
       set({ updateStatus: s });
-      if (s.status === "downloaded" && previous?.status !== "downloaded") {
+      if (s.manualDownload && s.status === "available" && s.version !== announcedVersion) {
+        announcedVersion = s.version;
+        if (!get().ui.updatesOpen) {
+          get().toast(translate(get().ui.language, "Desktop app {version} is available", { version: s.version }), "info", {
+            label: "View updates", onClick: () => get().setUi({ updatesOpen: true }),
+          });
+        }
+      }
+      if (!s.manualDownload && s.status === "downloaded" && previous?.status !== "downloaded") {
         get().toast(`Version ${s.version || ""} downloaded — restart to update (Settings → Updates)`);
       }
     };

@@ -18,6 +18,7 @@ import {
 import { Dialog, Toasts, Spinner } from "./components/ui.jsx";
 import { IconChat, IconSearch, LucideIcon } from "./components/icons.jsx";
 import { reportDiagnostic } from "@modules/diagnostics";
+import { UpdatesDialog } from "@modules/updater";
 import { useT } from "./i18n.jsx";
 
 const Settings = React.lazy(() => import("@modules/settings"));
@@ -208,7 +209,13 @@ export default function App() {
   if (!accountChecked || !externalAuthChecked) {
     return <BootScreen status="checking-account" />;
   }
-  if (!anyConnected && !settingsOpen) return <AuthScreen />;
+  if (!anyConnected && !settingsOpen) return (
+    <>
+      <AuthScreen />
+      <UpdatesDialog />
+      <Toasts />
+    </>
+  );
 
   const overlays = (
     <>
@@ -220,6 +227,7 @@ export default function App() {
         </React.Suspense>
       )}
       <ChatRemovalDialog />
+      <UpdatesDialog />
       <Toasts />
     </>
   );

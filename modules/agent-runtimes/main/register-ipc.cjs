@@ -364,7 +364,11 @@ function registerAgentRuntimeHandlers({
     active.child.kill();
     return true;
   });
-  return { enabled };
+  return {
+    enabled,
+    busy: () => updates.codexBusy() || externalRuns.size > 0
+      || Object.keys(registry).some(providers.isInstalling),
+  };
 }
 
 module.exports = { registerAgentRuntimeHandlers, createManagedCodex, withCodexWorkspace };

@@ -19,6 +19,7 @@ import {
   isAccelerator,
 } from "@modules/shortcuts";
 import { Spinner } from "@app/components/ui.jsx";
+import { DesktopUpdateRow } from "@modules/updater";
 import { IconHeaderBack, IconNavPlugins, IconSearch } from "@app/components/icons.jsx";
 import {
   IconArchive, IconCard, IconConfiguration, IconFolder, IconGear, IconGlobe, IconHook,
@@ -363,6 +364,7 @@ function UpdateRow() {
   const t = useT();
   const version = useStore((s) => s.appInfo?.version);
   const st = useStore((s) => s.updateStatus);
+  if (st?.manualDownload) return <div className="px-4"><DesktopUpdateRow /></div>;
   const status = st?.status || "idle";
   const desc =
     status === "dev" ? t("Updates are only available in packaged builds") :

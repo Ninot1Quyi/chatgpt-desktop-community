@@ -37,7 +37,7 @@ import {
 } from "@modules/host-copy";
 import ProjectFavoriteButton from "./ProjectFavoriteButton.jsx";
 import { createReorderedIdsPatch } from "./state.js";
-import { shouldShowUpdateEntry } from "./update-entry.mjs";
+import { shouldShowUpdateEntry, updateLabels } from "./update-entry.mjs";
 import { codexUsageReminderKey, nextUsageReminder } from "./usage-nudge.mjs";
 
 const NAV_ITEMS = [
@@ -866,11 +866,13 @@ function Footer() {
   const [menuOpen, setMenuOpen] = useState(false);
   const [providerOpen, setProviderOpen] = useState(false);
   const { rows, updates } = useProviderUpdates();
-  const updateHint = t("Updates for {agents}", { agents: updates.map((m) => m.label).join(", ") });
+  const labels = updateLabels(updateStatus, updates, t("Desktop app"));
+  const updateHint = t("Updates for {agents}", { agents: labels.join(", ") });
   const openProviders = () => setProviderOpen(true);
-  const updateCount = updates.length === 1 ? t("1 update") : t("{count} updates", { count: updates.length });
+  const openUpdates = () => useStore.getState().setUi({ updatesOpen: true });
+  const updateCount = labels.length === 1 ? t("1 update") : t("{count} updates", { count: labels.length });
   const profileRef = useRef(null);
-  const showUpdate = shouldShowUpdateEntry(updateStatus);
+  const showUpdate = !updateStatus?.manualDownload && shouldShowUpdateEntry(updateStatus);
   const updateTitle =
     updateStatus?.status === "downloaded"
       ? t("Restart to update")
@@ -906,17 +908,17 @@ function Footer() {
                 {(displayName || "?")[0].toUpperCase()}
               </span>
             )}
-            {updates.length > 0 && <span className="agent-accent absolute -right-0.5 -top-0.5 size-2 rounded-full bg-(--accent) ring-1 ring-(--surface)" />}
+            {labels.length > 0 && <span className="agent-accent absolute -right-0.5 -top-0.5 size-2 rounded-full bg-(--accent) ring-1 ring-(--surface)" />}
           </span>
           <span className="min-w-0 flex-1 truncate text-[0.875rem] text-(--fg)">{displayName}</span>
         </button>
-        {updates.length > 0 && (
+        {labels.length > 0 && (
           <button
             className="agent-accent app-no-drag flex h-6 shrink-0 items-center gap-0.5 rounded-full bg-(--accent-soft) px-1.5 text-[0.6875rem] font-medium text-(--accent) hover:brightness-95"
-            onClick={openProviders} title={updateHint} aria-label={updateHint}
+            onClick={updateStatus?.manualDownload ? openUpdates : openProviders} title={updateHint} aria-label={updateHint}
           >
             <IconArrowUp size={12} />
-            <span>{showUpdate ? updates.length : updateCount}</span>
+            <span>{showUpdate ? labels.length : updateCount}</span>
           </button>
         )}
         {showUpdate && (
@@ -943,8 +945,12 @@ function Footer() {
         width={220}
         items={[
           { id: "usage", label: "Codex usage remaining", icon: <IconUsage size={14} />, onSelect: () => useStore.getState().setUi({ settingsOpen: true, settingsSection: "usage" }) },
+          ...(updateStatus?.manualDownload ? [{
+            id: "updates", label: "Updates", icon: <IconRefresh size={14} />, onSelect: openUpdates,
+            hint: labels.length > 0 && <span className="text-(--accent)" title={updateHint}>{updateCount}</span>,
+          }] : []),
           { id: "provider", label: "Provider", icon: <IconGlobe size={14} />, onSelect: openProviders,
-            hint: updates.length > 0 && (
+            hint: !updateStatus?.manualDownload && updates.length > 0 && (
               <span className="flex items-center gap-1 text-(--accent)" title={updateHint} aria-label={updateHint}>
                 <IconArrowUp size={13} />
                 {updates.map((m) => <span key={m.id} title={t("Updates for {agents}", { agents: m.label })}>{m.icon(14)}</span>)}

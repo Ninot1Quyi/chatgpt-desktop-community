@@ -936,7 +936,10 @@ app.whenReady().then(() => {
   diagnostics.log("info", "app-server", "starting");
   if (runtimeProviders.enabled("codex")) bridge.start();
   else bridge.status = "offline";
-  initUpdater({ broadcast: (channel, payload) => bridge.broadcast(channel, payload) });
+  initUpdater({
+    broadcast: (channel, payload) => bridge.broadcast(channel, payload),
+    busy: runtimeProviders.busy,
+  });
   createMainWindow();
   const { globalShortcut } = require("electron");
   registerGlobalShortcuts(globalShortcut, {

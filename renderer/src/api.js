@@ -71,7 +71,7 @@ export const iconFetch = (url) => b.iconFetch(url);
 export const onUpdateStatus = (cb) => b.onUpdateStatus(cb);
 export const getUpdateStatus = () => b.getUpdateStatus();
 export const checkForUpdates = () => b.checkForUpdates();
-export const installUpdate = () => b.installUpdate();
+export const installUpdate = (version) => b.installUpdate(version);
 
 // Local file URL for the codex-file:// protocol.
 export const localFileUrl = (absPath) =>

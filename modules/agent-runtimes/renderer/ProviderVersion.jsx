@@ -27,9 +27,10 @@ export function useProviderUpdates() {
       unsubscribe?.();
     };
   }, []);
-  const updates = RUNTIMES.filter(({ id }) => providers[id] === "enabled" && hasProviderUpdate(rows[id]))
+  const agents = RUNTIMES.filter(({ id }) => providers[id] === "enabled" && id !== "antigravity");
+  const updates = agents.filter(({ id }) => hasProviderUpdate(rows[id]))
     .sort((a, b) => Number(rows[b.id].phase === "available") - Number(rows[a.id].phase === "available"));
-  return { rows, updates };
+  return { rows, updates, agents };
 }
 
 function installMessage(t, row) {
@@ -72,12 +73,13 @@ function installMessage(t, row) {
   }[step] || "Updating…");
 }
 
-export function ProviderVersion({ agent, rows }) {
+export function ProviderVersion({ agent, rows, inList = false }) {
   const t = useT();
   const row = rows[agent];
   const language = useStore((s) => s.ui.language);
   const checking = !row || Object.values(rows).some((entry) => entry.checking);
-  const locked = Object.values(rows).some((entry) => entry.phase === "installing");
+  const appUpdating = useStore((s) => s.updateStatus?.manualDownload && ["downloading", "installing"].includes(s.updateStatus.status));
+  const locked = appUpdating || Object.values(rows).some((entry) => entry.phase === "installing");
   const retry = row?.phase === "failed" && !["release", "check", "rollback"].includes(row.detail?.step);
   const available = row?.phase === "available" || retry;
   const label = runtimeMeta(agent).label;
@@ -118,7 +120,8 @@ export function ProviderVersion({ agent, rows }) {
   };
 
   return (
-    <div className="mt-4 flex items-center gap-2 border-t border-(--border-light) pt-3">
+    <div className={inList ? "flex items-center gap-3 py-3" : "mt-4 flex items-center gap-2 border-t border-(--border-light) pt-3"}>
+      {inList && <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-(--surface-under)">{runtimeMeta(agent).icon(19)}</span>}
       <div className="min-w-0 flex-1" aria-live="polite">
         <div className="flex flex-wrap items-center gap-1 text-[0.8125rem] font-medium tabular-nums">
           <span>{label}</span>
@@ -131,16 +134,20 @@ export function ProviderVersion({ agent, rows }) {
             && <span> · {t("Checked {time}", { time: checked })}</span>}
         </div>
       </div>
-      <button
-        type="button" title={t("Check for updates")} aria-label={t("Check for updates")}
-        className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-(--fg-secondary) hover:bg-(--surface-hover) disabled:opacity-60"
-        disabled={checking || locked} onClick={refresh}
-      >
-        {checking || row?.phase === "installing" ? <Spinner size={14} /> : <IconRefresh size={15} />}
-      </button>
+      {!inList && (
+        <button
+          type="button" title={t("Check for updates")} aria-label={t("Check for updates")}
+          className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-(--fg-secondary) hover:bg-(--surface-hover) disabled:opacity-60"
+          disabled={checking || locked} onClick={refresh}
+        >
+          {checking || row?.phase === "installing" ? <Spinner size={14} /> : <IconRefresh size={15} />}
+        </button>
+      )}
+      {inList && row?.phase === "installing" && <Spinner size={14} />}
       {available && !row.custom && (
         <button
           type="button" onClick={upgrade} disabled={checking || locked}
+          aria-label={inList ? t("{action} · {name}", { action: t(retry ? "Retry" : "Update"), name: label }) : undefined}
           className="flex h-7 shrink-0 items-center gap-1 rounded-full bg-(--accent-soft) px-2.5 text-xs font-medium text-(--accent) hover:brightness-95 disabled:opacity-60"
         >
           {retry ? <IconRefresh size={13} /> : <IconArrowUp size={13} />}{t(retry ? "Retry" : "Update")}

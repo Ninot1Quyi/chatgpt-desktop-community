@@ -95,11 +95,15 @@ After switching agents, the first return to the original agent starts a separate
 - **Settings → Profile → Token activity** shows Codex usage. Daily, weekly, monthly, and cumulative views reuse the same daily records. Monthly covers the last 12 calendar months, labels the current month to date, and leaves missing months blank. A reported zero stays distinct from missing data.
 - **Appearance** follows the system or uses a fixed light or dark theme.
 
-### Agent updates
+### Desktop and agent updates
+
+The installed Windows app checks GitHub Releases at startup, every five minutes while running, and on focus if at least a minute has passed since the last check. Click the update count next to your avatar or open **Updates** in the profile menu. Each row shows the installed and available versions. **Check for updates** refreshes the app and agents together.
+
+Click **Update** in the **Desktop app** row to download and verify the installer. The app restarts automatically to install it. If an agent starts a task during the download, click **Restart to update** after the task finishes. Replace Windows portable builds manually.
 
 When a blue dot and update count appear next to your avatar, click the count to see which agents have updates. You can also open **Provider** from your profile menu. A blue arrow marks an update and a green dot indicates a signed-in account. Providers with in-app update checks show version information, the last check time and a refresh button. Use the official CLI to update Antigravity.
 
-Community checks once a day while in the foreground. Selecting Update or Retry starts the upgrade without a second confirmation in Community. Interrupted Codex downloads can resume. Verified Codex updates apply to Community on its next launch. If the new runtime fails to start, Community tries the original runtime. Claude Code and Kimi Code on macOS use their terminal updaters. Update custom CLI paths set through environment variables manually.
+Community checks for agent updates once a day while in the foreground. Selecting Update or Retry starts the upgrade without a second confirmation in Community. Interrupted Codex downloads can resume. Verified Codex updates apply to Community on its next launch. If the new runtime fails to start, Community tries the original runtime. Claude Code and Kimi Code on macOS use their terminal updaters. Update custom CLI paths set through environment variables manually.
 
 For native Kimi Code on Windows, Community verifies the official executable's SHA-256 and version before replacing the shared CLI, then checks the installed version. Other apps using that CLI will use the new version. If the final check fails, Community attempts to restore the previous executable. To roll back manually, quit Community and Kimi, rename the current `kimi.exe` in `%USERPROFILE%\.kimi-code\bin` to keep a copy, rename `kimi.exe.community.bak` to `kimi.exe`, and run `kimi --version`. Settings and conversations stay in place.
 

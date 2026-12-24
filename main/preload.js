@@ -179,7 +179,7 @@ contextBridge.exposeInMainWorld("codexBridge", {
   onUpdateStatus: subscribe("update:status"),
   getUpdateStatus: () => ipcRenderer.invoke("update:status-get"),
   checkForUpdates: () => ipcRenderer.invoke("update:check"),
-  installUpdate: () => ipcRenderer.invoke("update:install"),
+  installUpdate: (version) => ipcRenderer.invoke("update:install", version),
 
   // Absolute path of a File from <input type=file> / drag-drop / paste
   // (File.path was removed in Electron 32; webUtils is the replacement).

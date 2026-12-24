@@ -16,6 +16,7 @@ const SHARED_RENDERER_MODULES = Object.freeze({
     "modules/projects-navigation/renderer/state.js",
   "@modules/projects-navigation": "modules/projects-navigation/renderer/index.js",
   "@modules/settings": "modules/settings/renderer/index.js",
+  "@modules/updater": "modules/updater/renderer/index.jsx",
   "@modules/workspace-panels/state":
     "modules/workspace-panels/renderer/state.js",
   "@modules/workspace-panels": "modules/workspace-panels/renderer/index.js",
@@ -93,6 +94,10 @@ const IMPLEMENTATIONS = Object.freeze({
       main: "modules/agent-runtimes/implementations/posix-cli/host.cjs",
     },
   },
+  updater: {
+    nsis: { main: "modules/updater/implementations/nsis/main.cjs" },
+    squirrel: { main: "modules/updater/implementations/squirrel/main.cjs" },
+  },
   distribution: {
     "nsis-x64": {
       build: "modules/distribution/implementations/nsis-x64/index.mjs",
@@ -110,6 +115,7 @@ const WINDOWS_MODULES = Object.freeze({
   "host-copy": "file-explorer",
   "runtime-locator": "win32-executable",
   "agent-runtimes": "win32-cli",
+  updater: "nsis",
   distribution: "nsis-x64",
 });
 
@@ -120,6 +126,7 @@ const MACOS_MODULES = Object.freeze({
   "host-copy": "finder",
   "runtime-locator": "posix-executable",
   "agent-runtimes": "posix-cli",
+  updater: "squirrel",
   distribution: "dmg-zip",
 });
 
@@ -214,6 +221,7 @@ export function mainAliases(target) {
     "@modules/desktop-shell": implementationFor(target, "desktop-shell", "main"),
     "@modules/runtime-locator": implementationFor(target, "runtime-locator", "main"),
     "@modules/agent-runtime-host": implementationFor(target, "agent-runtimes", "main"),
+    "@modules/updater-host": implementationFor(target, "updater", "main"),
   };
   for (const [alias, relativePath] of Object.entries(SHARED_MAIN_MODULES)) {
     const absolutePath = path.join(repoRoot, relativePath);
