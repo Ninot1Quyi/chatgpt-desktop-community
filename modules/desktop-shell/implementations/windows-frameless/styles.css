@@ -19,6 +19,10 @@
   margin-right: -0.5rem;
 }
 
+.desktop-shell-windows .sidebar-frame.slide-in-left > .agent-light-rail {
+  right: -0.5rem;
+}
+
 .desktop-shell-windows .sidebar-frame + .drag-handle .drag-handle-hit {
   left: 0;
 }

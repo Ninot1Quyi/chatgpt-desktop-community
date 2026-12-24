@@ -175,12 +175,8 @@ html.pref-reduce-motion * {
   visibility: hidden;
 }
 
-/* Codex keeps the user's unchanged desktop palette. The other agents use
-   the same neutral surfaces with a hint of warmth or coolness. */
+/* Agent accents leave the reading surface and composer backgrounds alone. */
 :root {
-  --base-surface: var(--surface);
-  --base-under: var(--surface-under);
-  --base-input: var(--input-bg);
   --base-row: var(--sidebar-row-active);
   --base-bubble: var(--bubble-user);
 }
@@ -191,20 +187,19 @@ body[data-agent-theme="claude"] {
 body[data-agent-theme="kimi"] {
   --accent: #326f78;
 }
+body[data-agent-theme="antigravity"] { --accent: #565eb0; }
+.dark body[data-agent-theme="antigravity"] { --accent: #b2b9ff; }
 .dark body[data-agent-theme="claude"] { --accent: #e6ad97; }
 .dark body[data-agent-theme="kimi"] { --accent: #8acacb; }
 
-body:is([data-agent-theme="claude"], [data-agent-theme="kimi"]) {
-  --surface: color-mix(in srgb, var(--accent) 1.5%, var(--base-surface));
-  --surface-under: color-mix(in srgb, var(--accent) 3%, var(--base-under));
-  --input-bg: color-mix(in srgb, var(--accent) 0.75%, var(--base-input));
+body:is([data-agent-theme="claude"], [data-agent-theme="kimi"], [data-agent-theme="antigravity"]) {
   --accent-strong: var(--accent);
   --accent-soft: color-mix(in srgb, var(--accent) 12%, transparent);
   --sidebar-row-active: color-mix(in srgb, var(--base-row) 80%, var(--accent-soft));
   --bubble-user: color-mix(in srgb, var(--base-bubble) 80%, var(--accent-soft));
 }
 
-.dark body:is([data-agent-theme="claude"], [data-agent-theme="kimi"]) {
+.dark body:is([data-agent-theme="claude"], [data-agent-theme="kimi"], [data-agent-theme="antigravity"]) {
   --accent-fg: #111111;
 }
 

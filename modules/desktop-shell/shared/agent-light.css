@@ -1,0 +1,139 @@
+/* The only animated color stops live on two clipped strips. Nothing here
+   inherits into the conversation or needs the window's full pixel area. */
+.agent-light {
+  --light-paper: #fff;
+  --light-depth: 58%;
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  contain: strict;
+  pointer-events: none;
+  user-select: none;
+  transition: --shell-start var(--agent-transition),
+    --shell-middle var(--agent-transition), --shell-end var(--agent-transition);
+}
+
+/* Parisian Dawn */
+.agent-light {
+  --shell-start: #faf1ea;
+  --shell-middle: #ebc8cb;
+  --shell-end: #acbfd6;
+}
+.dark .agent-light {
+  --shell-start: #312932;
+  --shell-middle: #593b48;
+  --shell-end: #273e59;
+}
+
+/* California Haze */
+body[data-agent-theme="claude"] .agent-light {
+  --shell-start: #fff0d9;
+  --shell-middle: #ffb295;
+  --shell-end: #c6abc7;
+}
+.dark body[data-agent-theme="claude"] .agent-light {
+  --shell-start: #362823;
+  --shell-middle: #743e2f;
+  --shell-end: #45304f;
+}
+
+/* Nordic Winter */
+body[data-agent-theme="kimi"] .agent-light {
+  --shell-start: #eaf6f7;
+  --shell-middle: #b2d3df;
+  --shell-end: #88c4bc;
+}
+.dark body[data-agent-theme="kimi"] .agent-light {
+  --shell-start: #202f38;
+  --shell-middle: #294e60;
+  --shell-end: #164343;
+}
+
+/* Seoul Afterglow */
+body[data-agent-theme="antigravity"] .agent-light {
+  --shell-start: #faecf7;
+  --shell-middle: #e2b4e2;
+  --shell-end: #91a7ed;
+}
+.dark body[data-agent-theme="antigravity"] .agent-light {
+  --shell-start: #2c263e;
+  --shell-middle: #5d3464;
+  --shell-end: #263f7b;
+}
+
+body[data-agent-theme] .sidebar-frame.slide-in-left,
+.agent-light + .app-sidebar {
+  position: relative;
+}
+
+.agent-light-rail {
+  --light-folds: 0.38;
+  --light-travel: -70%;
+  background:
+    linear-gradient(to bottom, var(--shell-start) var(--height-toolbar), transparent 32%),
+    linear-gradient(to top, color-mix(in srgb, var(--light-paper) 48%, transparent), transparent 22%),
+    radial-gradient(ellipse 130% 44% at 100% 26%, var(--shell-middle), transparent 86%),
+    radial-gradient(ellipse 135% 61% at 104% 98%, var(--shell-end), transparent 90%),
+    linear-gradient(164deg, var(--shell-start) 8%, color-mix(in srgb, var(--shell-middle) 30%, var(--light-paper)) 51%, var(--shell-end) 135%);
+}
+
+.agent-light-bar {
+  --light-folds: 0.3;
+  --light-travel: -122%;
+  z-index: -1;
+  background:
+    radial-gradient(ellipse 44% 430% at 66% 180%, var(--shell-middle), transparent 90%),
+    linear-gradient(115deg, var(--shell-start) 28%, var(--shell-end));
+}
+
+.dark .agent-light {
+  --light-paper: #10131a;
+  --light-folds: 0.16;
+}
+
+/* Keep the rail readable under text. Grain is one small, repeated tile. */
+.agent-light::before,
+.agent-light > span {
+  position: absolute;
+  inset: 0;
+}
+
+.agent-light::before {
+  content: "";
+  background:
+    url("./grain.svg") repeat 0 0 / 6rem 6rem,
+    linear-gradient(110deg, color-mix(in srgb, var(--light-paper) var(--light-depth), transparent) 24%, transparent 133%);
+}
+
+.agent-light-rail > span {
+  mask-image: linear-gradient(to bottom, transparent var(--height-toolbar), black 25%, black 83%, transparent 105%);
+}
+
+/* Keep the entire curved edge inside the moving layer, even as the rail
+   changes width. The bar uses a shallow slice of the same glass. */
+.agent-light > span::before,
+.agent-light > .is-sweeping::after {
+  content: "";
+  position: absolute;
+  inset: 0 -40% 0 -10%;
+  background: url("./refraction.svg") no-repeat center / 100% 100%;
+  opacity: var(--light-folds);
+}
+
+.agent-light-bar > span::before,
+.agent-light-bar > .is-sweeping::after {
+  inset-inline: 40.6% -21.6%;
+  background-position: center 69%;
+  background-size: 100% 820%;
+}
+
+.agent-light > .is-sweeping::after {
+  opacity: 0;
+  animation: agent-light-pass var(--agent-transition);
+}
+
+@keyframes agent-light-pass {
+  from { transform: translateX(var(--light-travel)); opacity: 0; }
+  42% { opacity: calc(var(--light-folds) * 1.65); }
+  to { transform: translateX(0); opacity: 0; }
+}

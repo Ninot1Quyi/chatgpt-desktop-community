@@ -1,5 +1,5 @@
 import React, { useRef } from "react";
-import { useStore } from "@app/store.js";
+import { selectAgentTheme, useStore } from "@app/store.js";
 import { cx } from "@app/lib/cx.js";
 import { useT } from "@app/i18n.jsx";
 import { Sidebar } from "@modules/projects-navigation";
@@ -13,6 +13,7 @@ import {
 } from "@app/components/icons.jsx";
 import { LazyTerminalTab } from "./lazy-panels.jsx";
 import "./styles.css";
+import "./agent-light.css";
 
 export function clamp(value, min, max) {
   return Math.max(min, Math.min(max, value));
@@ -186,6 +187,25 @@ export function sidebarResponsiveStyle(ratio) {
   };
 }
 
+// A keyed light pass can be replaced mid-flight without a layout read or
+// a timer. Mounting the shell, opening the sidebar and enabling the setting
+// all start at rest. Only an actual change of agent moves the light.
+export function AgentLight({ bar = false }) {
+  const agent = useStore(selectAgentTheme);
+  const last = useRef(null);
+  const pass = useRef(null);
+  React.useLayoutEffect(() => {
+    if (last.current && agent && last.current !== agent) pass.current.classList.add("is-sweeping");
+    last.current = agent;
+  }, [agent]);
+  if (!agent) return null;
+  return (
+    <div aria-hidden="true" className={bar ? "agent-light agent-light-bar" : "agent-light agent-light-rail"}>
+      <span key={agent} ref={pass} />
+    </div>
+  );
+}
+
 export function SidebarColumn() {
   const sidebarOpen = useStore((state) => state.ui.sidebarOpen);
   const sidebarRatio = useStore((state) => state.ui.sidebarRatio);
@@ -203,6 +223,7 @@ export function SidebarColumn() {
         className="sidebar-frame slide-in-left shrink-0"
         style={sidebarResponsiveStyle(sidebarRatio)}
       >
+        <AgentLight />
         <Sidebar />
       </div>
       <DragHandle
@@ -271,6 +292,7 @@ export function CollapsedSidebar({ header }) {
           className="relative h-full border-r border-(--border-light) bg-(--surface)"
           style={{ boxShadow: "var(--shadow-menu)" }}
         >
+          {ui.sidebarPeek && <AgentLight />}
           <Sidebar />
           {header}
         </div>

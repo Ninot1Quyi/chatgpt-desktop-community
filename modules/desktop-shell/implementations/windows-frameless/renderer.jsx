@@ -22,6 +22,7 @@ import {
 } from "@app/components/icons.jsx";
 import { bindingFor } from "@modules/shortcuts";
 import {
+  AgentLight,
   BottomPanel,
   CollapsedSidebar,
   HeaderNewChatButton,
@@ -143,6 +144,7 @@ function WindowsHeader() {
   const setUi = useStore((state) => state.setUi);
   return (
     <div className="app-drag absolute inset-x-0 top-0 z-40 flex h-(--window-header-height) items-center gap-1 pl-3">
+      <AgentLight bar />
       {!ui.settingsOpen && (
         <>
           <IconButton

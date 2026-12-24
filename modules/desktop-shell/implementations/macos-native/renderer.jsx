@@ -21,6 +21,7 @@ import {
 } from "@app/components/icons.jsx";
 import { bindingFor } from "@modules/shortcuts";
 import {
+  AgentLight,
   BottomPanel,
   CollapsedSidebar,
   PluginsHeaderTabs,
@@ -124,6 +125,7 @@ function MacHeader({ rightPanelHeaderRef }) {
       className="mac-window-drag-surface app-no-drag absolute inset-x-0 top-0 z-40 flex h-[2.875rem] items-center gap-1 pr-3 pl-[5.5rem]"
       {...dragHandlers}
     >
+      <AgentLight bar />
       <IconButton
         icon={<IconHeaderSidebar />}
         size={16}
