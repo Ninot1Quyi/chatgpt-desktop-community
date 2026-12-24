@@ -28,6 +28,7 @@ function fakeApiKey() {
 test("macOS distribution requires Developer ID signing and notarization", () => {
   const distribution = createDistribution({
     target: { id: "darwin-universal" },
+    signingMode: "developer-id",
   });
 
   assert.equal(distribution.config.forceCodeSigning, true);
@@ -40,6 +41,33 @@ test("macOS distribution requires Developer ID signing and notarization", () => 
     item.type === "file" && item.path?.endsWith("Uninstall ChatGPT Desktop Community.app")));
   assert.equal(distribution.config.mac.binaries, undefined);
   assert.equal(distribution.config.mac.x64ArchFiles, undefined);
+});
+
+test("community builds keep strict ad hoc signatures on the app and uninstaller", () => {
+  const target = { id: "darwin-universal" };
+  const { config } = createDistribution({ target, signingMode: "adhoc" });
+  assert.equal(config.forceCodeSigning, true);
+  assert.equal(config.mac.identity, "-");
+  assert.equal(config.mac.timestamp, "none");
+  assert.equal(config.mac.hardenedRuntime, true);
+  assert.equal(config.mac.strictVerify, true);
+  assert.equal(config.mac.notarize, false);
+  assert.equal(config.mac.preAutoEntitlements, false);
+  assert.equal(typeof config.afterSign, "function");
+  assert.throws(() => createDistribution({ target, signingMode: "invalid" }), /MACOS_SIGNING_MODE/);
+});
+
+test("CI may use ad hoc signing only when explicitly allowed and no secrets are present", async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "community-macos-adhoc-"));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const environment = { GITHUB_ENV: path.join(root, "github-env") };
+  const options = { environment, logger: { log() {} }, allowAdhoc: true };
+  const result = await prepareMacosSigning(options);
+  assert.equal(result.signingMode, "adhoc");
+  assert.equal(await fs.readFile(environment.GITHUB_ENV, "utf8"),
+    "MACOS_SIGNING_MODE=adhoc\nCSC_IDENTITY_AUTO_DISCOVERY=false\n");
+  environment.APPLE_API_KEY_ID = "partial";
+  await assert.rejects(prepareMacosSigning(options), /Missing required macOS signing secret/);
 });
 
 test("macOS CI signing credentials are decoded into temporary files", async (t) => {
@@ -58,6 +86,7 @@ test("macOS CI signing credentials are decoded into temporary files", async (t) 
 
   const result = await prepareMacosSigning({
     environment,
+    allowAdhoc: true,
     logger: { log() {} },
   });
   const writtenCertificate = await fs.readFile(result.certificatePath);
@@ -66,6 +95,8 @@ test("macOS CI signing credentials are decoded into temporary files", async (t) 
 
   assert.deepEqual(writtenCertificate, fakeCertificate());
   assert.deepEqual(writtenApiKey, fakeApiKey());
+  assert.equal(result.signingMode, "developer-id");
+  assert.match(githubEnvironment, /^MACOS_SIGNING_MODE=developer-id$/m);
   assert.match(githubEnvironment, /^CSC_LINK=.*DeveloperIDApplication\.p12$/m);
   assert.match(githubEnvironment, /^CSC_KEY_PASSWORD=certificate-password$/m);
   assert.match(githubEnvironment, /^APPLE_API_KEY=.*AuthKey_ABC123DEFG\.p8$/m);
@@ -106,7 +137,8 @@ test("release workflow signs, verifies, and cleans macOS credentials", async () 
   ]) {
     assert.match(workflow, new RegExp(`secrets\\.${secret}`));
   }
-  assert.match(workflow, /node scripts\/prepare-macos-signing\.mjs/);
+  assert.match(workflow, /node scripts\/prepare-macos-signing\.mjs --allow-adhoc/);
+  assert.match(workflow, /_analysis\/verify-packaged-app\.cjs/);
   assert.match(
     workflow,
     /node scripts\/verify-macos-release\.mjs --target=darwin-universal/,

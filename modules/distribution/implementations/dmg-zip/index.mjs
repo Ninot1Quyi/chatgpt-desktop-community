@@ -1,7 +1,11 @@
 import fs from "node:fs/promises";
 import { macUninstaller } from "./uninstaller.mjs";
 
-export function createDistribution({ target }) {
+export function createDistribution({ target, signingMode = process.env.MACOS_SIGNING_MODE || "developer-id" }) {
+  if (!["developer-id", "adhoc"].includes(signingMode)) {
+    throw new Error("MACOS_SIGNING_MODE must be developer-id or adhoc");
+  }
+  const adhoc = signingMode === "adhoc";
   const uninstaller = macUninstaller(target);
 
   return {
@@ -29,9 +33,10 @@ export function createDistribution({ target }) {
         category: "public.app-category.developer-tools",
         type: "distribution",
         hardenedRuntime: true,
-        notarize: true,
+        ...(adhoc && { identity: "-", timestamp: "none" }),
+        notarize: !adhoc,
         strictVerify: true,
-        preAutoEntitlements: true,
+        preAutoEntitlements: !adhoc,
       },
     },
   };

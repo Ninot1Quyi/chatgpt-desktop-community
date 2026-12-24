@@ -78,7 +78,20 @@ function githubEnvironmentLines(values) {
 export async function prepareMacosSigning({
   environment = process.env,
   logger = console,
+  allowAdhoc = false,
 } = {}) {
+  // A partial or malformed credential set must fail before packaging.
+  if (allowAdhoc && MACOS_SIGNING_SECRET_NAMES.every((name) => !environment[name])) {
+    await fs.appendFile(
+      requiredEnvironmentValue(environment, "GITHUB_ENV"),
+      githubEnvironmentLines({
+        MACOS_SIGNING_MODE: "adhoc",
+        CSC_IDENTITY_AUTO_DISCOVERY: "false",
+      }),
+    );
+    logger.log("Community build using ad hoc signatures without Developer ID or notarization.");
+    return { signingMode: "adhoc" };
+  }
   for (const name of MACOS_SIGNING_SECRET_NAMES) {
     requiredEnvironmentValue(environment, name);
   }
@@ -124,6 +137,7 @@ export async function prepareMacosSigning({
   await fs.appendFile(
     githubEnvironmentFile,
     githubEnvironmentLines({
+      MACOS_SIGNING_MODE: "developer-id",
       CSC_LINK: certificatePath,
       CSC_KEY_PASSWORD: certificatePassword,
       APPLE_API_KEY: apiKeyPath,
@@ -137,6 +151,7 @@ export async function prepareMacosSigning({
     "Prepared temporary Developer ID signing and Apple notarization credentials.",
   );
   return {
+    signingMode: "developer-id",
     signingDirectory,
     certificatePath,
     apiKeyPath,
@@ -147,7 +162,7 @@ const isMain = process.argv[1]
   && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 
 if (isMain) {
-  prepareMacosSigning().catch((error) => {
+  prepareMacosSigning({ allowAdhoc: process.argv.includes("--allow-adhoc") }).catch((error) => {
     console.error(error.message);
     process.exitCode = 1;
   });

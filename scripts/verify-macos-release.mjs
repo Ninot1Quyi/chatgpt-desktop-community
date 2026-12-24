@@ -45,17 +45,27 @@ function exactlyOne(directory, predicate, description) {
   return matches[0];
 }
 
-function verifyApplication(appPath) {
-  run("codesign", ["--verify", "--deep", "--strict", "--verbose=2", appPath]);
+function verifyApplication(appPath, universal) {
+  if (universal) {
+    const executable = run("plutil", [
+      "-extract", "CFBundleExecutable", "raw", path.join(appPath, "Contents", "Info.plist"),
+    ]);
+    run("lipo", [path.join(appPath, "Contents", "MacOS", executable), "-verify_arch", "arm64", "x86_64"]);
+  }
+  run("codesign", ["--verify", "--deep", "--strict", "--all-architectures", appPath]);
   const signature = run("codesign", ["-dv", "--verbose=4", appPath]);
+  if (!/^CodeDirectory .*flags=.*runtime/m.test(signature)) {
+    throw new Error("Application signature does not enable hardened runtime");
+  }
+  if (process.env.MACOS_SIGNING_MODE === "adhoc") {
+    if (!/^Signature=adhoc$/m.test(signature)) throw new Error("Expected an ad hoc signature");
+    return;
+  }
   if (!/^Authority=Developer ID Application:/m.test(signature)) {
     throw new Error("Application is not signed with Developer ID Application");
   }
   if (!/^TeamIdentifier=[A-Z0-9]+$/m.test(signature)) {
     throw new Error("Application signature has no Apple TeamIdentifier");
-  }
-  if (!/^CodeDirectory .*flags=.*runtime/m.test(signature)) {
-    throw new Error("Application signature does not enable hardened runtime");
   }
 
   run("spctl", ["--assess", "--type", "execute", "--verbose=4", appPath]);
@@ -76,36 +86,37 @@ function verifyMacosRelease() {
     "packaged application",
   );
 
-  verifyApplication(appPath);
+  verifyApplication(appPath, target === "darwin-universal");
   const tools = path.join(outputDirectory, "uninstaller");
   const helper = exactlyOne(tools, (entry) => entry.endsWith(".app"), "uninstaller");
-  verifyApplication(helper);
+  verifyApplication(helper, true);
   run("unzip", ["-tq", exactlyOne(tools, (entry) => entry.endsWith(".zip"), "uninstaller ZIP")]);
 
   if (fs.existsSync(path.join(appPath, "Contents", "Resources", "codex-runtime"))) {
     throw new Error("The application must not bundle Codex");
   }
 
-  exactlyOne(
+  const dmg = exactlyOne(
     outputDirectory,
     (entry) => entry.endsWith(".dmg"),
     "DMG installer",
   );
-  exactlyOne(
+  const zip = exactlyOne(
     outputDirectory,
     (entry) => entry.endsWith(".zip"),
     "ZIP update artifact",
   );
+  run("hdiutil", ["verify", dmg]);
+  run("unzip", ["-tq", zip]);
   exactlyOne(
     outputDirectory,
     (entry) => entry === "latest-mac.yml",
     "macOS update metadata",
   );
 
-  console.log(
-    "Verified Developer ID signature, hardened runtime, notarization ticket, "
-    + "uninstaller, and macOS update artifacts.",
-  );
+  console.log(process.env.MACOS_SIGNING_MODE === "adhoc"
+    ? "Verified ad hoc signatures, hardened runtime, uninstaller and macOS update artifacts."
+    : "Verified Developer ID signatures, hardened runtime, notarization, uninstaller and macOS update artifacts.");
 }
 
 verifyMacosRelease();

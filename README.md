@@ -139,7 +139,9 @@ npm run package -- --target=win32-x64
 
 The smoke test exercises the local Codex app-server in read-only mode. Its output may contain account or thread details, so redact it before sharing. Packaging requires no agent downloads. Standalone uninstallers go under `release/<target>/uninstaller/`.
 
-Windows packaging uses the .NET Framework compiler. macOS packaging uses Xcode command line tools. The [release workflow](.github/workflows/release.yml) requires Developer ID signing and notarization for official Mac packages and checks the signature, hardened runtime, Gatekeeper assessment, and stapled ticket.
+Windows packaging uses the .NET Framework compiler. macOS packaging uses Xcode command line tools. To build locally on a Mac without a developer certificate, run `MACOS_SIGNING_MODE=adhoc npm run package -- --target=darwin-universal`. Ad hoc builds lack Apple notarization. macOS may block them. Update these builds manually.
+
+The [release workflow](.github/workflows/release.yml) uses ad hoc signing only when all five Apple signing secrets are empty. With a full set, it uses Developer ID signing and notarization and checks Gatekeeper and the stapled ticket. Partial credentials or signing errors stop the release. Both modes verify signatures, hardened runtime and both architectures for the app and uninstaller.
 
 </details>
 

@@ -139,7 +139,9 @@ npm run package -- --target=win32-x64
 
 冒烟测试以只读方式访问本机 Codex app-server，输出中可能包含账户或会话信息，分享前请先脱敏。打包无需下载 Agent。独立卸载工具输出到 `release/<target>/uninstaller/`。
 
-Windows 打包使用 .NET Framework 编译器，macOS 使用 Xcode 命令行工具。Mac 正式包需要 Developer ID 签名和 Apple 公证。[发布流水线](.github/workflows/release.yml)会检查签名、强化运行时、Gatekeeper 评估结果和随包附带的公证票据。
+Windows 打包使用 .NET Framework 编译器，macOS 使用 Xcode 命令行工具。在没有开发者证书的 Mac 上，可运行 `MACOS_SIGNING_MODE=adhoc npm run package -- --target=darwin-universal`。临时签名版未经 Apple 公证，macOS 可能阻止打开，请手动更新。
+
+[发布流水线](.github/workflows/release.yml)仅在五项 Apple 签名凭据全部留空时使用临时签名。配置完整时使用 Developer ID 签名和 Apple 公证，并检查 Gatekeeper 及公证票据。凭据不完整或签名失败会中止发布。两种模式都会验证应用和卸载工具的签名、强化运行时和双架构支持。
 
 </details>
 
