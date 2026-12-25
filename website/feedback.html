@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>问题反馈 · ChatGPT Desktop Community</title>
+  <link rel="icon" href="./assets/community.png">
+  <link rel="stylesheet" href="./styles.css">
+  <link rel="stylesheet" href="./feedback.css">
+  <script defer src="./feedback.js"></script>
+</head>
+<body data-agent-theme="codex">
+  <header>
+    <a class="brand home" href="./">
+      <img src="./assets/community.png" width="42" height="42" alt="">
+      <span>ChatGPT Desktop <span>Community</span></span>
+    </a>
+    <a class="home" href="./" data-en="Back to home">返回首页</a>
+  </header>
+  <main>
+    <div class="backdrop" aria-hidden="true"></div>
+    <section class="report">
+      <div class="heading">
+        <h1 data-en="Report an issue">问题反馈</h1>
+        <a href="https://github.com/Ninot1Quyi/chatgpt-desktop-community/issues" data-en="Browse issues">查看已有问题</a>
+      </div>
+      <p class="intro-note" data-en="No sign-in needed. Your report will be published as a public GitHub issue, usually within a few minutes.">无需登录。提交后将排队创建公开的 GitHub Issue，通常需要几分钟，繁忙时可能更久。</p>
+      <form id="report" method="post" action="./api/feedback">
+        <label><span data-en="Title">问题标题</span>
+          <input name="title" minlength="4" maxlength="100" required placeholder="用一句话描述你遇到的问题" data-placeholder="Summarize what happened">
+        </label>
+        <div class="fields">
+          <label><span data-en="Category">反馈类型</span>
+            <select name="kind">
+              <option value="bug" data-en="Bug report">使用异常</option>
+              <option value="idea" data-en="Feature request">功能建议</option>
+              <option value="other" data-en="Other">其他反馈</option>
+            </select>
+          </label>
+          <label><span data-en="Operating system">操作系统</span>
+            <select name="platform">
+              <option value="unspecified" data-en="Not specified">未指定</option>
+              <option>Windows</option>
+              <option>macOS</option>
+            </select>
+          </label>
+          <label><span data-en="App version (optional)">软件版本（选填）</span>
+            <input name="version" maxlength="32" placeholder="例如 0.2.1" data-placeholder="e.g. 0.2.1">
+          </label>
+        </div>
+        <label><span data-en="Details">详细描述</span>
+          <textarea name="description" minlength="10" maxlength="4000" required rows="5" aria-describedby="image-hint" placeholder="描述你遇到的问题，或直接在这里粘贴截图。" data-placeholder="Describe the issue or paste a screenshot here."></textarea>
+        </label>
+        <div class="attachments">
+          <div class="attachment-bar">
+            <button type="button" id="attach">
+              <svg aria-hidden="true" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="9" cy="9" r="1.5"/><path d="m4 17 5-4 4 3 4-5 4 4"/></svg>
+              <span data-en="Add image">添加图片</span>
+            </button>
+            <input type="file" id="files" multiple accept="image/png,image/jpeg,image/webp" hidden>
+            <span id="image-hint" data-en="Paste or drop up to 3 images · 5 MB each">可粘贴或拖入截图，最多 3 张，每张 5 MB 以内</span>
+          </div>
+          <div id="thumbnails" aria-live="polite"></div>
+          <p id="file-error" role="alert" hidden></p>
+        </div>
+        <input name="homepage" type="text" tabindex="-1" autocomplete="off" hidden>
+        <label class="consent">
+          <input type="checkbox" name="publish" required>
+          <span data-en="I agree to publish this text and any images. I have removed passwords, API keys, personal details and private logs.">我同意公开发布文字和图片，已移除密码、密钥、个人信息和私密日志。</span>
+        </label>
+        <p id="error" role="alert" hidden></p>
+        <button type="submit" data-en="Submit report" disabled>提交问题</button>
+        <noscript>请启用 JavaScript 后提交。Enable JavaScript to submit this form.</noscript>
+      </form>
+      <section id="receipt" aria-live="polite" hidden>
+        <h2 tabindex="-1"></h2>
+        <p></p>
+        <a id="issue" hidden></a>
+        <div>
+          <button id="refresh" data-en="Refresh status">刷新状态</button>
+          <button id="another" data-en="New report">继续反馈</button>
+        </div>
+      </section>
+    </section>
+  </main>
+</body>
+</html>

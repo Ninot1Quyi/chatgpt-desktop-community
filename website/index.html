@@ -1,0 +1,231 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ChatGPT Desktop Community · 轻量的 AI 编程工作区</title>
+  <meta name="description" content="在 Windows 和 macOS 上按项目管理 Codex、Claude Code、Kimi Code 和 Antigravity 的对话。切换助手，体验随之变化的桌面光影。">
+  <meta name="theme-color" content="#f8fbff">
+  <meta property="og:title" content="ChatGPT Desktop Community">
+  <meta property="og:description" content="一个窗口，四位 AI 编程助手。体验 Antigravity 和随助手切换的光影配色。">
+  <meta property="og:type" content="website">
+  <link rel="icon" href="./assets/community.png">
+  <link rel="stylesheet" href="./styles.css">
+  <link rel="stylesheet" href="./scenes.css">
+  <script defer src="./site.js"></script>
+  <script defer src="./scenes.js"></script>
+</head>
+<body id="top" data-agent-theme="codex">
+  <header>
+    <a class="brand" href="#top">
+      <img src="./assets/community.png" width="42" height="42" alt="">
+      <span>ChatGPT Desktop <span>Community</span></span>
+    </a>
+    <nav id="nav">
+      <a href="#workspace" data-en="Screenshots">产品截图</a>
+      <a href="#announcements" data-en="News">公告</a>
+      <a href="#features" data-en="Features">功能介绍</a>
+      <a href="#download" data-en="Downloads">下载安装</a>
+      <a href="#faq" data-en="FAQ">常见问题</a>
+    </nav>
+    <div class="tools">
+      <button id="language" type="button" aria-label="Switch to English" hidden><svg aria-hidden="true"><use href="./assets/icons.svg#globe"/></svg> <span>EN</span></button>
+      <a class="github" href="https://github.com/Ninot1Quyi/chatgpt-desktop-community" aria-label="GitHub"><svg aria-hidden="true"><use href="./assets/icons.svg#github"/></svg> <span>GitHub</span></a>
+      <button id="toggle" type="button" aria-label="导航菜单" aria-controls="nav" aria-expanded="false" hidden><svg aria-hidden="true"><use href="./assets/icons.svg#menu"/></svg> <svg aria-hidden="true"><use href="./assets/icons.svg#dismiss"/></svg></button>
+    </div>
+  </header>
+  <main>
+    <div class="backdrop" data-agent-theme="codex" aria-hidden="true"></div>
+    <section class="intro">
+      <a class="news-link" href="#announcements">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h4l10-4v15L8 15H4a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2ZM8 8v7m-4 0 2 6h3l-1-6m13-6v5"/></svg>
+        <span data-en="News">公告</span>
+        <span id="news-headline" data-en="v0.3.1 · Meet Antigravity">v0.3.1 · 新增 Antigravity 和光影切换</span>
+      </a>
+      <h1><span data-en="One workspace.">一个窗口，</span><span data-en="Four AI assistants.">四位 AI 编程助手</span></h1>
+      <p data-en="Organize chats with Codex, Claude Code, Kimi Code and Antigravity by project.">按项目管理 Codex、Claude Code、Kimi Code 和 Antigravity 的对话。</p>
+      <div class="actions">
+        <a href="./download/windows"><svg aria-hidden="true"><use href="./assets/icons.svg#windows"/></svg> <span data-en="Get for Windows">下载 Windows 版</span></a>
+        <a href="./download/macos"><svg aria-hidden="true"><use href="./assets/icons.svg#apple"/></svg> <span data-en="Get for macOS">下载 macOS 版</span></a>
+      </div>
+    </section>
+    <figure class="preview" id="workspace">
+      <div class="gallery-bar">
+        <div class="switcher">
+          <button type="button" data-agent="codex" data-view="review" aria-pressed="true" aria-controls="screen">
+            <span class="sculpture" aria-hidden="true"></span>
+            <span class="agent-name"><img src="./assets/codex.svg" width="26" height="26" alt="">Codex</span>
+            <span class="scene-label" data-en="Code review">代码审查</span>
+          </button>
+          <button type="button" data-agent="claude" data-view="chat" aria-pressed="false" aria-controls="screen">
+            <span class="sculpture" aria-hidden="true"></span>
+            <span class="agent-name"><img src="./assets/claude.svg" width="26" height="26" alt="">Claude Code</span>
+            <span class="scene-label" data-en="Build comparison">构建对比</span>
+          </button>
+          <button type="button" data-agent="kimi" data-view="files" aria-pressed="false" aria-controls="screen">
+            <span class="sculpture" aria-hidden="true"></span>
+            <span class="agent-name"><img src="./assets/kimi.svg" width="26" height="26" alt="">Kimi Code</span>
+            <span class="scene-label" data-en="Document preview">文档预览</span>
+          </button>
+          <button type="button" data-agent="antigravity" data-view="models" aria-pressed="false" aria-controls="screen">
+            <span class="sculpture" aria-hidden="true"></span>
+            <span class="agent-name"><img src="./assets/antigravity.svg" width="26" height="26" alt="">Antigravity</span>
+            <span class="scene-label" data-en="Regression tests">回归测试</span>
+          </button>
+          <canvas aria-hidden="true"></canvas>
+        </div>
+        <span class="capture" data-en="Switch assistants to preview their colors.">切换助手，预览专属光影。</span>
+        <div class="themes">
+          <button type="button" data-theme="light" aria-pressed="true" aria-controls="screen">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 1v2M12 21v2M1 12h2m18 0h2M4 4l1.5 1.5M18.5 18.5 20 20M4 20l1.5-1.5M18.5 5.5 20 4"/></svg>
+            <span data-en="Light">浅色</span>
+          </button>
+          <button type="button" data-theme="dark" aria-pressed="false" aria-controls="screen">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 13.5A9.3 9.3 0 0 1 10.5 3 9.3 9.3 0 1 0 21 13.5Z"/></svg>
+            <span data-en="Dark">深色</span>
+          </button>
+        </div>
+      </div>
+      <p class="screen-error" role="status" hidden></p>
+      <div class="screen-frame">
+        <img id="screen" src="./assets/review-zh-light.webp" width="1920" height="1032" alt="Codex 对话与右侧代码审查面板" fetchpriority="high">
+        <span class="light-rail" aria-hidden="true"><i></i></span>
+        <span class="light-bar" aria-hidden="true"><i></i></span>
+      </div>
+      <figcaption data-en="Windows preview · main branch · Sample data · Match agent colors on">Windows 实机截图 · main 分支 · 示例数据 · 已开启「跟随 Agent 配色」</figcaption>
+    </figure>
+    <section id="announcements" class="section" aria-labelledby="news-title">
+      <div class="news-heading">
+        <h2 id="news-title" data-en="Announcements">项目公告</h2>
+        <a href="https://github.com/Ninot1Quyi/chatgpt-desktop-community/releases" data-en="All releases on GitHub">查看全部版本</a>
+      </div>
+      <div class="news-list">
+        <template id="release-news">
+          <details open>
+            <summary>
+              <span class="news-meta"><span data-en="Release">版本更新</span><time></time></span>
+              <span class="news-title"></span>
+              <svg aria-hidden="true"><use href="./assets/icons.svg#add"/></svg>
+            </summary>
+            <div class="news-content">
+              <ul></ul>
+              <a data-en="Full release notes">完整更新说明</a>
+            </div>
+          </details>
+        </template>
+        <details data-version="v0.3.1" open>
+          <summary>
+            <span class="news-meta"><span data-en="Release">版本更新</span><time datetime="2026-12-24">2026.12.24</time></span>
+            <span class="news-title" data-en="v0.3.1 · Antigravity and new lighting effects">v0.3.1 · 新增 Antigravity 和光影切换</span>
+            <svg aria-hidden="true"><use href="./assets/icons.svg#add"/></svg>
+          </summary>
+          <div class="news-content">
+            <ul>
+              <li data-en="Add Antigravity in Settings → General → Providers. Switch between Gemini and Claude in the same Antigravity chat.">在「设置 → 通用 → 供应商」添加 Antigravity，同一段对话里可以切换 Gemini 和 Claude。</li>
+              <li data-en="Turn on Match agent colors in Appearance to see the sidebar and toolbar change as you switch assistants.">在「外观」开启「跟随 Agent 配色」，切换助手时，侧栏和顶栏会随之变色。</li>
+              <li data-en="Send more instructions while an assistant works. Missing command-line tools now download on demand.">任务运行中也能追加指令。首次使用缺少的命令行工具时，应用会联网下载并校验。</li>
+            </ul>
+            <a href="https://github.com/Ninot1Quyi/chatgpt-desktop-community/releases/tag/v0.3.1" data-en="Full release notes">完整更新说明</a>
+          </div>
+        </details>
+        <details>
+          <summary>
+            <span class="news-meta"><span data-en="Installation">安装提醒</span><time datetime="2026-12-24">2026.12.24</time></span>
+            <span class="news-title" data-en="Updating to v0.3.1 on macOS and Windows">v0.3.1 · macOS 和 Windows 更新指南</span>
+            <svg aria-hidden="true"><use href="./assets/icons.svg#add"/></svg>
+          </summary>
+          <div class="news-content">
+            <p data-en="On macOS, update manually using the universal DMG. This build uses an ad hoc signature and has not been notarized by Apple. macOS may block the app from opening.">macOS 需要手动下载通用版 DMG 更新。此版本采用临时签名，未经 Apple 公证，系统可能会阻止打开。</p>
+            <p data-en="The Windows installer supports automatic updates. For the portable version, download the new ZIP manually.">Windows 安装版支持自动更新。便携版用户请手动下载新版 ZIP。</p>
+            <a href="#download" data-en="Go to downloads">前往下载区</a>
+          </div>
+        </details>
+        <details data-version="v0.3.0">
+          <summary>
+            <span class="news-meta"><span data-en="Release">版本更新</span><time datetime="2026-12-23">2026.12.23</time></span>
+            <span class="news-title" data-en="v0.3.0 · Project groups and chat handoffs">v0.3.0 · 项目分组与跨助手对话</span>
+            <svg aria-hidden="true"><use href="./assets/icons.svg#add"/></svg>
+          </summary>
+          <div class="news-content">
+            <p data-en="Group conversations by project, pin frequently used projects and reorder them by dragging. When you switch assistants, the app asks before sharing a recent excerpt of the conversation.">对话可以按项目归类，常用项目支持收藏和拖动排序。在同一条对话里切换助手时，应用会先征得你的同意，再把最近的对话节选交给新助手。</p>
+            <a href="https://github.com/Ninot1Quyi/chatgpt-desktop-community/releases/tag/v0.3.0" data-en="Full release notes">完整更新说明</a>
+          </div>
+        </details>
+      </div>
+    </section>
+    <section id="features" class="section">
+      <h2 data-en="Inside the workspace">从选择助手到审查代码</h2>
+      <div class="features">
+        <article>
+          <svg aria-hidden="true"><use href="./assets/icons.svg#stack"/></svg>
+          <h3 data-en="Add Antigravity">接入 Antigravity</h3>
+          <p data-en="Add Antigravity as a provider and sign in with its CLI. Switch between Gemini and Claude in the Antigravity group without starting a new chat.">添加 Antigravity 供应商并登录后，可以在它的模型分组里切换 Gemini 和 Claude，沿用同一段对话。</p>
+        </article>
+        <article>
+          <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 16c4-1 6-9 10-10s6 1 8 2M3 20c6 0 8-8 12-9s5 0 6 1M3 11c2-1 4-5 6-6M13 19c2-3 5-4 8-3"/></svg>
+          <h3 data-en="Colors that follow your assistant">让光影跟随助手</h3>
+          <p data-en="Turn on Match agent colors in Appearance. As you switch assistants, light moves across the sidebar and toolbar in both light and dark modes.">在「设置 → 外观」开启「跟随 Agent 配色」。切换助手时，一道光沿侧栏和顶栏掠过，渐变过渡到新配色。浅色和深色模式都支持。</p>
+        </article>
+        <article>
+          <svg aria-hidden="true"><use href="./assets/icons.svg#panels"/></svg>
+          <h3 data-en="Review work alongside the chat">边聊边看改动</h3>
+          <p data-en="Open files, compare changes and run tests in the built-in terminal while keeping the conversation in view.">在对话旁打开文件，逐行查看代码变更。需要验证结果时，直接在内置终端里运行测试。</p>
+        </article>
+      </div>
+    </section>
+    <section id="download" class="section">
+      <div class="heading">
+        <h2 data-en="Downloads">下载安装</h2>
+        <a href="https://github.com/Ninot1Quyi/chatgpt-desktop-community/releases/latest" data-en="Latest GitHub release">查看 GitHub 最新版本</a>
+      </div>
+      <div class="platform">
+        <svg aria-hidden="true"><use href="./assets/icons.svg#windows"/></svg>
+        <div><h3>Windows</h3><p>x64<span data-release></span></p></div>
+        <a class="direct" data-en="Installer (.exe)" href="./download/windows">安装程序 EXE</a>
+        <a data-en="Portable ZIP" href="./download/windows-zip">便携版 ZIP</a>
+      </div>
+      <div class="platform">
+        <svg aria-hidden="true"><use href="./assets/icons.svg#apple"/></svg>
+        <div><h3>macOS</h3><p>Apple Silicon &amp; Intel<span data-release></span></p></div>
+        <a class="direct" data-en="Disk image (.dmg)" href="./download/macos">安装镜像 DMG</a>
+        <a data-en="Universal ZIP" href="./download/macos-zip">通用版 ZIP</a>
+      </div>
+      <p class="setup" data-en="The preview shows the main branch. Downloads use the latest GitHub release, which may not include every feature shown above.">上方演示来自 main 分支。下载按钮会自动获取 GitHub 最新正式版，部分预览功能可能尚未发布。</p>
+    </section>
+    <section id="faq" class="section">
+      <h2 data-en="Frequently asked questions">常见问题</h2>
+      <div>
+        <details>
+          <summary><span data-en="Is this an official OpenAI app?">这是 OpenAI 的官方应用吗？</span><svg aria-hidden="true"><use href="./assets/icons.svg#add"/></svg></summary>
+          <p data-en="ChatGPT Desktop Community is an independent open-source project. OpenAI does not sponsor, endorse or maintain it.">ChatGPT Desktop Community 是独立的开源社区项目。OpenAI 未赞助、背书或维护本项目。</p>
+        </details>
+        <details>
+          <summary><span data-en="Is the app free to use?">使用社区版需要付费吗？</span><svg aria-hidden="true"><use href="./assets/icons.svg#add"/></svg></summary>
+          <p data-en="The desktop client is free under the Apache 2.0 license. Each AI provider sets its own account requirements, usage limits and fees.">桌面客户端采用 Apache 2.0 许可，可免费下载和使用。模型服务的账号要求、用量限制和费用由各服务商决定。</p>
+        </details>
+        <details>
+          <summary><span data-en="How do I add Antigravity?">如何添加 Antigravity？</span><svg aria-hidden="true"><use href="./assets/icons.svg#add"/></svg></summary>
+          <p data-en="In a version with Antigravity support, open Settings → General → Providers → Add provider and select Antigravity. Sign in to the Antigravity CLI (agy) when prompted. Your CLI account determines which models and chats appear.">在支持 Antigravity 的版本中，打开「设置 → 通用 → 供应商 → 添加供应商」，选择 Antigravity，按提示登录 Antigravity CLI（agy）。可用模型和历史对话取决于当前 CLI 账号。</p>
+        </details>
+        <details>
+          <summary><span data-en="Do I need to set up all four assistants?">需要同时配置四位助手吗？</span><svg aria-hidden="true"><use href="./assets/icons.svg#add"/></svg></summary>
+          <p data-en="No. Each assistant keeps its own sign-in, models and chat history. Sign in to the one you need, choose a project and a model, then start a new chat.">只需登录你要用的助手。每位助手保留自己的登录状态、模型和历史记录。打开「新建对话」，选择项目和模型，就可以开始提问。</p>
+        </details>
+        <details>
+          <summary><span data-en="What can an assistant do on my computer?">助手可以访问我的本地文件吗？</span><svg aria-hidden="true"><use href="./assets/icons.svg#add"/></svg></summary>
+          <p data-en="File access and command execution depend on the assistant and its permissions. Review the working directory and approval settings before you begin.">助手能读取哪些文件、执行哪些命令，取决于所选助手及权限配置。开始任务前，请检查工作目录和审批设置。</p>
+        </details>
+      </div>
+    </section>
+  </main>
+  <footer>
+    <a href="#top" class="brand"><img src="./assets/community.png" alt="" width="34" height="34">ChatGPT Desktop Community</a>
+    <div>
+      <a href="https://github.com/Ninot1Quyi/chatgpt-desktop-community" aria-label="GitHub"><svg aria-hidden="true"><use href="./assets/icons.svg#github"/></svg> GitHub</a>
+      <a id="feedback" href="./feedback.html" data-en="Report an issue">问题反馈</a>
+      <a href="https://github.com/Ninot1Quyi/chatgpt-desktop-community/blob/main/LICENSE">Apache 2.0</a>
+    </div>
+    <p data-en="An independent community project. Not affiliated with OpenAI.">独立社区项目，与 OpenAI 无隶属关系。</p>
+  </footer>
+</body>
+</html>

@@ -1,0 +1,194 @@
+.switcher {
+  grid-column: 1 / -1;
+  isolation: isolate;
+  position: relative;
+  height: clamp(166px, 14.2vw, 246px);
+  border-block: 1px solid #fff;
+  background: white;
+  overflow: hidden;
+  touch-action: pan-y pinch-zoom;
+}
+.switcher canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+.switcher:not(.live) canvas { visibility: hidden; }
+[data-agent="codex"] {
+  --ink: #1554cc;
+  --haze: #b4d4ff;
+  --art: url("./assets/codex-3d.webp");
+  --delay: .19s;
+}
+[data-agent="claude"] {
+  --ink: #b74827;
+  --haze: #ffd3af;
+  --art: url("./assets/claude-3d.webp");
+  --delay: .06s;
+}
+[data-agent="kimi"] {
+  --ink: #006e70;
+  --haze: #91e5df;
+  --art: url("./assets/kimi-3d.webp");
+  --delay: .27s;
+}
+[data-agent="antigravity"] {
+  --ink: #6143bb;
+  --haze: #ceb5ff;
+  --art: url("./assets/antigravity-3d.webp");
+  --delay: .13s;
+}
+.switcher button {
+  position: relative;
+  display: grid;
+  grid-template: 1fr 1fr / max-content minmax(0, 1fr);
+  flex: 1 1 0;
+  min-width: 0;
+  height: 100%;
+  padding: 7px clamp(6px, .65vw, 20px) 7px clamp(14px, 1.85vw, 52px);
+  gap: 11px clamp(6px, .62vw, 16px);
+  overflow: hidden;
+  background: linear-gradient(120deg, #ffffffed 3%, #fff7 66%, #ffffffb5), var(--haze);
+  outline-offset: -5px;
+}
+.switcher button + button { border-left: 2px solid #fff; }
+.switcher button::before, .switcher button::after {
+  content: "";
+  position: absolute;
+  pointer-events: none;
+  inset: 0;
+}
+.switcher button::before {
+  background:
+    radial-gradient(ellipse 80% 105% at 81% 50%, var(--haze), transparent),
+    linear-gradient(118deg, #ffffff22 45%, #fff9 45.15%, transparent 48%);
+  opacity: .35;
+}
+.switcher button::after {
+  z-index: 3;
+  top: auto;
+  height: 3px;
+  transform: scaleX(0);
+  background: linear-gradient(90deg, var(--ink), var(--haze), var(--ink));
+}
+.switcher [aria-pressed="true"]::after { transform: scaleX(1); }
+.switcher [aria-pressed="true"]::before,
+.switcher button:focus-visible::before { opacity: 1; }
+.sculpture {
+  position: relative;
+  grid-area: 1 / 2 / 3 / 3;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  background: var(--art) center / contain no-repeat;
+  pointer-events: none;
+}
+.sculpture::before {
+  content: "";
+  position: absolute;
+  inset: 87% 10% 0;
+  background: radial-gradient(ellipse closest-side, var(--ink), transparent);
+  opacity: .14;
+}
+.live .sculpture { background-image: none; }
+.agent-name, .scene-label {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  white-space: nowrap;
+}
+.agent-name {
+  align-self: end;
+  gap: .42em;
+  font-size: clamp(1rem, 1.46vw, 1.9rem);
+  font-weight: 650;
+  letter-spacing: -.043em;
+}
+.agent-name img { height: 1.12em; width: 1.12em; }
+.scene-label {
+  align-self: start;
+  gap: 9px;
+  font-size: clamp(.88rem, 1.05vw, 1.1rem);
+  letter-spacing: .035em;
+  color: #46546b;
+}
+.scene-label::before { content: ""; width: 1.6em; height: 1px; background: var(--ink); }
+[aria-pressed="true"] .scene-label { color: var(--ink); }
+@media (min-width: 1081px) {
+  .switcher button[aria-pressed="true"] { flex-grow: 1.32; }
+  .switcher:has(button:focus-visible) button { flex-grow: 1; }
+  .switcher:has(button:focus-visible) button:focus-visible { flex-grow: 1.32; }
+}
+@media (min-width: 1081px) and (hover: hover) {
+  .switcher:has(button:hover) button:not(:hover) { flex-grow: 1; }
+  .switcher:has(button:hover) button:hover { flex-grow: 1.32; }
+  .switcher button:hover::before { opacity: 1; }
+  .switcher button:hover .scene-label { color: var(--ink); }
+}
+@media (max-width: 1080px) {
+  .switcher { height: clamp(172px, 25vw, 210px); }
+  .switcher button { display: flex; flex-direction: column; justify-content: flex-end; padding: 8px 4px 18px; gap: 5px; }
+  .sculpture { flex: 1; height: auto; }
+  .agent-name, .scene-label { align-self: center; }
+  .agent-name { font-size: clamp(.84rem, 2.52vw, 1.18rem); gap: .32em; }
+  .agent-name img { display: none; }
+  .scene-label { font-size: clamp(.73rem, 2.1vw, .82rem); letter-spacing: 0; }
+  .scene-label::before { display: none; }
+}
+@media (max-width: 540px) {
+  .switcher {
+    display: grid;
+    grid-template: repeat(2, minmax(0, 1fr)) / repeat(2, minmax(0, 1fr));
+    gap: 2px;
+    height: clamp(256px, 69vw, 316px);
+  }
+  .switcher button { padding: 5px 3px 11px; gap: 3px; }
+  .switcher button + button { border: none; }
+  .agent-name { font-size: clamp(.9rem, 4vw, 1.1rem); }
+  .scene-label { font-size: .75rem; }
+  .capture { text-wrap: balance; }
+}
+@keyframes open-panel {
+  from { clip-path: inset(0 50%); }
+  to { clip-path: inset(0); }
+}
+@keyframes rise {
+  from { opacity: 0; transform: translateY(16px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@keyframes sweep {
+  from { transform: translateX(-120%) skew(-20deg); }
+  to { transform: translateX(120%) skew(-20deg); }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .intro h1, .intro p, .actions, .screen-frame, .agent-name, .scene-label {
+    animation: rise .64s cubic-bezier(.22,.74,.19,1) backwards;
+  }
+  .intro p { animation-delay: .08s; }
+  .actions { animation-delay: .15s; }
+  .screen-frame { animation-delay: .24s; }
+  .agent-name, .scene-label { animation-delay: calc(.22s + var(--delay)); }
+  .switcher button {
+    transition: flex-grow .56s cubic-bezier(.22,.8,.2,1);
+    animation: open-panel .75s cubic-bezier(.74,0,.2,1) var(--delay) backwards;
+  }
+  .switcher button::before, .switcher button::after,
+  .scene-label { transition: transform .45s cubic-bezier(.22,.8,.2,1), opacity .4s, color .3s; }
+  .switcher button:active .agent-name { transform: translateY(1px); }
+  .switcher::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: 2;
+    background: linear-gradient(90deg, transparent 35%, #ffffff85, transparent 65%);
+    pointer-events: none;
+    animation: sweep 1.48s .32s both;
+  }
+  .switcher:not(.live) button:is(:hover, :focus-visible) .sculpture {
+    transform: scale(1.035) rotate(8deg);
+  }
+  .sculpture { transition: transform .65s cubic-bezier(.22,.8,.2,1); }
+}

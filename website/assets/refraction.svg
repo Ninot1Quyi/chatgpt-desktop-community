@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="-32 0 480 840" preserveAspectRatio="none">
+  <defs>
+    <linearGradient id="glass" x1="0" y1="0" x2="1" y2=".25">
+      <stop stop-color="#fff" stop-opacity="0"/>
+      <stop offset=".33" stop-color="#fff" stop-opacity=".06"/>
+      <stop offset=".72" stop-color="#fff" stop-opacity=".48"/>
+      <stop offset="1" stop-color="#fff" stop-opacity=".08"/>
+    </linearGradient>
+    <linearGradient id="rim" x1="0" y1="0" x2="0" y2="1">
+      <stop stop-color="#fff" stop-opacity="0"/>
+      <stop offset=".19" stop-color="#fff" stop-opacity=".84"/>
+      <stop offset=".5" stop-color="#fff" stop-opacity=".12"/>
+      <stop offset=".8" stop-color="#fff" stop-opacity="1"/>
+      <stop offset="1" stop-color="#fff" stop-opacity=".12"/>
+    </linearGradient>
+    <linearGradient id="shade" x1="0" y1="0" x2=".78" y2=".2">
+      <stop stop-color="#27203c" stop-opacity="0"/>
+      <stop offset=".68" stop-color="#27203c" stop-opacity=".21"/>
+      <stop offset="1" stop-color="#27203c" stop-opacity="0"/>
+    </linearGradient>
+    <g id="fold">
+      <path fill="url(#shade)" d="M311 -5C180 224 378 283 282 524S185 747 195 860H319C274 701 395 625 384 394S281 208 392 -5Z"/>
+      <path fill="url(#glass)" d="M311 -5C180 224 378 283 282 524S185 747 195 860C136 786 166 668 231 506S177 259 211 -5Z"/>
+      <path fill="none" stroke="url(#rim)" stroke-width="1.3" d="M311 -5C180 224 378 283 282 524S185 747 195 860"/>
+    </g>
+  </defs>
+  <use xlink:href="#fold" transform="translate(-128) skewX(-4)" opacity=".17"/>
+  <use xlink:href="#fold" transform="translate(-91) skewX(-3)" opacity=".26"/>
+  <use xlink:href="#fold" transform="translate(-57) skewX(-2)" opacity=".4"/>
+  <use xlink:href="#fold" transform="translate(-25) skewX(-1)" opacity=".56"/>
+  <use xlink:href="#fold" transform="translate(4)" opacity=".8"/>
+  <use xlink:href="#fold" transform="translate(30) skewX(1)" opacity=".96"/>
+</svg>
