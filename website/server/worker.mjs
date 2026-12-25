@@ -7,7 +7,7 @@ const kinds = { bug: "使用异常", idea: "功能建议", other: "其他反馈"
 const invalid = () => json({ error: "invalid" }, 400);
 
 const releases = "https://github.com/" + repository + "/releases";
-const stableTag = /^v\d+\.\d+\.\d+$/;
+const releaseTag = /^v\d+\.\d+\.\d+(?:-beta\.[1-9]\d*)?$/;
 const downloads = {
   "/download/windows": v => `ChatGPT-Desktop-Community-Setup-${v}-win32-x64.exe`,
   "/download/windows-zip": v => `ChatGPT-Desktop-Community-${v}-win32-x64-portable.zip`,
@@ -53,7 +53,7 @@ async function latestRelease() {
     if (response.ok) {
       const release = await response.json();
       const tag = release.tag_name;
-      if (release.draft || release.prerelease || !stableTag.test(tag)) return null;
+      if (release.draft || release.prerelease || !releaseTag.test(tag)) return null;
       const names = new Set(release.assets.filter(a => a.state === "uploaded" && a.size > 0).map(a => a.name));
       const complete = Object.values(downloads).every(name => names.has(name(tag.slice(1))));
       cachedRelease = { tag, names, notice: announcement(release), expires: Date.now() + (complete ? 180000 : 15000) };
@@ -67,7 +67,7 @@ async function latestRelease() {
     const location = response.headers.get("Location");
     const prefix = releases + "/tag/";
     const tag = location?.startsWith(prefix) && location.slice(prefix.length);
-    if (response.status === 302 && stableTag.test(tag)) {
+    if (response.status === 302 && releaseTag.test(tag)) {
       cachedRelease = { tag, expires: Date.now() + 60000 };
       return cachedRelease;
     }

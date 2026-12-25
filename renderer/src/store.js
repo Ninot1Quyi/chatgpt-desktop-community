@@ -3,6 +3,7 @@ import * as api from "./api.js";
 import { panelHook } from "./lib/panelHook.js";
 import { applyAppearance, setDesktopAppearance } from "./lib/appearance.js";
 import { DEFAULT_LANGUAGE, translate } from "./lib/i18n.mjs";
+import { desktopVersion } from "./lib/desktopVersion.mjs";
 import {
   EXTERNAL_RUNTIME_IDS,
   RUNTIME_IDS,
@@ -291,13 +292,13 @@ export const useStore = create((set, get) => ({
       if (s.manualDownload && s.status === "available" && s.version !== announcedVersion) {
         announcedVersion = s.version;
         if (!get().ui.updatesOpen) {
-          get().toast(translate(get().ui.language, "Desktop app {version} is available", { version: s.version }), "info", {
+          get().toast(translate(get().ui.language, "Desktop app {version} is available", { version: desktopVersion(s.version) }), "info", {
             label: "View updates", onClick: () => get().setUi({ updatesOpen: true }),
           });
         }
       }
       if (!s.manualDownload && s.status === "downloaded" && previous?.status !== "downloaded") {
-        get().toast(`Version ${s.version || ""} downloaded — restart to update (Settings → Updates)`);
+        get().toast(`Version ${desktopVersion(s.version) || ""} downloaded — restart to update (Settings → Updates)`);
       }
     };
     api.onUpdateStatus?.((s) => {

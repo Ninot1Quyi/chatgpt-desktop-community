@@ -32,6 +32,18 @@ function fixture(t) {
   };
 }
 
+test("a beta label must never replace the exact update version during installation", async (t) => {
+  const f = fixture(t);
+  f.autoUpdater.checkForUpdates = async () => ({
+    isUpdateAvailable: true,
+    updateInfo: { version: "0.3.3-beta.1" },
+  });
+  await f.check();
+  assert.equal(await f.install("v0.3.3 Beta 1"), "retry");
+  assert.equal(await f.install("0.3.3-beta.1"), "ok");
+  assert.deepEqual(f.calls, ["download", "install"]);
+});
+
 test("only the displayed release can download and trigger a single install", async (t) => {
   const f = fixture(t);
   assert.equal(manualDownload, true);

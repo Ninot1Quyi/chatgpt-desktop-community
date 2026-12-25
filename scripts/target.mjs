@@ -148,6 +148,7 @@ function builderConfig(checksums) {
       owner: "Ninot1Quyi",
       repo: "chatgpt-desktop-community",
       releaseType: "release",
+      channel: "latest",
     }],
   };
 

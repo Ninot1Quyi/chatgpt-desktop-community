@@ -40,6 +40,24 @@ test("all four downloads follow the Latest release after the three minute cache 
   assert.equal(next.headers.get("Location"), github + "/download/v2.0.0/" + packages.windows.replace("1.12.3", "2.0.0"));
 });
 
+test("a beta-labelled full Latest release keeps its exact tag and asset names", async t => {
+  const tag = "v0.3.3-beta.1";
+  const release = {
+    tag_name: tag,
+    assets: assets.map(asset => ({ ...asset, name: asset.name.replace("1.12.3", tag.slice(1)) })),
+    prerelease: true,
+  };
+  const get = await setup(t, async () => Response.json(release));
+  assert.equal((await get("/api/release")).status, 200);
+  assert.equal((await get("/download/windows")).headers.get("Location"), github + "/latest");
+  release.prerelease = false;
+  assert.equal((await (await get("/api/release")).json()).tag, tag);
+  for (const [route, name] of Object.entries(packages)) {
+    const location = (await get("/download/" + route)).headers.get("Location");
+    assert.equal(location, github + "/download/" + tag + "/" + name.replace("1.12.3", tag.slice(1)));
+  }
+});
+
 test("missing packages, unfinished uploads, uninstallers and previews never become downloads", async t => {
   let now = 0;
   t.mock.method(Date, "now", () => now);

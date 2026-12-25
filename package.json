@@ -1,7 +1,7 @@
 {
   "name": "chatgpt-desktop-community",
   "productName": "ChatGPT Desktop Community",
-  "version": "0.3.2",
+  "version": "0.3.3-beta.1",
   "private": true,
   "description": "Community desktop client for ChatGPT and Codex, powered by the local codex app-server",
   "main": "dist-main/index.cjs",

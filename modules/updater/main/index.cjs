@@ -38,6 +38,9 @@ function initUpdater({ broadcast, busy }) {
   }
 
   const { autoUpdater } = require("electron-updater");
+  // A beta-labelled full release still follows GitHub Latest. Never opt
+  // installed users into separate GitHub prereleases based on the label.
+  autoUpdater.allowPrerelease = false;
   autoUpdater.autoDownload = !host.manualDownload;
   autoUpdater.autoInstallOnAppQuit = false;
   host.registerUpdates({ app, ipcMain, autoUpdater, send, busy, status: () => last });

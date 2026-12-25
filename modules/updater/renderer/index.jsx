@@ -1,6 +1,7 @@
 import React from "react";
 import * as api from "@app/api.js";
 import { useStore } from "@app/store.js";
+import { desktopVersion } from "@app/lib/desktopVersion.mjs";
 import { useT } from "@app/i18n.jsx";
 import { Dialog, Spinner } from "@app/components/ui.jsx";
 import { IconArrowUp, IconRefresh, IconX, LucideIcon } from "@app/components/icons.jsx";
@@ -46,8 +47,8 @@ export function DesktopUpdateRow({ inList = false, locked = false }) {
       <div className="min-w-0 flex-1" aria-live="polite">
         <div className="flex flex-wrap items-center gap-1 text-[0.8125rem] font-medium tabular-nums">
           <span>{t("Desktop app")}</span>
-          <span className="text-(--fg-secondary)">{current}</span>
-          {version && <span className="text-(--accent)">→ {version}</span>}
+          <span className="text-(--fg-secondary)">{desktopVersion(current)}</span>
+          {version && <span className="text-(--accent)">→ {desktopVersion(version)}</span>}
         </div>
         <div className="mt-0.5 text-[0.6875rem] leading-4 text-(--fg-tertiary)">{detail}</div>
         {checkFailed && version && !checking && (

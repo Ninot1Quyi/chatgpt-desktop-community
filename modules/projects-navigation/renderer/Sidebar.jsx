@@ -4,6 +4,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { useStore, runtimeConnected, planLabel } from "@app/store.js";
 import { cx } from "@app/lib/cx.js";
+import { desktopVersion } from "@app/lib/desktopVersion.mjs";
 import { cssPixelsToRem } from "@app/lib/cssUnits.js";
 import { pollWhileVisible, whileVisible } from "@app/lib/visibility.mjs";
 import { persist, stored } from "@modules/preferences/state";
@@ -884,7 +885,7 @@ function Footer() {
       ? t("Restart to update")
       : updateStatus?.status === "downloading"
         ? t("Downloading update — {percent}%", { percent: updateStatus.percent ?? 0 })
-        : t("Version {version} found, downloading…", { version: updateStatus?.version || "" });
+        : t("Version {version} found, downloading…", { version: desktopVersion(updateStatus?.version) || "" });
   const handleUpdate = () => {
     if (updateStatus?.status === "downloaded") {
       installUpdate();

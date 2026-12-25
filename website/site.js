@@ -179,7 +179,7 @@ let releaseItem;
 // A newer release shares the download lookup, so the two version numbers agree.
 function renderAnnouncement() {
   if (!recentRelease) return;
-  const { tag, notice } = recentRelease;
+  const { tag, notice, displayVersion } = recentRelease;
   const english = document.documentElement.lang === "en";
   if (!releaseItem) {
     releaseItem = releaseTemplate.content.querySelector("details").cloneNode(true);
@@ -187,7 +187,7 @@ function renderAnnouncement() {
     initialRelease.open = false;
     initialRelease.before(releaseItem);
   }
-  const title = english ? `${tag} is now available` : `${tag} 已发布`;
+  const title = english ? `${displayVersion} is now available` : `${displayVersion} 已发布`;
   headline.textContent = title;
   releaseItem.querySelector(".news-title").textContent = title;
   releaseItem.querySelector("a").href =
@@ -238,10 +238,12 @@ async function showRelease() {
       const release = await response.json();
       if (request !== releaseRequest) return;
       const { tag } = release;
-      if (/^v\d+\.\d+\.\d+$/.test(tag)) {
-        label = " · " + tag;
+      const match = /^(v\d+\.\d+\.\d+)(?:-beta\.([1-9]\d*))?$/.exec(tag);
+      if (match) {
+        const displayVersion = match[2] ? `${match[1]} Beta ${match[2]}` : tag;
+        label = " · " + displayVersion;
         if (!newsList.querySelector(`[data-version="${tag}"]`)) {
-          recentRelease = release;
+          recentRelease = { ...release, displayVersion };
           renderAnnouncement();
         } else if (releaseItem) {
           releaseItem.remove();

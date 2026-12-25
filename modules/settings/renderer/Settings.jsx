@@ -5,6 +5,7 @@ import React, { useEffect, useState } from "react";
 import { useStore, normalizePermission, planLabel } from "@app/store.js";
 import * as api from "@app/api.js";
 import { cx } from "@app/lib/cx.js";
+import { desktopVersion } from "@app/lib/desktopVersion.mjs";
 import { SUPPORTED_LANGUAGES, normalizeLanguage, useT } from "@app/i18n.jsx";
 import {
   codexRateLimitSections,
@@ -370,16 +371,16 @@ function UpdateRow() {
     status === "dev" ? t("Updates are only available in packaged builds") :
     status === "disabled" ? t("Updates are disabled in this portable build") :
     status === "checking" ? t("Checking for updates…") :
-    status === "available" ? t("Version {version} found, downloading…", { version: st.version }) :
+    status === "available" ? t("Version {version} found, downloading…", { version: desktopVersion(st.version) }) :
     status === "downloading" ? t("Downloading update — {percent}%", { percent: st.percent ?? 0 }) :
-    status === "downloaded" ? t("Version {version} is ready to install", { version: st.version }) :
+    status === "downloaded" ? t("Version {version} is ready to install", { version: desktopVersion(st.version) }) :
     status === "none" ? t("You're up to date") :
     status === "error" ? t("Update check failed: {message}", { message: st.message || t("unknown error") }) :
-    t("Current version {version}", { version: version || t("unknown") });
+    t("Current version {version}", { version: desktopVersion(version) || t("unknown") });
   const busy = status === "checking" || status === "available" || status === "downloading";
   const btnCls = "flex h-7 shrink-0 items-center rounded-full border border-(--border) px-3 text-sm hover:bg-(--surface-hover) disabled:opacity-50";
   return (
-    <Row title="App updates" desc={desc}>
+    <Row title="App updates" desc={version && status !== "idle" ? `${desktopVersion(version)} · ${desc}` : desc}>
       {status === "downloaded" ? (
         <button className={btnCls} onClick={() => api.installUpdate()}>{t("Restart to update")}</button>
       ) : (
