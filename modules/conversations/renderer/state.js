@@ -17,6 +17,7 @@ export function createConversationState(readPreference) {
     conversations: {},
     pendingNewThread: false,
     cwd: readPreference("composer.cwd", null),
+    draftProjectId: readPreference("composer.projectId", null),
     runtime: readPreference("composer.runtime", "codex"),
     modelSelections: readPreference("composer.models", {
       codex: readPreference("composer.model", null),

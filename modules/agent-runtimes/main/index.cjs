@@ -289,7 +289,9 @@ async function runExternalAgent(request, {
   const catalog = await getRuntimeCatalog({ homePath, env, host: implementation, runtime, model: request.model });
   const selected = validateRun(request, catalog);
   const cwd = request.cwd && fs.existsSync(request.cwd) ? request.cwd : homePath;
-  const directories = cwd === request.cwd && additionalDirectories ? await additionalDirectories(cwd) : [];
+  if (request.communityProjectId && cwd !== request.cwd) throw new Error("The project directory is no longer available");
+  const directories = cwd === request.cwd && additionalDirectories
+    ? await additionalDirectories(cwd, request.communityProjectId) : [];
   let sessionId = request.sessionId || null;
   let steerCount = 0;
   let child;

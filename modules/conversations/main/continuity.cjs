@@ -89,7 +89,7 @@ function registerContinuity({ ipcMain, userDataPath, additionalDirectories }) {
   const observed = new WeakSet();
   ipcMain.handle("conversations:journal", (event, request) => {
     if (request.action === "workspace") {
-      return additionalDirectories(request.cwd).then((roots) =>
+      return additionalDirectories(request.cwd, request.communityProjectId).then((roots) =>
         createHash("sha256").update(JSON.stringify(roots.sort())).digest("hex"));
     }
     const sender = event.sender;

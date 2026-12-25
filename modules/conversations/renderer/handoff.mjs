@@ -19,6 +19,8 @@ function validRanges(link) {
   for (const part of [link.base, ...link.hops]) {
     const { runtime, sessionId, count, tail } = part;
     const seeded = part.seedDigest != null;
+    if (part.codexContext && (runtime !== "codex" || part === link.base || sessionId === link.base.sessionId
+      || part.codexContext !== true || part.offset !== (ends.get(sessionId) ?? 0))) return false;
     if (seeded && (part === link.base || link.origin !== "codex" || runtime === "codex"
       || ends.has(sessionId) || !at || part.offset !== at || !Number.isSafeInteger(part.seedDigest))) return false;
     if (!validSession(runtime, sessionId) || part.at !== at || !Number.isSafeInteger(part.offset)
@@ -139,6 +141,25 @@ function upgradeLink(link, histories) {
   return validRanges(indexed) ? indexed : null;
 }
 
+// 0.3.2 could hash only the reply when turn/completed omitted the user item.
+// Recover that specific one-turn record only if its original marker, native
+// turn ID and entire reply still match. Leave native files untouched.
+function recoverCodexDigests(link, histories) {
+  let repaired;
+  for (const [i, part] of link.hops.entries()) {
+    if (part.runtime !== "codex" || part.codexContext || !part.coverage || part.count !== 1 || part.digest == null) continue;
+    const turn = histories.get(part.sessionId)?.turns?.[part.offset];
+    if (!turn || turn.id !== part.tail || boundary(turn) !== part.id
+      || !turn.items.find((item) => item.type === "userMessage")?.content?.some((p) =>
+        p.type === "text" && p.text?.includes("[End community handoff " + part.id + "]"))) continue;
+    const answer = { items: turn.items.filter((item) => item.type === "agentMessage") };
+    if (digestRange([answer], 0, 1) !== part.digest) continue;
+    repaired ??= [...link.hops];
+    repaired[i] = { ...part, digest: digestRange([turn], 0, 1) };
+  }
+  return repaired ? { ...link, hops: repaired } : link;
+}
+
 async function replayHandoffs(link, histories, missing) {
   const result = [];
   for (const part of [link.base, ...link.hops]) {
@@ -148,13 +169,13 @@ async function replayHandoffs(link, histories, missing) {
     const offset = part.offset - (history?.skipped || 0);
     if (!turns || (count && turnStamp(runtime, turns[offset + count - 1]) !== tail)
       || (part.digest != null && part.digest !== await verifyRange(turns, offset, count))
-      || (part.seedDigest == null && id && boundary(turns[offset]) !== id)) {
+      || (part.seedDigest == null && !part.codexContext && id && boundary(turns[offset]) !== id)) {
       missing.add(runtime);
       continue;
     }
     for (let i = offset; i < offset + count; i++) {
       const turn = turns[i];
-      const items = (turn.items || []).map((item) => displayItem(item, (key) => key === id));
+      const items = part.codexContext ? turn.items : (turn.items || []).map((item) => displayItem(item, (key) => key === id));
       // Positional IDs like kimi-turn:1 repeat across sessions.
       const turnId = runtime === "codex" ? turn.id : `${sessionId}/${turn.id}`;
       result.push({ ...turn, id: turnId, runtime, threadId: sessionId, items, nativeStamp: turnStamp(runtime, turn),
@@ -238,6 +259,7 @@ export function createHandoffSlice(set, get, { api, stored, persist, branchRow }
         return {
           at: part.at, offset: part.offset, count, runtime: part.runtime, sessionId: part.sessionId,
           ...(part.id && { id: part.id }),
+          ...(part.codexContext && { codexContext: true }),
           ...(part.seedDigest != null && { seedDigest: part.seedDigest }),
           tail: tail?.nativeStamp || turnStamp(part.runtime, tail),
           digest: count === part.count && part.digest != null ? part.digest : await verifyRange(current.turns, part.at, count),
@@ -255,6 +277,7 @@ export function createHandoffSlice(set, get, { api, stored, persist, branchRow }
       const thread = branchRow(root, link, state.sidebarEdits.threadNames[parent] || current.thread?.name, state.ui.language);
       const key = lists[origin];
       if (api.conversationJournal) await api.conversationJournal({ action: "branch", operation: link.revision, root, link });
+      if (!worktree) get().bindWorkspace(root, state.workspaceId({ id: parent, cwd: link.cwd }));
       const handoffs = { ...get().handoffs, [root]: link };
       if (!api.conversationJournal) persist(HANDOFF_KEY, handoffs);
       set((s) => ({
@@ -360,7 +383,7 @@ export function createHandoffSlice(set, get, { api, stored, persist, branchRow }
       }
       await Promise.all([loadNext(), loadNext()]);
       if (get().isChatHidden(root) || !get().conversations[root]?.loading) return;
-      const indexed = link.base ? link : upgradeLink(link, histories);
+      const indexed = link.base ? recoverCodexDigests(link, histories) : upgradeLink(link, histories);
       if (!indexed) missing.add(link.origin);
       else if (indexed !== link) set((s) => ({ handoffs: { ...s.handoffs, [root]: indexed } }));
       const turns = indexed ? await replayHandoffs(indexed, histories, missing) : [];

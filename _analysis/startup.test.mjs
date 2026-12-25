@@ -7,6 +7,7 @@ import { buildSync } from "esbuild";
 import { rendererAliases, resolveTarget } from "../build/targets.mjs";
 import { activeCodexId, readHandoffs } from "../modules/conversations/renderer/handoff.mjs";
 import { buildPull } from "../modules/conversations/renderer/pull.mjs";
+import { digestRange } from "../modules/conversations/renderer/continuity.mjs";
 
 const { metafile, outputFiles } = buildSync({
   entryPoints: ["renderer/src/store.js"],
@@ -38,6 +39,7 @@ function createRenderer(request, overrides = {}, localStorage, confirm) {
     require: createRequire(import.meta.url),
     window: { codexBridge, confirm },
     crypto: { randomUUID },
+    TextEncoder,
     localStorage,
     setTimeout,
     clearTimeout,
@@ -125,6 +127,7 @@ function switchingFixture(origin) {
   };
   const sessions = {};
   const requests = [];
+  const imports = [];
   const confirmations = [];
   const root = ids[origin];
   let store;
@@ -179,6 +182,11 @@ function switchingFixture(origin) {
       const id = params.threadId;
       if (method === "thread/list") return { data: list("codex") };
       if (method === "thread/read") return structuredClone({ thread: { ...sessions[id].thread, turns: sessions[id].turns } });
+      if (method === "thread/inject_items") {
+        assert.ok(sessions[id] && id !== root);
+        imports.push(structuredClone(params));
+        return {};
+      }
       if (method === "thread/start") {
         createId("codex");
         sessions[ids.codex] = newSession(ids.codex);
@@ -195,7 +203,8 @@ function switchingFixture(origin) {
         notify("turn/started", { turn: { id: reply.id, items: [] } });
         notify("item/completed", { turnId: reply.id, item: reply.items[0] });
         notify("item/agentMessage/delta", { turnId: reply.id, itemId: reply.items.at(-1).id, delta: "stream" });
-        notify("turn/completed", { turn: reply });
+        // Codex 0.180.0 omits the prior item/completed user message here.
+        notify("turn/completed", { turn: { ...reply, items: reply.items.slice(1) } });
       }
       return {};
     },
@@ -213,7 +222,7 @@ function switchingFixture(origin) {
     });
     return state().openThread(root);
   };
-  return { root, ids, saved, sessions, requests, confirmations, boot, state, bridge, turn };
+  return { root, ids, saved, sessions, requests, imports, confirmations, boot, state, bridge, turn };
 }
 
 for (const order of [
@@ -242,7 +251,7 @@ for (const order of [
         assert.equal(request.sessionId, null);
         assert.deepEqual(Array.from(request.nativeHistory, (entry) => entry.user), prompts);
         assert.doesNotMatch(JSON.stringify(request.nativeHistory), /private-log|private-thought|Community handoff/);
-      } else if (received === 1) assert.equal(wire, text);
+      } else if (received === 1 || agent === "codex") assert.equal(wire, text);
       else assert.ok(wire.includes(prompts.at(-1)));
       if (received === 4 && origin !== "codex") {
         assert.doesNotMatch(wire, /Original objective|question-2/);
@@ -269,7 +278,7 @@ const allAgents = ["codex", "claude", "kimi", "antigravity"];
 for (const source of allAgents) {
   for (const target of allAgents.filter((agent) => agent !== source)) {
     test(`branch isolation, draft pull and restart: ${source} -> ${target}`, async () => {
-      const { boot, state, root, sessions, requests, saved, turn } = switchingFixture(source);
+      const { boot, state, root, sessions, requests, imports, saved, turn } = switchingFixture(source);
       sessions[root].turns.push(turn(root, "must keep the old Excel headers"));
       await boot();
       state().setModel(target, target);
@@ -292,6 +301,10 @@ for (const source of allAgents) {
         assert.deepEqual(Array.from(requests.at(-1).nativeHistory, (row) => row.user), [
           "Original objective", "must keep the old Excel headers",
         ]);
+      } else if (target === "codex") {
+        assert.equal(wire, "An alternative");
+        assert.deepEqual(imports.at(-1).items.filter((item) => item.role === "user").map((item) => item.content[0].text),
+          ["Original objective", "must keep the old Excel headers"]);
       } else assert.match(wire, /old Excel headers/);
       assert.doesNotMatch(wire, /Review here/);
       const own = state().handoffs[branch].hops.at(-1);
@@ -482,6 +495,117 @@ test("a changed workspace forces an independent receiving session, and a blocked
   assert.equal(actions.filter((action) => action === "commit").length, 3);
 });
 
+test("Antigravity to Codex keeps one native thread across reply-only completions, restart and incremental returns", async () => {
+  const { boot, state, root, sessions, requests, imports, turn, saved } = switchingFixture("antigravity");
+  sessions[root].turns.push(turn(root, "Remember 458"));
+  const before = structuredClone(sessions[root]);
+  await boot();
+  state().setModel("codex", "codex");
+  assert.equal(imports.length, 0);
+  await state().sendMessage("Which number?");
+  const id = requests[0].threadId;
+  assert.deepEqual(imports[0].items.map((item) => item.role), ["user", "assistant", "user", "assistant"]);
+  assert.equal(imports[0].items[2].content[0].text, "Remember 458");
+  assert.doesNotMatch(JSON.stringify(imports), /private-|Community handoff/);
+  await state().sendMessage("Who are you?");
+  await boot();
+  assert.equal(state().activeConversation().loaded, true);
+  await state().sendMessage("After restart");
+  assert.equal(imports.length, 1);
+  assert.deepEqual(requests.map((r) => r.input[0].text), ["Which number?", "Who are you?", "After restart"]);
+  assert.deepEqual(requests.map((r) => r.threadId), [id, id, id]);
+  assert.equal(state().handoffs[root].hops.length, 1);
+  assert.equal(state().handoffs[root].hops[0].count, 3);
+  state().setModel("antigravity", "antigravity");
+  await state().sendMessage("New work");
+  await boot();
+  state().setModel("codex", "codex");
+  await state().sendMessage("Continue");
+  assert.equal(imports.length, 2);
+  assert.equal(imports[1].threadId, id);
+  assert.equal(imports[1].items.length, 2);
+  assert.equal(imports[1].items[0].content[0].text, "New work");
+  assert.equal(requests.at(-1).threadId, id);
+  assert.equal(requests.at(-1).input[0].text, "Continue");
+  assert.equal(Object.keys(sessions).filter((key) => !key.includes(":")).length, 1);
+  assert.deepEqual(sessions[root], before);
+  assert.doesNotMatch(saved.get("community.handoffs"), /Remember 458|Who are you/);
+  await boot();
+  assert.deepEqual(Array.from(state().activeConversation().turns, (t) => t.items[0].content[0].text),
+    ["Original objective", "Remember 458", "Which number?", "Who are you?", "After restart", "New work", "Continue"]);
+});
+
+test("Codex import errors never send the history or the question as a fallback prompt", async () => {
+  const { boot, bridge, state, requests, sessions, root } = switchingFixture("antigravity");
+  const before = structuredClone(sessions[root]);
+  let attempts = 0;
+  await boot(true, { request: async (method, params) => {
+    if (method === "thread/inject_items") {
+      attempts++;
+      throw new Error("Method not found");
+    }
+    return bridge.request(method, params);
+  } });
+  state().setModel("codex", "codex");
+  assert.equal(await state().sendMessage("Do not lose context"), false);
+  assert.equal(attempts, 1);
+  assert.equal(requests.length, 0);
+  assert.deepEqual(sessions[root], before);
+  assert.equal(state().handoffs[root], undefined);
+  assert.equal(state().activeConversation().handoffPhase, null);
+});
+
+test("a restarted Codex server resumes the same thread and retries only the missing request", async () => {
+  const { boot, bridge, state, requests, imports, root } = switchingFixture("antigravity");
+  await boot();
+  state().setModel("codex", "codex");
+  await state().sendMessage("first");
+  const id = requests[0].threadId;
+  state().setModel("kimi", "kimi");
+  await state().sendMessage("extra turn");
+  const calls = [];
+  const unloaded = new Set(["thread/inject_items", "turn/start"]);
+  await boot(true, { request: async (method, params) => {
+    if (method === "thread/read") return bridge.request(method, params);
+    calls.push(method);
+    assert.equal(params.threadId, id);
+    if (unloaded.delete(method)) throw new Error("thread not found");
+    if (method === "thread/resume") return { thread: { id } };
+    return bridge.request(method, params);
+  } });
+  state().setModel("codex", "codex");
+  await state().sendMessage("next");
+  assert.deepEqual(calls, ["thread/inject_items", "thread/resume", "thread/inject_items", "turn/start", "thread/resume", "turn/start"]);
+  assert.equal(imports.length, 2);
+  assert.equal(requests.at(-1).input[0].text, "next");
+  assert.equal(state().handoffs[root].sessions.codex, id);
+});
+
+test("old Codex handoffs with reply-only fingerprints reopen without editing their native messages", async () => {
+  const { boot, state, root, saved, sessions, requests } = switchingFixture("antigravity");
+  await boot();
+  state().setModel("codex", "codex");
+  await state().sendMessage("Legacy question");
+  const links = JSON.parse(saved.get("community.handoffs"));
+  const hop = links[root].hops[0];
+  delete hop.codexContext;
+  hop.coverage = { from: 0, end: 1, partial: [] };
+  const turn = sessions[hop.sessionId].turns[0];
+  turn.items[0].content[0].text += "\n\n[Community handoff " + hop.id + "]\nPrior conversation excerpts\n[End community handoff " + hop.id + "]";
+  hop.digest = digestRange([{ items: turn.items.slice(1) }], 0, 1);
+  saved.set("community.handoffs", JSON.stringify(links));
+  const before = structuredClone(turn);
+  await boot();
+  assert.equal(state().activeConversation().loaded, true);
+  assert.equal(state().activeConversation().turns.at(-1).items[0].content[0].text, "Legacy question");
+  await state().sendMessage("Next");
+  assert.equal(requests.at(-1).threadId, hop.sessionId);
+  assert.equal(requests.at(-1).input[0].text, "Next");
+  assert.deepEqual(turn, before);
+  await boot();
+  assert.equal(state().activeConversation().loaded, true);
+});
+
 test("a resumed Codex receiver detects edits in the middle even with stable native turn IDs", async () => {
   const { boot, state, requests, sessions, ids } = switchingFixture("kimi");
   await boot();
@@ -541,8 +665,8 @@ test("returning after more than six turns pulls exactly the unacknowledged messa
   assert.deepEqual(pullData(requests.at(-1)).messages.map((m) => m.user), ["back"]);
 });
 
-test("oversized pulls prioritize early corrections and never backfill stale requests after restart", async () => {
-  const { boot, state, requests, root, sessions } = switchingFixture("codex");
+test("a long return to Codex imports history once with no prompt excerpts, including after restart", async () => {
+  const { boot, state, requests, root, sessions, imports } = switchingFixture("codex");
   await boot();
   state().setModel("kimi", "kimi");
   const questions = Array.from({ length: 44 }, (_, i) => i === 0 ? "Do not modify the database" : `${i} ${"Q".repeat(400)}`);
@@ -550,23 +674,21 @@ test("oversized pulls prioritize early corrections and never backfill stale requ
   state().setModel("codex", "codex");
   await state().sendMessage("back");
   const first = requests.at(-1);
-  assert.ok(first.input[0].text.length < 9300);
+  assert.equal(first.input[0].text, "back");
   assert.notEqual(first.threadId, root);
   assert.equal(sessions[root].turns.length, 1);
-  const packet = pullData(first);
-  assert.equal(packet.userDecisionsAndCorrections[0].text, questions[0]);
-  assert.equal(packet.messages.at(-1).user, questions.at(-1));
-  assert.ok(packet.olderTurnsOmitted > 0);
-  assert.equal(packet.olderTurnsOmitted + packet.messages.length, questions.length);
+  assert.deepEqual(imports[0].items.filter((item) => item.role === "user").map((item) => item.content[0].text),
+    ["Original objective", ...questions]);
   await boot();
   await state().sendMessage("next");
   assert.equal(requests.at(-1).input[0].text, "next");
   assert.equal(requests.at(-1).threadId, first.threadId);
+  assert.equal(imports.length, 1);
 });
 
 for (const agent of ["kimi", "claude", "codex"]) {
   test(`${agent} native continuation stays isolated across a fork and restart`, async () => {
-    const { boot, ids, sessions, turn, state, root, requests, saved } = switchingFixture(agent);
+    const { boot, ids, sessions, turn, state, root, requests, imports, saved } = switchingFixture(agent);
     const other = agent === "codex" ? "kimi" : "codex";
     await boot();
     state().setModel(other, other);
@@ -579,9 +701,15 @@ for (const agent of ["kimi", "claude", "codex"]) {
     ids[agent] = agent === "codex" ? "branch" : `${agent}:branch`;
     await state().sendMessage("continue here");
     const request = requests.at(-1);
-    if (agent === "codex") assert.equal(request.threadId, "branch");
-    else assert.equal(request.sessionId, null);
-    assert.deepEqual(pullData(request).messages.map((m) => m.user), ["Original objective", "work in community"]);
+    if (agent === "codex") {
+      assert.equal(request.threadId, "branch");
+      assert.equal(request.input[0].text, "continue here");
+      assert.deepEqual(imports[0].items.filter((item) => item.role === "user").map((item) => item.content[0].text),
+        ["Original objective", "work in community"]);
+    } else {
+      assert.equal(request.sessionId, null);
+      assert.deepEqual(pullData(request).messages.map((m) => m.user), ["Original objective", "work in community"]);
+    }
     assert.equal(state().activeThreadId, root);
     assert.equal(JSON.stringify(sessions[root]), original);
     assert.doesNotMatch(saved.get("community.handoffs"), /Original objective|only in|continue here/);
@@ -678,6 +806,9 @@ test("legacy marker-only links can be reopened and acquire ranges on a successfu
     await state().sendMessage(agent);
   }
   const { sessions, origin, hops } = state().handoffs[root];
+  // Marker-only versions used a quoted prompt even for Codex.
+  native[sessions.codex].turns[0].items[0].content[0].text +=
+    "\n[Community handoff " + hops[1].id + "]\nPrior conversation excerpts\n[End community handoff " + hops[1].id + "]";
   saved.set("community.handoffs", JSON.stringify({
     [root]: { sessions, origin, hops: hops.map(({ id, runtime }) => ({ id, runtime })) },
   }));
@@ -986,6 +1117,69 @@ test("sidebar edits and pins persist locally without patching the source agent's
   assert.equal(boot().getState().sidebarEdits.hiddenProjects.a, undefined);
   assert.deepEqual(writes, []);
 });
+
+test("linking a second root keeps pre-existing single-repo chats isolated until separately added", async () => {
+  const { boot, state, requests } = switchingFixture("codex");
+  await boot();
+  const cwd = "C:/project";
+  const first = state().addLocalProject(cwd);
+  state().newChat();
+  state().setCwd(cwd, first.id);
+  state().setModel("codex", "codex");
+  await state().sendMessage("Only this folder");
+  const old = state().activeThreadId;
+  assert.equal(requests.at(-1).communityProjectId, "single:c:/project");
+  state().linkRepository(first.id, "C:/web");
+  await state().sendMessage("Still only that folder");
+  assert.equal(requests.at(-1).communityProjectId, "single:c:/project");
+  state().newChat();
+  state().setCwd(cwd, first.id);
+  await state().sendMessage("Both");
+  const both = state().activeThreadId;
+  assert.equal(requests.at(-1).communityProjectId, first.id);
+  const separate = state().addLocalProject(cwd);
+  assert.deepEqual(Array.from(separate.rootPaths), [cwd]);
+  assert.equal(state().addLocalProject("c:/PROJECT/").id, separate.id);
+  assert.equal(state().projectLayout.standalone.length, 1);
+  state().setSidebarEdit("moves", both, { id: separate.id });
+  state().setCwd(cwd, separate.id);
+  await boot();
+  assert.equal(state().draftProjectId, separate.id);
+  assert.equal(state().workspaceId({ id: old, cwd }), separate.id);
+  assert.equal(state().workspaceId({ id: both, cwd }), first.id);
+  await state().openThread(both);
+  state().setModel("kimi", "kimi");
+  await state().sendMessage("Keep both");
+  assert.equal(requests.at(-1).communityProjectId, first.id);
+  const branch = await state().forkConversation(state().activeConversation().turns[0]);
+  assert.equal(state().sidebarEdits.workspaces[branch], first.id);
+});
+
+for (const runtime of allAgents) {
+  test(`new ${runtime} chat binds the selected project before a later draft changes it`, async () => {
+    const { boot, state, requests, bridge } = switchingFixture(runtime);
+    const starts = [];
+    await boot(true, { request: async (method, params) => {
+      if (method === "thread/start") starts.push(params);
+      return bridge.request(method, params);
+    } });
+    const cwd = "C:/project";
+    const project = state().addLocalProject(cwd);
+    state().linkRepository(project.id, "C:/web");
+    const single = state().addLocalProject(cwd);
+    for (const [selected, next] of [[project, single], [single, project]]) {
+      state().newChat();
+      state().setCwd(cwd, selected.id);
+      state().setModel(runtime, runtime);
+      const pending = state().sendMessage("Check workspace");
+      state().setCwd(cwd, next.id);
+      await pending;
+      if (runtime === "codex") assert.equal(starts.at(-1).communityProjectId, selected.id);
+      assert.equal(requests.at(-1).communityProjectId, selected.id);
+      assert.equal(state().sidebarEdits.workspaces[state().activeThreadId], selected.id);
+    }
+  });
+}
 
 test("project links, favorites and sorting survive reload without writing native state or changing cwd", () => {
   const saved = new Map();

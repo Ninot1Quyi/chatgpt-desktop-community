@@ -1,4 +1,4 @@
-import { digestRange, finalText, fingerprint, indexTimeline, isReadOnly, taskState, userParts, verifyRange } from "./continuity.mjs";
+import { digestRange, finalText, fingerprint, indexTimeline, isReadOnly, referencedTurn, taskState, userParts, verifyRange } from "./continuity.mjs";
 
 // Local cursors reference native turns. Never store prompts, replies, tools or
 // attachment data in preferences.
@@ -163,18 +163,30 @@ async function matchesHead(api, previous, link) {
 
 // Project only completed exchanges on this branch. Never copy tool input,
 // private reasoning, attachment bytes, or another agent's hidden prompt.
-async function nativeSnapshot(turns) {
+async function nativeSnapshot(turns, { codex = false, from = 0 } = {}) {
   const nativeHistory = [];
+  const encoder = codex && new TextEncoder();
+  let bytes = 0;
   let seedDigest;
   let start = Date.now();
-  for (const turn of turns) {
+  for (let i = from; i < turns.length; i++) {
+    const turn = turns[i];
     const user = userParts(turn).join("\n");
     const reply = finalText(turn);
     if (!user || !reply.trim()) {
       throw new Error("Native import needs text from both sides of each turn. Branch before the incomplete exchange.");
     }
-    nativeHistory.push({ user, reply });
-    seedDigest = digestRange([{ nativeDigest: fingerprint([user, reply]) }], 0, 1, seedDigest);
+    if (codex) {
+      bytes += encoder.encode(user).length + encoder.encode(reply).length;
+      if (bytes > 8 * 1024 * 1024) throw new Error("Native history exceeds 8 MiB. Choose an earlier branch point.");
+      nativeHistory.push(
+        { type: "message", role: "user", content: [{ type: "input_text", text: user }] },
+        { type: "message", role: "assistant", phase: "final_answer", content: [{ type: "output_text", text: reply }] },
+      );
+    } else {
+      nativeHistory.push({ user, reply });
+      seedDigest = digestRange([{ nativeDigest: fingerprint([user, reply]) }], 0, 1, seedDigest);
+    }
     if (Date.now() - start >= 5) {
       await new Promise((resolve) => setTimeout(resolve, 0));
       start = Date.now();
@@ -200,6 +212,7 @@ export async function preparePull(api, current, root, origin, runtime, link, opt
   // Imported roots and inherited prefixes are always read-only. A branch can
   // resume only sessions created on its side of the cut.
   const previous = link?.hops.slice(link.shared || 0).findLast((part) => part.runtime === runtime);
+  const reference = referencedTurn(turns, options.request);
   if (origin === "codex" && runtime !== "codex" && turns.length) {
     const index = await indexTimeline(turns, base);
     const readOnly = isReadOnly(index, options.request);
@@ -219,7 +232,7 @@ export async function preparePull(api, current, root, origin, runtime, link, opt
   const compatible = previous && previous.sessionId !== base.sessionId && previous.scope === options.scope;
   const resume = compatible && await matchesHead(api, previous, link) ? previous : null;
   const sessionId = resume?.sessionId || null;
-  if (last === resume && !options.refresh && !/第\s*\d+\s*轮|\bturn\s*#?\s*\d+/i.test(options.request)) {
+  if (last === resume && (runtime === "codex" || (!options.refresh && !reference))) {
     const index = await indexTimeline(turns, base);
     return { sessionId, base, segment: last, readOnly: isReadOnly(index, options.request) };
   }
@@ -228,6 +241,14 @@ export async function preparePull(api, current, root, origin, runtime, link, opt
     offset: resume ? resume.offset + resume.count : 0, count: 0,
   };
   const index = await indexTimeline(turns, base);
+  if (runtime === "codex") {
+    // Injected role messages persist as context but do not create visible
+    // Codex turns. Only count this receiver's own turns in its replay offset.
+    const from = resume ? resume.at + resume.count : 0;
+    const { nativeHistory } = await nativeSnapshot(turns, { codex: true, from });
+    hop.codexContext = true;
+    return { base, sessionId, segment: hop, codexItems: nativeHistory, readOnly: isReadOnly(index, options.request) };
+  }
   const { context, coverage, readOnly } = buildPull(turns, origin, hop, resume, !!options.refresh, { ...options, index });
   hop.coverage = coverage;
   return { base, sessionId, segment: hop, context, readOnly };

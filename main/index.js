@@ -711,7 +711,8 @@ ipcMain.handle("rpc:request", async (_e, { method, params }) => {
           throw new Error(`Model "${model}" does not belong to the Codex runtime`);
         }
       }
-      params = withCodexWorkspace(params, await projectWorkspace.additionalDirectories(params?.cwd));
+      const { communityProjectId, ...request } = params || {};
+      params = withCodexWorkspace(request, await projectWorkspace.additionalDirectories(request.cwd, communityProjectId));
     }
     const result = method === "account/rateLimits/read"
       ? await readCodexRateLimits()

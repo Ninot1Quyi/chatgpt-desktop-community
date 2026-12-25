@@ -1,5 +1,5 @@
 import { hasChatProviders, historyRuntime } from "./chat-history.mjs";
-import { closest, createProjectIndex, rootKey } from "../shared/project-roots.mjs";
+import { closest, closestKey, createProjectIndex, rootKey, singleId } from "../shared/project-roots.mjs";
 export { rootKey };
 
 export function lastAgent(threadId, handoffs) {
@@ -14,7 +14,7 @@ export function moveTarget(project) {
 // community layout owns links. Joining roots never changes a session's cwd.
 export function createProjectCatalog(state, archive = []) {
   const { gs, sidebarEdits: edits, projectLayout: layout, pinnedProjectIds = [], pinnedProjectPaths = [] } = state;
-  const { projects, roots, resolve, other, directory } = createProjectIndex(gs, layout);
+  const { projects, roots, resolve, other, directory, single, workspace, ambiguous, nativeSingles } = createProjectIndex(gs, layout);
 
   // Only registered roots include subdirectories. An inferred external cwd
   // must not swallow a sibling session just because it was loaded first.
@@ -35,9 +35,14 @@ export function createProjectCatalog(state, archive = []) {
     const path = id.match(/^(?:shared:)?folder:(.+)$/)?.[1];
     if (path) infer(path);
   }
-  const match = (cwd) => {
+  const matchKey = (cwd) => {
     const key = rootKey(cwd);
-    return roots.get(key) || closest(registered, key);
+    return roots.has(key) ? key : closestKey(registered, key);
+  };
+  const match = (cwd) => roots.get(matchKey(cwd));
+  const inferredWorkspace = (cwd) => {
+    const key = matchKey(cwd);
+    if (key) return single(key) || (ambiguous.has(key) ? undefined : roots.get(key));
   };
   const favorites = new Set(layout.favorites.map(resolve));
   const pins = new Set([...pinnedProjectIds.map(resolve), ...pinnedProjectPaths.map(match)]);
@@ -56,10 +61,17 @@ export function createProjectCatalog(state, archive = []) {
     p.pinned = pins.has(p);
     p.hidden = !!hidden[`shared:${p.id}`];
   }
+  function workspaceFor(row) {
+    const saved = edits.workspaces?.[row.id];
+    if (saved) return workspace(saved) || other;
+    const assignment = gs?.["thread-project-assignments"]?.[row.id]?.projectId;
+    if (nativeSingles.has(assignment)) return single(nativeSingles.get(assignment)) || resolve(assignment) || other;
+    if (resolve(assignment)) return resolve(assignment);
+    return inferredWorkspace(row.cwd) || other;
+  }
   function projectFor(row, includeHidden = false) {
     const move = edits.moves[row.id];
-    const assignment = gs?.["thread-project-assignments"]?.[row.id]?.projectId;
-    const p = resolve(move?.id) || match(move?.path) || resolve(assignment) || match(row.cwd) || other;
+    const p = resolve(move?.id) || match(move?.path) || workspaceFor(row);
     if (includeHidden || p === other) return p;
     return p.hidden || legacyHidden.get(p)?.has(historyRuntime(row.id)) ? other : p;
   }
@@ -67,7 +79,27 @@ export function createProjectCatalog(state, archive = []) {
   const ordered = [...new Set([...order, ...projects])].filter((p) => p && p !== other);
   const available = ordered.filter((p) => !p.hidden);
   const visible = [...available.filter((p) => p.favorite), ...available.filter((p) => !p.favorite)];
-  return { ordered, visible, resolve, other, projectFor, match, roots };
+  return { ordered, visible, resolve, other, projectFor, match, roots, single, workspace, workspaceFor, inferredWorkspace, nativeSingles };
+}
+
+export function selectDraftProject(state) {
+  const catalog = selectProjectCatalog(state);
+  const project = state.draftProjectId ? catalog.workspace(state.draftProjectId) : catalog.inferredWorkspace(state.cwd);
+  return project?.hidden ? undefined : project;
+}
+
+// Freeze the single-directory intent even if that path is linked later.
+export function workspaceIdFor(state, row) {
+  const catalog = selectProjectCatalog(state);
+  if (row) {
+    const saved = state.sidebarEdits.workspaces?.[row.id];
+    if (typeof saved === "string" && saved) return saved;
+    const native = catalog.nativeSingles.get(state.gs?.["thread-project-assignments"]?.[row.id]?.projectId);
+    if (native) return singleId(native);
+  }
+  const p = row ? catalog.workspaceFor(row) : selectDraftProject(state);
+  if (p?.kind !== "local" || !p.path) return null;
+  return p.rootPaths.length === 1 ? singleId(p.path) : p.id;
 }
 
 // Zustand calls selectors for every streamed delta. Reuse the same index

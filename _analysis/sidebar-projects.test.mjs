@@ -119,6 +119,29 @@ test("link and unlink preserve native roots, explicit assignments, nested roots 
   assert.deepEqual(gs["local-projects"].a.rootPaths, ["C:/Workspace"]);
 });
 
+test("native single and shared workspaces keep separate identities, even if the single was registered first", () => {
+  const native = {
+    "local-projects": {
+      server: { name: "Server", rootPaths: ["C:/Api"] },
+      suite: { name: "Product", rootPaths: ["C:/Web", "C:/Api"] },
+      mirror: { name: "Duplicate", rootPaths: ["c:/api", "c:/web"] },
+    },
+    "thread-project-assignments": { a: { projectId: "server" }, b: { projectId: "suite" } },
+  };
+  const rows = ["a", "b", "kimi:one", "claude:one", "antigravity:legacy"].map((id) => ({ id, cwd: "C:/Api" }));
+  const sidebarEdits = { ...defaults, workspaces: { "kimi:one": "suite", "claude:one": "single:c:/api" } };
+  const initial = build(rows, { gs: native, sidebarEdits });
+  assert.deepEqual(initial.catalog.visible.map((p) => p.name), ["Product"]);
+  assert.deepEqual(initial.catalog.resolve("suite").rootPaths, ["C:/Web", "C:/Api"]);
+  assert.equal(initial.location.get("a").id, "other");
+  assert.equal(initial.location.get("claude:one").id, "other");
+  assert.equal(initial.location.get("antigravity:legacy").id, "other");
+  const separate = build(rows, { gs: native, sidebarEdits, projectLayout: { standalone: ["C:/API", "c:/api"] } });
+  assert.deepEqual(separate.catalog.visible.map((p) => p.id), ["suite", "single:c:/api"]);
+  for (const id of ["a", "claude:one", "antigravity:legacy"]) assert.equal(separate.location.get(id).id, "single:c:/api");
+  for (const id of ["b", "kimi:one"]) assert.equal(separate.location.get(id).id, "suite");
+});
+
 test("favorites take precedence over saved project order without mutating it", () => {
   const order = Object.freeze(["a", "b"]);
   const fav = build([], { projectLayout: { order, favorites: ["b"] } });

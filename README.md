@@ -31,11 +31,11 @@ After a hundred turns, how easily can you get back to the third one? When you hi
 ## Find chats by project
 
 1. **One entry per project.** Codex, Claude Code, Kimi Code, and Antigravity chats appear together and keep separate histories. Each chat shows the last agent used. Folders with the same name at different paths stay separate.
-2. **Link repositories.** Choose **… → Manage repositories** on a local project to add another folder. Pick a primary working directory when starting a chat. On each send, Community passes the project's other available directories to the current agent, including after an agent switch. Linking or unlinking takes effect on the next turn and preserves the chat's working directory. Moving a chat between sidebar groups alone grants no additional folder access.
+2. **Link repositories.** Choose **… → Manage repositories** to link folders. The sidebar shows one project. Start a chat there to use all its repositories, including after switching agents. The first root is the working directory. Choose **Add as separate project** for a chat limited to one repository, or select that folder via **New project…**. Community remembers each new chat’s workspace separately from its sidebar location. Moving a chat does not grant folder access.
 3. **Star and sort projects.** Drag projects in the sidebar to reorder them. Click a project's star to move it to the top and expand it by default. The **…** menu on projects and chats still offers pin, rename, and remove.
 4. **Find it again.** Open **Settings → Data & privacy → Archived chats**, select the original agent, then search or filter by project. Restore a whole project from **Removed projects**.
 
-For example, link the frontend and backend repositories under `Atlas` to see their chats together. After archiving a Kimi chat, look under **Kimi Code → Atlas** to find it.
+For example, a new chat in `Atlas` uses both the frontend and backend repositories. Add the backend separately to start chats with only the backend directory. Archived chats from the combined workspace stay under **Atlas** in the corresponding agent's tab.
 
 <details>
 <summary>See the archive for one agent</summary>
@@ -82,7 +82,9 @@ Switching between Gemini and Claude inside the Antigravity group keeps the same 
 
 Claude Code receives a new project JSONL file. For Kimi Code and Antigravity, ACP creates an empty session. Community adds native wire records or SQLite steps and verifies each message through a fresh CLI process. Antigravity CLI uses a separate store from the desktop app. Only new CLI sessions receive imported text. Native formats may change across versions. Follow-ups reuse the verified session. Intervening work in another agent, a workspace change or a divergence creates a fresh copy. Copies remain with the destination, including possible incomplete imports after a failure.
 
-**Pull in other directions.** Switching back to Codex or switching in a chat that started elsewhere still sends excerpts in the prompt. Community prioritizes steering messages, instructions and corrections detected by local rules, referenced lists, and recent failure and edit counts. Recent exchanges fill the remaining space. Mention “turn 12” to include that exchange from this branch. If essential context exceeds the limit, the send stops. Detection is heuristic. Restate critical constraints and check the runtime’s actual permissions before relying on read-only behavior.
+**Switching to Codex.** Community uses the Codex app-server's experimental `thread/inject_items` method to add prior questions and final answers to a separate receiving thread. The new message contains only your current input. Imported context persists in Codex but does not appear as separate chat bubbles. Follow-ups reuse the verified thread. After working in another agent, only new exchanges are imported. If the import fails, sending stops. Existing messages from older versions stay unchanged.
+
+**Other transfers.** When neither the original nor the receiving agent is Codex, Community still sends excerpts in the prompt. It prioritizes steering messages, instructions and corrections detected by local rules, referenced lists, and recent failure and edit counts. Recent exchanges fill the remaining space. Mention “turn 12” to include that exchange from this branch. If essential context exceeds the limit, the send stops. Detection is heuristic. Restate critical constraints and check the runtime’s actual permissions before relying on read-only behavior.
 
 After switching agents, the first return to the original agent starts a separate session. Community resumes verified sessions owned by this branch and supplies recent changes. Activity in other clients stays separate. Deleted or rewritten source records can leave gaps that Community cannot restore. Shared excerpts can appear in the receiving agent’s native history.
 

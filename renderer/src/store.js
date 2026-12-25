@@ -1118,6 +1118,7 @@ export const useStore = create((set, get) => ({
     const switching = runtime !== previous;
     if (switching && (current?.handoffTarget !== runtime || current.activeTurnId)) return;
     const cwd = current?.thread?.cwd || (activeThreadId ? undefined : get().cwd || undefined);
+    const communityProjectId = get().workspaceId(activeThreadId ? { id: activeThreadId, cwd } : null);
     const model = get().model;
     const effort = get().effort;
     const allowedModels = get().modelsByRuntime[runtime] || [];
@@ -1177,7 +1178,7 @@ export const useStore = create((set, get) => ({
         const account = fingerprint([JSON.stringify([profile?.email, profile?.accountId, profile?.username,
           get()[runtime + "ConfigDir"], get().runtimeCatalog[runtime]?.path])]);
         const workspace = cwd && api.conversationJournal
-          ? await api.conversationJournal({ action: "workspace", cwd }) : get().projectLayout?.links;
+          ? await api.conversationJournal({ action: "workspace", cwd, communityProjectId }) : get().projectLayout?.links;
         const scope = fingerprint([JSON.stringify([account, cwd, get().permission, workspace])]);
         const prior = link?.hops.slice(link.shared || 0).findLast((part) => part.runtime === runtime);
         if (prior?.account != null && prior.account !== account &&
@@ -1245,6 +1246,7 @@ export const useStore = create((set, get) => ({
           }),
           prompt: externalPrompt(text, images, mentions, context),
           cwd,
+          communityProjectId,
           model,
           effort: effort || undefined,
           permission: plan?.readOnly ? "ask" : normalizePermission(get().permission),
@@ -1272,6 +1274,7 @@ export const useStore = create((set, get) => ({
           get().finishHandoff(shownId, plan, thread.id, latest, result.version, added, result.turns);
         }
         const realThreadId = linked ? shownId : thread.id;
+        if (tempThreadId) get().bindWorkspace(realThreadId, communityProjectId);
         set((s) => {
           const conv = s.conversations[shownId] || {};
           const conversations = { ...s.conversations };
@@ -1332,6 +1335,7 @@ export const useStore = create((set, get) => ({
         const startParams = {
           model: model || undefined,
           cwd,
+          communityProjectId,
           serviceTier: get().serviceTier || undefined,
           serviceName: `chatgpt-desktop-${get().mode === "chatgpt" ? "chatgpt" : "codex"}`,
           threadSource: get().mode === "chatgpt" ? "chatgpt" : "codex",
@@ -1344,11 +1348,13 @@ export const useStore = create((set, get) => ({
         threadId = startedThread?.id;
         set({ pendingNewThread: false });
         if (!threadId) throw new Error("thread/start returned no thread");
-        if (plan && (threadId === shownId || threadId === plan.base.sessionId || get().sessionOwners[threadId] || get().handoffs[threadId])) {
+        if (plan && (startedThread.turns?.length || threadId === shownId || threadId === plan.base.sessionId
+          || get().sessionOwners[threadId] || get().handoffs[threadId])) {
           throw new Error("Expected a new Codex session");
         }
       }
       if (tempThreadId) {
+        get().bindWorkspace(threadId, communityProjectId);
         get().upsertThread(startedThread);
         // move the optimistic conversation onto the real thread id
         set((s) => {
@@ -1371,11 +1377,9 @@ export const useStore = create((set, get) => ({
 
       const turnParams = {
         threadId,
-        input: context ? [
-          { type: "text", text: [text, context].filter(Boolean).join("\n\n"), text_elements: [] },
-          ...input.filter((item) => item.type !== "text"),
-        ] : input,
+        input,
         cwd,
+        communityProjectId,
         model: model || undefined,
         effort: effort || undefined,
         serviceTier: get().serviceTier || undefined,
@@ -1393,17 +1397,23 @@ export const useStore = create((set, get) => ({
           settings: { model, reasoning_effort: effort || null },
         };
       }
-      let started;
-      try {
-        started = await api.rpc("turn/start", turnParams);
-      } catch (e) {
-        // After an app-server restart, previously opened threads are gone from
-        // its memory ("thread not found"). Resume from the rollout file and
-        // retry the turn once.
-        if (!/thread not found/i.test(e?.message || "")) throw e;
-        await api.rpc("thread/resume", { threadId });
-        started = await api.rpc("turn/start", turnParams);
+      // thread/read can inspect an unloaded thread. Resume on demand and
+      // retry only the failed RPC, never an already accepted context import.
+      const request = async (method, params) => {
+        try {
+          return await api.rpc(method, params);
+        } catch (e) {
+          if (!/thread not found/i.test(e?.message || "")) throw e;
+          const resumed = await api.rpc("thread/resume", { threadId });
+          if (resumed?.thread?.id !== threadId) throw new Error("Could not resume the selected Codex thread");
+          return api.rpc(method, params);
+        }
+      };
+      if (plan?.codexItems?.length) {
+        const result = await request("thread/inject_items", { threadId, items: plan.codexItems });
+        if (!result || typeof result !== "object") throw new Error("Codex did not acknowledge native history");
       }
+      const started = await request("turn/start", turnParams);
       if (plan && get().pendingCodex[threadId]?.plan === plan) {
         get().finishHandoff(shownId, plan, threadId, started?.turn);
       }
@@ -1634,15 +1644,16 @@ export const useStore = create((set, get) => ({
     set({ planMode: !!v });
     persist("composer.planMode", !!v);
   },
-  setCwd(cwd) {
-    set({ cwd });
+  setCwd(cwd, draftProjectId = null) {
+    set({ cwd, draftProjectId });
     persist("composer.cwd", cwd);
+    persist("composer.projectId", draftProjectId);
   },
   async pickCwd() {
     const dir = await api.pickDirectory(get().cwd);
     if (!dir) return;
-    get().addLocalProject(dir);
-    get().setCwd(dir);
+    const project = get().addLocalProject(dir);
+    get().setCwd(dir, project?.id);
   },
 
   // =======================================================================
@@ -1970,7 +1981,7 @@ export const useStore = create((set, get) => ({
         if (linked.sessions.codex !== nativeId || hop?.runtime !== "codex"
         || conv?.runRuntime !== "codex" || (turnId && turnId !== hop.tail)) return;
     }
-    const clean = (item) => hop?.runtime === "codex" && item?.type === "userMessage"
+    const clean = (item) => hop?.runtime === "codex" && !hop.codexContext && item?.type === "userMessage"
       ? displayItem(item, (id) => id === hop.id) : item;
     switch (method) {
       case "thread/started":
@@ -2030,10 +2041,14 @@ export const useStore = create((set, get) => ({
         break;
       }
       case "turn/completed": {
-        if (linked) s.completeCodexHandoff(params.threadId, params.turn);
+        // Codex may deliver the user message only via item/completed. Hash
+        // the same full exchange that thread/read will return after restart.
+        const live = s.conversations[params.threadId]?.turns.findLast((t) => t.id === params.turn.id);
+        const completed = mergeCodexCompletion(params.turn, live);
+        if (linked) s.completeCodexHandoff(params.threadId, completed);
         s._mutateConv(params.threadId, (c) => {
-          const turn = { ...params.turn, threadId: nativeId, runtime: "codex", items: normalizeItems(params.turn?.items).map(clean),
-            ...(params.turn?.items?.length && { nativeDigest: nativeDigest(params.turn) }) };
+          const turn = { ...completed, threadId: nativeId, runtime: "codex", items: completed.items.map(clean),
+            ...(completed.items.length && { nativeDigest: nativeDigest(completed) }) };
           return {
             ...c,
             runRuntime: c.activeTurnId === params.turn?.id ? null : c.runRuntime,
@@ -2363,6 +2378,13 @@ function normalizeTurns(turns) {
 }
 function normalizeItems(items) {
   return Array.isArray(items) ? items : [];
+}
+function mergeCodexCompletion(turn, live) {
+  const items = normalizeItems(turn.items);
+  if (!items.length) return { ...turn, items: live?.items || [] };
+  if (!live || items.some((item) => item.type === "userMessage")) return { ...turn, items };
+  const users = live.items.filter((item) => item.type === "userMessage");
+  return { ...turn, items: [...users, ...items] };
 }
 function upsertTurn(turns, turn) {
   if (!turn?.id) return turns;

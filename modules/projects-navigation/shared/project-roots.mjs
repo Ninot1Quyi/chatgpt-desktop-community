@@ -7,15 +7,20 @@ export function rootKey(path) {
 }
 
 const other = { id: "other", kind: "virtual", name: "Other chats", path: "", rootPaths: [] };
+export const singleId = (path) => `single:${rootKey(path)}`;
+const folderName = (path) => path.replace(/\\/g, "/").split("/").filter(Boolean).at(-1) || path;
 
-export function closest(roots, key) {
+export function closestKey(roots, key) {
   while (key) {
-    const match = roots.get(key);
-    if (match) return match;
+    if (roots.has(key)) return key;
     const slash = key.lastIndexOf("/");
     if (slash <= 0) break;
     key = key.slice(0, slash);
   }
+}
+
+export function closest(roots, key) {
+  return roots.get(closestKey(roots, key));
 }
 
 // Resolve the same registered roots for the sidebar and agent launches.
@@ -24,6 +29,8 @@ export function createProjectIndex(gs, layout) {
   const byId = new Map();
   const roots = new Map();
   const projects = new Set();
+  const nativeSingles = new Map();
+  const ambiguous = new Set();
   const resolve = (id) => byId.get(id);
   const addAlias = (p, id) => {
     if (byId.has(id)) return;
@@ -31,7 +38,6 @@ export function createProjectIndex(gs, layout) {
     p.aliases.push(id);
   };
   function merge(owner, child) {
-    if (!child || owner === child) return;
     for (const id of child.aliases) byId.set(id, owner);
     owner.aliases.push(...child.aliases);
     for (const path of child.rootPaths) {
@@ -43,9 +49,12 @@ export function createProjectIndex(gs, layout) {
   }
   function addRoot(p, path) {
     const key = rootKey(path);
-    if (!key) return;
-    if (roots.has(key)) return merge(p, roots.get(key));
+    if (!key || p.rootPaths.some((dir) => rootKey(dir) === key)) return;
     p.rootPaths.push(path);
+    if (roots.has(key)) {
+      ambiguous.add(key);
+      return;
+    }
     roots.set(key, p);
     addAlias(p, `folder:${key}`);
     for (const agent of ["claude", "kimi", "antigravity"]) addAlias(p, `${agent}:cwd:${key.toLowerCase()}`);
@@ -60,14 +69,32 @@ export function createProjectIndex(gs, layout) {
     const key = rootKey(path);
     if (!key) return;
     if (roots.has(key)) return roots.get(key);
-    const p = make(`folder:${key}`, path.replace(/\\/g, "/").split("/").filter(Boolean).at(-1) || path);
+    const p = make(`folder:${key}`, folderName(path));
     addRoot(p, path);
     return p;
   }
 
-  for (const [id, native] of Object.entries(gs?.["local-projects"] || {})) {
-    const paths = Array.isArray(native?.rootPaths) ? native.rootPaths : [];
-    const p = paths.map((path) => roots.get(rootKey(path))).find(Boolean) || make(id, native?.name || "Project");
+  // Sharing one directory does not make two native workspaces equivalent.
+  // Prefer the multi-root project's own name, ID and primary over a member's.
+  const sets = new Map();
+  const members = new Set();
+  const entries = Object.entries(gs?.["local-projects"] || {}).map(([id, native]) => {
+    const paths = Array.isArray(native?.rootPaths) ? native.rootPaths.filter(rootKey) : [];
+    const keys = [...new Set(paths.map(rootKey))].sort();
+    if (keys.length > 1) for (const key of keys) members.add(key);
+    return { id, native, paths, keys };
+  });
+  for (const { id, native, paths, keys } of entries) {
+    if (keys.length === 1) {
+      nativeSingles.set(id, paths[0]);
+      if (members.has(keys[0])) {
+        ambiguous.add(keys[0]);
+        continue;
+      }
+    }
+    const signature = JSON.stringify(keys);
+    const p = sets.get(signature) || make(id, native?.name || "Project");
+    if (keys.length) sets.set(signature, p);
     for (const alias of [id, `kimi:project:${id}`, `claude:project:${id}`, `antigravity:project:${id}`]) addAlias(p, alias);
     for (const path of paths) addRoot(p, path);
   }
@@ -81,11 +108,36 @@ export function createProjectIndex(gs, layout) {
   for (const id of ["other", "codex:other-chats", "kimi:other", "claude:other", "antigravity:other"]) byId.set(id, other);
   for (const path of Array.isArray(layout?.folders) ? layout.folders : []) directory(path);
   for (const link of Array.isArray(layout?.links) ? layout.links : []) {
-    const owner = directory(link?.from);
+    const owner = link?.projectId ? resolve(link.projectId) : directory(link?.from);
+    if (!owner || !owner.rootPaths.some((path) => rootKey(path) === rootKey(link.from))) continue;
     const child = directory(link?.to);
-    if (!owner || !child || owner === child) continue;
-    merge(owner, child);
+    if (!child || owner.rootPaths.some((path) => rootKey(path) === rootKey(link.to))) continue;
+    if (child.rootPaths.length > 1) addRoot(owner, link.to);
+    else merge(owner, child);
     owner.links.push(link);
   }
-  return { projects, roots, resolve, other, directory };
+  // A separately added member never replaces the default group at this path.
+  for (const path of Array.isArray(layout?.standalone) ? layout.standalone : []) {
+    const owner = directory(path);
+    if (!owner || owner.rootPaths.length < 2 || resolve(singleId(path))) continue;
+    const p = make(singleId(path), folderName(path));
+    p.rootPaths.push(path);
+    p.standalone = true;
+  }
+  for (const [id, path] of nativeSingles) {
+    const p = resolve(singleId(path));
+    if (p) addAlias(p, id);
+  }
+  function single(path) {
+    const p = roots.get(rootKey(path));
+    return p?.rootPaths.length === 1 ? p : resolve(singleId(path));
+  }
+  function workspace(id) {
+    if (typeof id !== "string") return;
+    if (id.startsWith("single:")) return single(id.slice(7));
+    const p = resolve(id);
+    // A former project ID may now be a display alias of a different group.
+    return p?.id === id ? p : undefined;
+  }
+  return { projects, roots, resolve, other, directory, single, workspace, ambiguous, nativeSingles };
 }

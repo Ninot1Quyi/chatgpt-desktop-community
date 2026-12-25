@@ -3,6 +3,7 @@ import path from "node:path";
 import test from "node:test";
 import { registerGlobalStateHandlers } from "../modules/projects-navigation/main/global-state.cjs";
 import { withCodexWorkspace } from "../modules/agent-runtimes/main/register-ipc.cjs";
+import { singleId } from "../modules/projects-navigation/shared/project-roots.mjs";
 
 const frontend = path.resolve("front", "src", "components");
 const backend = path.resolve("back end");
@@ -44,12 +45,28 @@ test("both primary folders inherit the other workspace root, never a sibling or 
   assert.deepEqual(await resolve(frontend), [backend]);
   assert.deepEqual(await resolve(backend), [frontend]);
   assert.deepEqual(await resolve(frontend + path.sep), [backend]);
-  assert.deepEqual(await resolve(path.join(frontend, "child")), [backend, frontend]);
+  assert.deepEqual(await resolve(path.join(frontend, "child")), [frontend, backend]);
   assert.deepEqual(await resolve(path.join(frontend, "different", "child")), []);
   assert.deepEqual(await resolve(path.dirname(frontend)), []);
   assert.deepEqual(await resolve(frontend + "-copy"), []);
   assert.deepEqual(await resolve(undefined), []);
   assert.equal(readFileSync.mock.callCount(), 1);
+});
+
+test("one cwd can start either a single repository or an exact workspace, without transitive grants", async (t) => {
+  const { resolve, link, projects, stat } = fixture(t);
+  projects.tools = { rootPaths: [frontend, shared] };
+  link({ standalone: [frontend] });
+  assert.deepEqual(await resolve(frontend, singleId(frontend)), []);
+  assert.deepEqual(await resolve(frontend, null), []);
+  assert.equal(stat.mock.callCount(), 0);
+  assert.deepEqual(await resolve(frontend, "product"), [backend]);
+  assert.deepEqual(await resolve(frontend, "tools"), [shared]);
+  await assert.rejects(resolve(backend, "tools"), /workspace has changed/);
+  await assert.rejects(resolve(frontend, "deleted"), /workspace has changed/);
+  link({ links: [{ from: frontend, to: path.resolve("missing"), projectId: "product" }] });
+  await assert.rejects(resolve(frontend, "product"), /unavailable/);
+  assert.deepEqual(await resolve(frontend, "tools"), [shared]);
 });
 
 test("links change on the next send, skip unavailable folders and invalidate on native project changes", async (t) => {

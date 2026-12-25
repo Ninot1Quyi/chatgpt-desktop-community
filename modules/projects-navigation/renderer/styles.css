@@ -2,6 +2,15 @@ body[data-agent-theme] .agent-accent {
   transition: background-color var(--agent-transition), color var(--agent-transition);
 }
 
+/* Give idle rows the full title width while keeping their menus in the tab order. */
+@media (hover: hover) {
+  :not(:hover) > .sidebar-row-menu[aria-expanded="false"]:not(:focus-visible) {
+    position: absolute;
+    opacity: 0;
+    pointer-events: none;
+  }
+}
+
 .text-fade-truncate {
   overflow: hidden;
   white-space: nowrap;

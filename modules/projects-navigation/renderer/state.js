@@ -1,6 +1,6 @@
 import { createChatHistoryState } from "./chat-history.mjs";
-import { rootKey, selectProjectCatalog } from "./sidebar-projects.mjs";
-export { selectProjectCatalog };
+import { rootKey, selectProjectCatalog, selectDraftProject, workspaceIdFor } from "./sidebar-projects.mjs";
+export { selectProjectCatalog, selectDraftProject };
 export { archivedHistory, belongsToHistory, branchRow, hasChatProviders, historyListPatch, historyRuntime } from "./chat-history.mjs";
 
 export function createProjectsNavigationState(set, get, api) {
@@ -16,14 +16,27 @@ export function createProjectsNavigationState(set, get, api) {
     _navigating: false,
     gs: {},
 
+    workspaceId(row) {
+      return workspaceIdFor(get(), row);
+    },
+
+    bindWorkspace(threadId, id) {
+      if (id && get().sidebarEdits.workspaces[threadId] !== id) get().setSidebarEdit("workspaces", threadId, id);
+    },
+
     addLocalProject(path) {
-      if (!rootKey(path)) return;
+      const key = rootKey(path);
+      if (!key) return;
       const state = get();
-      const known = selectProjectCatalog(state).roots.get(rootKey(path));
+      const catalog = selectProjectCatalog(state);
+      const known = catalog.single(path);
       if (known?.hidden) state.setProjectHidden(known, false);
-      if (!known || known.id.startsWith("folder:")) {
+      if (!known && catalog.roots.has(key)) {
+        state.updateProjectLayout({ standalone: [...state.projectLayout.standalone, path] });
+      } else if (!known?.registered) {
         state.updateProjectLayout({ folders: [...state.projectLayout.folders, path] });
       }
+      return selectProjectCatalog(get()).single(path);
     },
 
     linkRepository(id, path) {
@@ -31,14 +44,18 @@ export function createProjectsNavigationState(set, get, api) {
       const catalog = selectProjectCatalog(state);
       const owner = catalog.resolve(id);
       const key = rootKey(path);
-      if (!owner?.path || owner.kind !== "local" || !key || catalog.roots.get(key) === owner) return false;
-      state.updateProjectLayout({ links: [...state.projectLayout.links, { from: owner.path, to: path }] });
+      if (!owner?.path || owner.kind !== "local" || owner.standalone || !key ||
+        owner.rootPaths.some((dir) => rootKey(dir) === key)) return false;
+      const link = { from: owner.path, to: path };
+      if (!owner.id.startsWith("folder:")) link.projectId = owner.id;
+      state.updateProjectLayout({ links: [...state.projectLayout.links, link] });
       return true;
     },
 
     unlinkRepository(link) {
       const { projectLayout, updateProjectLayout } = get();
-      updateProjectLayout({ links: projectLayout.links.filter((l) => l.from !== link.from || l.to !== link.to) });
+      updateProjectLayout({ links: projectLayout.links.filter((l) =>
+        l.from !== link.from || l.to !== link.to || l.projectId !== link.projectId) });
     },
 
     setProjectHidden(project, hidden) {

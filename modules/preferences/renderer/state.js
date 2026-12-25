@@ -66,7 +66,7 @@ export function normalizeRuntimeOrder(order, runtimeIds) {
 
 export function normalizeSidebarEdits(value) {
   const edits = {};
-  for (const key of ["projectNames", "threadNames", "hiddenProjects", "moves"]) {
+  for (const key of ["projectNames", "threadNames", "hiddenProjects", "moves", "workspaces"]) {
     const map = value?.[key];
     edits[key] = map && typeof map === "object" && !Array.isArray(map) ? map : {};
   }
@@ -80,6 +80,7 @@ export function normalizeProjectLayout(value) {
     order: strings(value?.order),
     favorites: strings(value?.favorites),
     folders: strings(value?.folders),
+    standalone: strings(value?.standalone),
     links: Array.isArray(value?.links) ? value.links.filter((link) =>
       typeof link?.from === "string" && typeof link.to === "string" && link.from && link.to) : [],
   };

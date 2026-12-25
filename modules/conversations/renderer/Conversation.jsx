@@ -1,7 +1,7 @@
 // Center column: thread header, scrollable message list, plan widget,
 // approvals, composer. Also the new-chat home screen.
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { selectProjectCatalog } from "@modules/projects-navigation/state";
+import { selectDraftProject, selectProjectCatalog } from "@modules/projects-navigation/state";
 import { useStore } from "@app/store.js";
 import { cx } from "@app/lib/cx.js";
 import { rem } from "@app/lib/cssUnits.js";
@@ -44,7 +44,8 @@ export default function Conversation() {
   const draftName = useStore((s) => {
     if (!activeThreadId || hasTurns || readOnly) return null;
     const cwd = threadCwdOf(conv);
-    return selectProjectCatalog(s).match(cwd)?.name || basename(cwd);
+    const project = selectProjectCatalog(s).workspaceFor({ id: activeThreadId, cwd });
+    return project.kind === "local" ? project.name : basename(cwd);
   });
 
   if (!activeThreadId) {
@@ -1516,9 +1517,7 @@ function NewChatMark() {
 function Home() {
   const t = useT();
   const cwd = useStore((s) => s.cwd);
-  const catalog = useStore(selectProjectCatalog);
-  const match = catalog.match(cwd);
-  const project = match?.hidden ? null : match?.name;
+  const project = useStore(selectDraftProject)?.name;
   const [hasGit, setHasGit] = useState(false);
   useEffect(() => {
     let live = true;

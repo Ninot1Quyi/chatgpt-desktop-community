@@ -12,8 +12,7 @@ import { cssPixelsToRem, rem } from "@app/lib/cssUnits.js";
 import { Menu, Spinner } from "@app/components/ui.jsx";
 import { RUNTIMES, runtimeMeta } from "@modules/agent-runtimes";
 import { usePanelStore } from "@modules/workspace-panels/state";
-import { selectProjectCatalog } from "@modules/projects-navigation/state";
-import { RepositoryDialog } from "@modules/projects-navigation";
+import { selectDraftProject, selectProjectCatalog } from "@modules/projects-navigation/state";
 import { loadInstalled } from "@modules/projects-navigation/plugin-rpc";
 import {
   PluginIcon,
@@ -164,11 +163,12 @@ function Composer({ centered = false, quick = false }) {
   const removeQueuedMessage = useStore((s) => s.removeQueuedMessage);
   const draftAt = useStore((s) => s.draftAt);
   const cwd = useStore((s) => s.cwd);
+  const draftProjectId = useStore((s) => s.draftProjectId);
 
   const queue = useMemo(() => queueAll.filter((q) => q.threadId === activeThreadId), [queueAll, activeThreadId]);
   const draftKey = useMemo(
-    () => composerDraftKey(activeThreadId, draftAt, threadCwd || cwd),
-    [activeThreadId, threadCwd, cwd, draftAt],
+    () => composerDraftKey(activeThreadId, draftAt, threadCwd || cwd, draftProjectId),
+    [activeThreadId, threadCwd, cwd, draftAt, draftProjectId],
   );
   const initialDraftRef = useRef(null);
   if (!initialDraftRef.current) {
@@ -1016,7 +1016,7 @@ function HomeContextBar() {
   const cwd = useStore((s) => s.cwd);
   const pickCwd = useStore((s) => s.pickCwd);
   const catalog = useStore(selectProjectCatalog);
-  const [choosing, setChoosing] = useState(null);
+  const project = useStore(selectDraftProject);
   const [branch, setBranch] = useState(null);
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
@@ -1034,9 +1034,7 @@ function HomeContextBar() {
     };
   }, [open]);
 
-  const match = catalog.match(cwd);
-  const project = match?.hidden ? null : match;
-  const projectCwd = project ? cwd : null;
+  const projectCwd = project?.rootPaths.length === 1 ? cwd : null;
   useEffect(() => {
     let alive = true;
     setBranch(null);
@@ -1063,8 +1061,7 @@ function HomeContextBar() {
     (!q || [p.name, ...p.rootPaths].some((v) => v.toLowerCase().includes(q))));
   const selectProject = (p) => {
     setOpen(false);
-    if (p.rootPaths.length > 1) setChoosing(p);
-    else useStore.getState().setCwd(p.path);
+    useStore.getState().setCwd(p.path, p.id);
   };
 
   const chipCls = "flex h-7 items-center gap-1.5 rounded-full px-2 text-[0.8125rem] leading-[1.125rem] text-(--fg-secondary)";
@@ -1074,15 +1071,17 @@ function HomeContextBar() {
       <div ref={wrapRef} className="relative">
         <div className="group/projchip relative inline-flex min-w-0 rounded-full">
           <button
-            title={project ? cwd : t("Select project")}
+            title={project ? project.rootPaths.join("\n") : t("Select project")}
             onClick={() => { setOpen(!open); setQuery(""); }}
             className={cx(chipCls, "hover:bg-(--surface-hover)")}
           >
             <IconFolder size={13} className={cx(iconCls, project && "group-hover/projchip:invisible")} />
             <span className="max-w-[13.75rem] truncate">
               {project ? project.name : t("Select project")}
-              {project?.rootPaths.length > 1 && ` · ${basename(cwd)}`}
             </span>
+            {project?.rootPaths.length > 1 && (
+              <span className="shrink-0">· {t("{count} repositories", { count: project.rootPaths.length })}</span>
+            )}
           </button>
           {project && (
             // official behavior: hovering the chip covers the folder icon with a
@@ -1121,11 +1120,14 @@ function HomeContextBar() {
                 <div key={p.id} className="group/projrow relative">
                   <button
                     className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 pr-7 text-left text-[0.8125rem] hover:bg-(--surface-hover)"
-                    title={p.path}
+                    title={p.rootPaths.join("\n")}
                     onClick={() => selectProject(p)}
                   >
                     <IconFolder size={14} className="shrink-0 text-(--fg-tertiary)" />
                     <span className="min-w-0 flex-1 truncate">{p.name}</span>
+                    {p.rootPaths.length > 1 && (
+                      <span className="shrink-0 text-xs text-(--fg-tertiary)">{t("{count} repositories", { count: p.rootPaths.length })}</span>
+                    )}
                   </button>
                   <button
                     title={t("Remove {project}", { project: p.name })}
@@ -1152,17 +1154,13 @@ function HomeContextBar() {
           </div>
         )}
       </div>
-      {choosing && (
-        <RepositoryDialog project={choosing} onClose={() => setChoosing(null)}
-          onChoose={(path) => useStore.getState().setCwd(path)} />
-      )}
       {project && (
         <>
           <span className={chipCls}>
             <IconMonitor size={13} className={iconCls} />
             {t("Local")}
           </span>
-          {branch && (
+          {projectCwd && branch && (
             <span className={chipCls}>
               <IconBranch size={13} className={iconCls} />
               <span className="max-w-[11.25rem] truncate">{branch}</span>
@@ -1913,7 +1911,8 @@ function VoiceButton() {
     };
 
     try {
-      const t = await api.rpc("thread/start", { cwd, ephemeral: true });
+      const communityProjectId = s.workspaceId(s.activeThreadId ? { id: s.activeThreadId, cwd } : null);
+      const t = await api.rpc("thread/start", { cwd, communityProjectId, ephemeral: true });
       threadId = t?.thread?.id;
       if (!threadId) throw new Error("could not create a voice thread");
       await api.rpc("thread/realtime/start", { threadId, outputModality: "audio", voice: getGptLiveVoice() });

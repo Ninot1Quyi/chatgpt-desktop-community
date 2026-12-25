@@ -45,6 +45,10 @@ test("isolates historical and new-chat draft keys", () => {
     composerDraftKey(null, 100, "/project/a"),
     composerDraftKey(null, 100, "/project/b"),
   );
+  assert.notEqual(
+    composerDraftKey(null, 100, "/project/a", "suite"),
+    composerDraftKey(null, 100, "/project/a", "single:/project/a"),
+  );
   assert.equal(
     composerDraftStorageKey("thread:abc"),
     `${COMPOSER_DRAFT_STORAGE_PREFIX}thread:abc`,

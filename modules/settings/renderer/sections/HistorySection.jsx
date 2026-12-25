@@ -142,7 +142,7 @@ function ArchivedChats({ runtime, resetScroll }) {
       if (status === "removed" || (!row.nativeArchive && status !== "archived")) continue;
       let project = catalog.projectFor(row, true);
       // Codex worktrees can live outside the original project root.
-      if (runtime === "codex" && project === catalog.other && !edits.moves[row.id]) {
+      if (runtime === "codex" && project === catalog.other && !edits.moves[row.id] && !edits.workspaces?.[row.id]) {
         const leaf = row.cwd.match(/[\\/]\.codex[\\/]worktrees[\\/](?:[^\\/]+[\\/])?([^\\/]+)$/)?.[1];
         if (leaf) {
           project = catalog.ordered.find((p) =>
@@ -151,7 +151,11 @@ function ArchivedChats({ runtime, resetScroll }) {
       }
       grouped.push({
         ...row, title: edits.threadNames[row.id] || row.name || t("New chat"),
-        project: { id: project.id, path: project.path, name: project === catalog.other ? t("Other chats") : project.name },
+        project: {
+          id: project.id, path: project.path,
+          name: project === catalog.other ? t("Other chats") : project.rootPaths.length > 1
+            ? `${project.name} · ${t("{count} repositories", { count: project.rootPaths.length })}` : project.name,
+        },
       });
     }
     return grouped;

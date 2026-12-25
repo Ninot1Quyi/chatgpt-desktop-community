@@ -11,7 +11,7 @@ export function emptyComposerDraft() {
   };
 }
 
-export function composerDraftKey(threadId, draftAt, cwd) {
+export function composerDraftKey(threadId, draftAt, cwd, projectId) {
   if (typeof threadId === "string" && threadId.trim()) {
     return `thread:${encodeURIComponent(threadId)}`;
   }
@@ -22,7 +22,8 @@ export function composerDraftKey(threadId, draftAt, cwd) {
       ? draftAt
       : "0";
   const normalizedCwd = typeof cwd === "string" ? cwd : "";
-  return `new:${encodeURIComponent(normalizedDraftAt)}:${encodeURIComponent(normalizedCwd)}`;
+  const scope = projectId ? `:${encodeURIComponent(projectId)}` : "";
+  return `new:${encodeURIComponent(normalizedDraftAt)}:${encodeURIComponent(normalizedCwd)}${scope}`;
 }
 
 export function composerDraftStorageKey(draftKey) {

@@ -4,10 +4,11 @@ import { pickDirectory } from "@app/api.js";
 import { useT } from "@app/i18n.jsx";
 import { Dialog } from "@app/components/ui.jsx";
 import { IconFolder, IconPlus } from "@app/components/icons.jsx";
-import { rootKey } from "./sidebar-projects.mjs";
+import { rootKey, selectProjectCatalog } from "./sidebar-projects.mjs";
 
-export default function RepositoryDialog({ project, onChoose, onClose }) {
+export default function RepositoryDialog({ project, onClose }) {
   const t = useT();
+  const catalog = useStore(selectProjectCatalog);
   const add = async () => {
     const state = useStore.getState();
     try {
@@ -18,24 +19,22 @@ export default function RepositoryDialog({ project, onChoose, onClose }) {
     }
   };
   return (
-    <Dialog open title={onChoose ? "Select repository" : "Manage repositories"} onClose={onClose}>
+    <Dialog open title="Manage repositories" onClose={onClose}>
       <div className="mb-2 truncate text-[0.875rem] font-medium">{project.name}</div>
       <div className="max-h-[45vh] overflow-y-auto">
         {project.rootPaths.map((path) => {
           const link = project.links.find((entry) => rootKey(entry.to) === rootKey(path));
-          const label = (
-            <>
+          const single = catalog.single(path);
+          return (
+            <div key={path} className="flex w-full items-center gap-2 rounded-lg px-2 py-2 text-left text-[0.8125rem]">
               <IconFolder size={15} className="shrink-0 text-(--fg-tertiary)" />
               <span className="min-w-0 flex-1 break-all">{path}</span>
-            </>
-          );
-          const row = "flex w-full items-center gap-2 rounded-lg px-2 py-2 text-left text-[0.8125rem]";
-          return onChoose ? (
-            <button type="button" key={path} className={row + " hover:bg-(--surface-hover)"}
-              onClick={() => { onChoose(path); onClose(); }}>{label}</button>
-          ) : (
-            <div key={path} className={row}>
-              {label}
+              {project.rootPaths.length > 1 && (!single || single.hidden) && (
+                <button type="button" className="shrink-0 rounded-lg px-2 py-1 text-(--fg-secondary) hover:bg-(--surface-hover)"
+                  onClick={() => useStore.getState().addLocalProject(path)}>
+                  {t("Add as separate project")}
+                </button>
+              )}
               {link && (
                 <button type="button" className="shrink-0 rounded-lg px-2 py-1 text-(--fg-secondary) hover:bg-(--surface-hover)"
                   onClick={() => useStore.getState().unlinkRepository(link)}>
@@ -46,12 +45,10 @@ export default function RepositoryDialog({ project, onChoose, onClose }) {
           );
         })}
       </div>
-      {!onChoose && (
-        <button type="button" onClick={add}
-          className="mt-2 flex w-full items-center gap-2 rounded-lg px-2 py-2 text-[0.8125rem] hover:bg-(--surface-hover)">
-          <IconPlus size={15} />{t("Link repository…")}
-        </button>
-      )}
+      <button type="button" onClick={add}
+        className="mt-2 flex w-full items-center gap-2 rounded-lg px-2 py-2 text-[0.8125rem] hover:bg-(--surface-hover)">
+        <IconPlus size={15} />{t("Link repository…")}
+      </button>
     </Dialog>
   );
 }

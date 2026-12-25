@@ -8,7 +8,7 @@ import { cssPixelsToRem } from "@app/lib/cssUnits.js";
 import { pollWhileVisible, whileVisible } from "@app/lib/visibility.mjs";
 import { persist, stored } from "@modules/preferences/state";
 import { useT } from "@app/i18n.jsx";
-import { buildSidebarProjects, lastAgent, moveTarget, selectProjectCatalog } from "./sidebar-projects.mjs";
+import { buildSidebarProjects, lastAgent, moveTarget, selectDraftProject, selectProjectCatalog } from "./sidebar-projects.mjs";
 import RepositoryDialog from "./RepositoryDialog.jsx";
 import { historyRuntime } from "./chat-history.mjs";
 import {
@@ -94,10 +94,10 @@ function reorderProjects(source, target) {
   state.setProjectOrder(order);
 }
 
-function startChat(path) {
+function startChat(project) {
   const state = useStore.getState();
   state.newChat();
-  state.setCwd(path);
+  state.setCwd(project.path, project.id);
   state.setUi({ navView: "chats" });
 }
 
@@ -126,7 +126,7 @@ export default function Sidebar() {
   const handoffs = useStore((s) => s.handoffs);
   const pinnedThreadIds = useStore((s) => s.pinnedThreadIds);
   const activeThreadId = useStore((s) => s.activeThreadId);
-  const cwd = useStore((s) => s.cwd);
+  const draftProject = useStore(selectDraftProject);
   const edits = useStore((s) => s.sidebarEdits);
   const [searchOpen, setSearchOpen] = useState(false);
   const [action, setAction] = useState(null);
@@ -139,7 +139,7 @@ export default function Sidebar() {
   const { pinned, pinnedThreads, projects } = model;
   const showPinned = pinned.length > 0 || pinnedThreads.length > 0;
   const loading = threadsLoading || (!archivedView && external.some((r) => r.loading));
-  const draftProjectId = !archivedView && !activeThreadId && navView === "chats" ? catalog.match(cwd)?.id : null;
+  const draftProjectId = !archivedView && !activeThreadId && navView === "chats" ? draftProject?.id : null;
   const current = activeThreadId && !pinnedThreadIds.includes(activeThreadId)
     ? model.location.get(activeThreadId)?.id : draftProjectId;
   // Keep the group open after an archive clears the active selection.
@@ -373,8 +373,7 @@ function ProjectSection({
 
   const newChatHere = (e) => {
     e?.stopPropagation();
-    if (project.rootPaths.length > 1) setAction({ type: "choose", project });
-    else startChat(project.path);
+    startChat(project);
   };
 
   return (
@@ -429,6 +428,11 @@ function ProjectSection({
             <span className="ml-2 text-(--fg-tertiary)">{project.hostName}</span>
           )}
         </span>
+        {project.rootPaths.length > 1 && (
+          <span className="shrink-0 text-xs text-(--fg-tertiary) group-hover/proj:hidden">
+            {t("{count} repositories", { count: project.rootPaths.length })}
+          </span>
+        )}
         {attention && (
           <IconCircleAlert size={14} className="shrink-0 text-(--danger)" />
         )}
@@ -444,7 +448,7 @@ function ProjectSection({
         )}
         {project.kind !== "virtual" && <button
           type="button"
-          className="flex h-5 w-5 shrink-0 items-center justify-center rounded text-(--fg-tertiary) hover:bg-(--surface-active) hover:text-(--fg)"
+          className="sidebar-row-menu flex h-5 w-5 shrink-0 items-center justify-center rounded text-(--fg-tertiary) hover:bg-(--surface-active) hover:text-(--fg)"
           aria-label={t("Project actions")}
           aria-haspopup="menu"
           aria-expanded={menuOpen}
@@ -468,7 +472,7 @@ function ProjectSection({
               icon: <IconPin size={14} />,
               onSelect: () => pinProject(project.id),
             },
-            ...(project.kind === "local" && project.path
+            ...(project.kind === "local" && project.path && !project.standalone
               ? [{ id: "repositories", label: "Manage repositories", icon: <IconBranch size={14} />,
                 onSelect: () => setAction({ type: "repositories", project }) }] : []),
             { id: "rename", label: "Rename project", icon: <IconPencil size={14} />,
@@ -494,10 +498,12 @@ function ProjectSection({
             <div className="mt-0.5 text-xs text-(--fg-tertiary)">
               {t(project.threads.length === 1 ? "{count} thread" : "{count} threads", { count: project.threads.length })}
             </div>
-            <div className="mt-1 flex items-center gap-1.5 text-xs text-(--fg-secondary)">
-              <IconFolder size={12} className="shrink-0 text-(--fg-tertiary)" />
-              <span className="min-w-0 truncate">{displayPath(project.path)}</span>
-            </div>
+            {(project.rootPaths.length ? project.rootPaths : [project.path]).map((path) => (
+              <div key={path} className="mt-1 flex items-center gap-1.5 text-xs text-(--fg-secondary)">
+                <IconFolder size={12} className="shrink-0 text-(--fg-tertiary)" />
+                <span className="min-w-0 truncate">{displayPath(path)}</span>
+              </div>
+            ))}
           </div>
         )}
       </div>
@@ -675,7 +681,7 @@ function ChatRow({ thread, active, archived = false }) {
       </span>
       <button
         type="button"
-        className="flex h-5 w-5 shrink-0 items-center justify-center rounded text-(--fg-tertiary) hover:bg-(--surface-active) hover:text-(--fg)"
+        className="sidebar-row-menu flex h-5 w-5 shrink-0 items-center justify-center rounded text-(--fg-tertiary) hover:bg-(--surface-active) hover:text-(--fg)"
         title={t("Chat actions")}
         aria-label={t("Chat actions")}
         aria-haspopup="menu"
@@ -1267,9 +1273,9 @@ function SidebarDialog({ action, onClose }) {
       {t("Cancel")}
     </button>
   );
-  if (type === "repositories" || type === "choose") {
+  if (type === "repositories") {
     const current = model.destinations.find((p) => p.id === project.id);
-    return current && <RepositoryDialog project={current} onChoose={type === "choose" ? startChat : null} onClose={onClose} />;
+    return current && <RepositoryDialog project={current} onClose={onClose} />;
   }
   if (type === "rename") {
     const submit = (event) => {
@@ -1332,7 +1338,8 @@ function SidebarDialog({ action, onClose }) {
   }
   const current = model.location.get(thread.id);
   const query = value.trim().toLowerCase();
-  const label = (p) => p.kind === "virtual" ? t(p.name) : p.name;
+  const label = (p) => p.kind === "virtual" ? t(p.name) : p.rootPaths.length > 1
+    ? `${p.name} · ${t("{count} repositories", { count: p.rootPaths.length })}` : p.name;
   const filtered = model.destinations.filter((p) => [label(p), p.path, ...p.rootPaths].some((text) => text?.toLowerCase().includes(query)));
   const choose = (p) => {
     moveChat(thread.id, p);

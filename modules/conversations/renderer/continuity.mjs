@@ -49,12 +49,18 @@ export async function indexTimeline(turns, key) {
   return index;
 }
 
-function supportingText(turns, request) {
+export function referencedTurn(turns, request) {
   const direct = /第\s*(\d+)\s*轮|\bturn\s*#?\s*(\d+)\b/i.exec(request);
-  if (direct) {
-    const number = Number(direct[1] || direct[2]);
+  if (!direct) return;
+  const number = Number(direct[1] || direct[2]);
+  if (!turns[number - 1]) throw new Error("The requested turn is outside this branch.");
+  return number;
+}
+
+function supportingText(turns, request) {
+  const number = referencedTurn(turns, request);
+  if (number) {
     const turn = turns[number - 1];
-    if (!turn) throw new Error("The requested turn is outside this branch.");
     return { turn: number, user: userParts(turn).join("\n"), reply: finalText(turn) };
   }
   // An ordinal without its list is ambiguous. Use the nearest intact list.
