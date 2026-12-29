@@ -6,10 +6,14 @@ import { fileURLToPath } from "node:url";
 const source = fileURLToPath(new URL("./Uninstall.m", import.meta.url));
 const name = "Uninstall ChatGPT Desktop Community";
 
+export function uninstallerArchiveName(targetId) {
+  return `ChatGPT-Desktop-Community-Uninstall-${targetId}.zip`;
+}
+
 export function macUninstaller(base, nativeExecutable, targetId) {
   const directory = path.join(base, "uninstaller");
   const app = path.join(directory, name + ".app");
-  const archive = path.join(directory, `ChatGPT-Desktop-Community-Uninstall-${targetId}.zip`);
+  const archive = path.join(directory, uninstallerArchiveName(targetId));
   const executable = path.join(app, "Contents", "MacOS", "Uninstall");
 
   async function build({ id, version }, sign) {

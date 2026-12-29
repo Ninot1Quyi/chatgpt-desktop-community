@@ -1,6 +1,6 @@
 # 构建和使用 Rust 桌面客户端
 
-`test-rust` 的桌面入口统一为 Rust。Rust 负责窗口、绘制、输入和系统交互，GPUI 绘制聊天、侧栏和设置。桌面应用本身无需安装 Electron 或 Node.js，也不随包附带 Chromium。打包时仍用 Node.js 和 esbuild 处理资源，将现有状态管理、会话交接和运行时协议代码编入程序，在进程内的 QuickJS 执行。浏览器标签和 Kimi 网页账号连接按需创建系统 WebView。Agent CLI、终端和 WebView 可以有自己的子进程。
+Windows 和 macOS 由 Rust 负责窗口、绘制、输入和系统交互，GPUI 绘制聊天、侧栏和设置。桌面应用本身无需安装 Electron 或 Node.js，也不随包附带 Chromium。打包时仍用 Node.js 和 esbuild 处理资源，将现有状态管理、会话交接和运行时协议代码编入程序，在进程内的 QuickJS 执行。浏览器标签和 Kimi 网页账号连接按需创建系统 WebView。Agent CLI、终端和 WebView 可以有自己的子进程。
 
 ## 先看界面
 
@@ -99,7 +99,7 @@ npm run verify:package -- --target=win32-x64
 
 Windows 主程序在 `release/win32-x64/app/chatgpt-desktop-community.exe`。安装包、ZIP、`latest.yml` 和 `-rust.sha256` 校验文件位于 `release/win32-x64/`。解压 ZIP 后可直接运行目录中的 EXE。安装版写入 `%LOCALAPPDATA%\Programs\ChatGPT Desktop Community Native`，默认创建与产品同名的快捷方式。若已有同名快捷方式指向其他程序，新快捷方式会带 `(Rust)` 后缀。应用只接受对应平台且有原生版校验文件的发布。便携版需手动更换文件。
 
-若主程序正在运行，用 `npm run package -- --target=win32-x64 --staged` 将新构建单独放进 `release/win32-x64/staged/`。运行 `node _analysis/bundle-selection-check.mjs --target=win32-x64 --profile=staged` 和 `npm run verify:package -- --target=win32-x64 --staged` 校验这份构建。切换前保存草稿，等任务结束、完整退出旧版后再打开新版。[迁移和回退说明](rust-migration.md)包含本机旧代码快照的恢复方式。
+若主程序正在运行，用 `npm run package -- --target=win32-x64 --staged` 将新构建单独放进 `release/win32-x64/staged/`。运行 `node _analysis/bundle-selection-check.mjs --target=win32-x64 --profile=staged` 和 `npm run verify:package -- --target=win32-x64 --staged` 校验这份构建。切换前保存草稿，等任务结束、完整退出旧版后再打开新版。[迁移和回退说明](rust-migration.md)包含从迁移前的 Git 提交或本机快照恢复旧代码的步骤。
 
 在 Mac 上将目标改为 `darwin-arm64`、`darwin-x64` 或 `darwin-universal`。通用包需同时安装两个 Rust 编译目标。
 

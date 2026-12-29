@@ -6,7 +6,7 @@
 
 **English** · [简体中文](README.zh-CN.md) · [Download](https://github.com/Ninot1Quyi/chatgpt-desktop-community/releases/latest) · [Build from source](#build-from-source)
 
-On `test-rust`, all desktop commands use Rust and GPUI. [Build this branch](#build-from-source) or see the [native guide](docs/native.md) for agent color transitions, window controls and [rollback instructions](docs/rust-migration.md).
+The desktop app uses Rust and GPUI on Windows and macOS. [Build from source](#build-from-source) or see the [native guide](docs/native.md) for agent color transitions, window controls and [rollback instructions](docs/rust-migration.md).
 
 Use **Codex, Claude Code, Kimi Code, and Antigravity** in one desktop window on Windows or macOS. Each agent keeps its own conversations, models, and sign-in. You choose which projects and chats stay in view.
 
@@ -14,7 +14,7 @@ Use **Codex, Claude Code, Kimi Code, and Antigravity** in one desktop window on 
 
 ![Independent chats under Atlas with the most recently used agent shown beside each title](docs/screenshots/workspace-en.png)
 
-*This guide covers `test-rust`. Screenshots use sample data. The per-agent archive, monthly chart, and standalone uninstallers were added after [v0.2.1](https://github.com/Ninot1Quyi/chatgpt-desktop-community/releases/tag/v0.2.1).*
+*Screenshots use sample data. The per-agent archive, monthly chart, and standalone uninstallers were added after [v0.2.1](https://github.com/Ninot1Quyi/chatgpt-desktop-community/releases/tag/v0.2.1).*
 
 ## What Light means here
 
@@ -158,6 +158,8 @@ npm run verify:package -- --target=win32-x64
 The smoke test exercises the local Codex app-server in read-only mode. Its output may contain account or thread details, so redact it before sharing. The Windows executable is `release/win32-x64/app/chatgpt-desktop-community.exe`. The installer and portable ZIP go in `release/win32-x64/`. Packaging requires no agent downloads. Standalone uninstallers go under `release/<target>/uninstaller/`.
 
 Windows packaging uses NSIS 3 and the .NET Framework compiler. Package verification requires 7-Zip. The universal macOS package needs [both Rust targets](docs/native.md#构建和启动). To build locally on a Mac without a developer certificate, run `MACOS_SIGNING_MODE=adhoc npm run package -- --target=darwin-universal`. Ad hoc builds lack Apple notarization. macOS may block them. Update these builds manually.
+
+Pushes to `main`, `codex-communicate-windows` and `develop-mac` [check native builds](.github/workflows/validate.yml) and verify the Windows x64 and macOS universal packages. Only a `v` tag matching `package.json` can publish a release. Both platforms must pass package, checksum and update feed checks before publication.
 
 The [release workflow](.github/workflows/release.yml) uses ad hoc signing only when all five Apple signing secrets are empty. With a full set, it uses Developer ID signing and notarization and checks Gatekeeper and the stapled ticket. Partial credentials or signing errors stop the release. Both modes verify signatures, hardened runtime and both architectures for the app and uninstaller.
 

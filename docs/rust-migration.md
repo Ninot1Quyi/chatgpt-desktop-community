@@ -1,6 +1,6 @@
 # 从旧客户端切到 Rust
 
-`test-rust` 的桌面命令现在全部使用 Rust 和 GPUI。产品名称、应用标识与版本号不变。分支切换不会发布新版本，也不会在已安装的客户端里自动执行升级。
+`main`、`codex-communicate-windows` 和 `develop-mac` 的桌面命令统一使用 Rust 和 GPUI。产品名称、应用标识与版本号不变。分支切换不会发布新版本，也不会在已安装的客户端里自动执行升级。
 
 ## 运行与分发
 
@@ -23,6 +23,21 @@
 切换前的 Windows 原生试用版如仍在 `release/win32-x64/native/` 或 `native-staged/`，也可以直接从对应目录打开。它们不参与当前打包。旧版本可能无法识别 `conversation-links-v2` 的进度，请保留索引，避免旧版再次同步这些会话。恢复上次偏好前先备份当前文件，再按[数据和回退](native.md#数据和回退)选择性恢复。
 
 ## 恢复旧工程
+
+可在独立目录检出迁移前的源码。这样不会改动当前分支、用户配置或现有工作区。主分支的迁移前版本为 `04cd433`（`v0.3.3-beta.1`）。如需对应平台分支原先的代码，请将提交替换为 Windows 的 `2e1245b` 或 Mac 的 `0208348`。在 Mac 上把以下目标改为 `darwin-arm64` 或 `darwin-x64`。
+
+```sh
+git worktree add --detach ../community-before-rust 04cd433
+cd ../community-before-rust
+npm ci
+npm run build -- --target=win32-x64
+node _analysis/bundle-selection-check.mjs --target=win32-x64
+npm start -- --target=win32-x64
+```
+
+回退前先按上文备份配置、会话和索引，并完整退出原生客户端。若要撤销已发布的变更，需单独准备经确认的新修复版本，保留原标签与校验文件。
+
+### 从本地快照恢复
 
 本次迁移所在的 Windows 工作区在 `.cache/native/rollback-electron/` 保留了迁移前桌面源码和文件校验清单。该目录由 Git 忽略，其他检出环境需要自行留存原始代码或使用迁移前的提交。这个快照不包含网站工作区、用户配置、登录资料和依赖目录。
 

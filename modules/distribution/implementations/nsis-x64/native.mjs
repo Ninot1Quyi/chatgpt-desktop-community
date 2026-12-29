@@ -4,11 +4,14 @@ import { fileURLToPath } from "node:url";
 import { writeReleaseMetadata } from "../../shared/artifacts.mjs";
 import { nsisCompiler } from "./compiler.mjs";
 
+const uninstaller = "ChatGPT-Desktop-Community-Uninstall-win32-x64.exe";
+
 export function releaseFiles({ product, version, target }) {
   const base = product.productName.replaceAll(" ", "-");
   const installer = `${base}-Setup-${version}-${target.id}.exe`;
   return {
     installer,
+    uninstaller,
     archive: `${base}-${version}-${target.id}-portable.zip`,
     checksum: `${base}-${version}-${target.id}-rust.sha256`,
     updates: [installer],
@@ -18,7 +21,7 @@ export function releaseFiles({ product, version, target }) {
 
 async function buildUninstaller(outputDir, stagingRoot, version, run) {
   const toolsDir = path.join(outputDir, "uninstaller");
-  const tool = path.join(toolsDir, "ChatGPT-Desktop-Community-Uninstall-win32-x64.exe");
+  const tool = path.join(toolsDir, uninstaller);
   await fs.mkdir(toolsDir, { recursive: true });
   const versionFile = path.join(stagingRoot, "Version.cs");
   const numericVersion = JSON.stringify(version.split(/[-+]/, 1)[0]);

@@ -1,0 +1,35 @@
+name: Prepare Rust desktop build
+description: Prepare the same build and packaging tools for validation and release
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@v4
+      with:
+        node-version: 22
+        cache: npm
+
+    - name: Set up Rust and target toolchains
+      shell: bash
+      run: |
+        rustup toolchain install 1.101.0 --profile minimal --component clippy
+        if [ "${{ runner.os }}" = macOS ]; then
+          rustup target add --toolchain 1.101.0 aarch64-apple-darwin x86_64-apple-darwin
+          xcrun --find metal || xcodebuild -downloadComponent MetalToolchain
+        fi
+    - name: Cache Cargo downloads
+      uses: actions/cache@v4
+      with:
+        path: |
+          ~/.cargo/registry
+          ~/.cargo/git
+        key: cargo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('main/native/Cargo.lock') }}
+    - name: Prepare NSIS
+      if: runner.os == 'Windows'
+      shell: pwsh
+      run: |
+        if (!(Test-Path -LiteralPath "${env:ProgramFiles(x86)}\NSIS\makensis.exe")) {
+          choco install nsis --yes --no-progress
+        }
+        Get-Command 7z.exe -ErrorAction Stop
+    - shell: bash
+      run: npm ci

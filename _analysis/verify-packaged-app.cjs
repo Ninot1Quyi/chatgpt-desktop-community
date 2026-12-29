@@ -27,7 +27,7 @@ function verifyWindows(output, binary, plan) {
   const listing = run(tar, ["-tf", zip]).toString().trim().replaceAll("\\", "/").split(/\r?\n/);
   assert.deepEqual(listing.sort(), [pkg.productName + "/", program, helper].sort());
   assert.equal(hash(run(tar, ["-xOf", zip, program])), hash(binary), "Portable payload changed");
-  const tool = path.join(output, "uninstaller", "ChatGPT-Desktop-Community-Uninstall-win32-x64.exe");
+  const tool = path.join(output, "uninstaller", plan.uninstaller);
   assert.equal(hash(run(tar, ["-xOf", zip, helper])), hash(fs.readFileSync(tool)));
   const setup = path.join(output, plan.installer);
   const unpacked = run(seven, ["x", "-so", setup, "-r", "community-new.exe"]);
@@ -60,7 +60,7 @@ function verifyMac(output, plan, target) {
 
 async function verify() {
   const { nativeDistribution, PRODUCT, readTargetArg, resolveTarget } = await import("../build/targets.mjs");
-  const { artifactInfo, updateFeed } = await import("../modules/distribution/shared/artifacts.mjs");
+  const { verifyReleaseMetadata } = await import("./verify-release-assets.mjs");
   const target = resolveTarget(readTargetArg(process.argv.slice(2)));
   const profile = process.argv.includes("--staged") ? "staged" : "release";
   const output = path.join(root, "release", target.id, profile === "staged" ? "staged" : "");
@@ -81,12 +81,7 @@ async function verify() {
   for (const item of ["app.asar", "Electron Framework", "ELECTRON_RUN_AS_NODE", "COMMUNITY_FIXTURE"]) {
     assert.ok(!binary.includes(item), "Unexpected binary marker " + item);
   }
-  const files = await Promise.all([plan.installer, plan.archive].map((name) => artifactInfo(output, name)));
-  const feed = fs.readFileSync(path.join(output, plan.feed), "utf8");
-  const date = new Date(feed.match(/^releaseDate: '(.+)'$/m)?.[1]);
-  assert.equal(feed, updateFeed(pkg.version, plan.updates.map((name) => files.find((f) => name === f.name)), date));
-  assert.equal(fs.readFileSync(path.join(output, plan.checksum), "utf8"),
-    files.map((file) => file.sha256 + "  " + file.name + "\n").join(""));
+  await verifyReleaseMetadata(output, plan);
   if (target.platform === "win32") verifyWindows(output, binary, plan);
   else verifyMac(output, plan, target);
   console.log("Verified Rust program, provider catalog, packaging and update metadata", target.id, pkg.version, metadata.sha256);

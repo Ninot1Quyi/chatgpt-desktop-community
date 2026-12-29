@@ -49,10 +49,19 @@ test("settings expose the supported sections and restore archived threads withou
     "shortcuts", "usage", "account", "plugins", "hooks", "connections", "archived", "removed-projects",
   ]);
   assert.ok(settings.includes("in SECTIONS"));
-  assert.ok(rust("main/native/src/desktop.rs").includes("https://chatgpt.com/#settings"));
   const history = rust("modules/settings/native/history.mjs");
   assert.ok(history.includes("thread/unarchive"));
   assert.ok(!history.includes("thread/delete"));
+});
+
+test("Account uses the same local settings navigation as the other sections", () => {
+  const desktop = rust("main/native/src/desktop.rs");
+  const account = rust("modules/settings/native/account.rs");
+  assert.doesNotMatch(desktop, /chatgpt\.com\/#settings/);
+  assert.doesNotMatch(settings, /key == "account"/);
+  assert.ok(rust("modules/settings/native/sections.rs").includes('"account" => return self.account_section(cx)'));
+  assert.ok(account.includes('command("connect", json!(id))'));
+  assert.ok(account.includes('run("api", json!(["restartAppServer"]))'));
 });
 
 test("configuration and pairing use the app-server protocol", () => {

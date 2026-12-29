@@ -5,9 +5,13 @@ on:
   push:
     branches:
       - main
-      - test-rust
       - codex-communicate-windows
+      - develop-mac
+      - test-rust
       - codex/module-platform-build
+
+permissions:
+  contents: read
 
 jobs:
   test:
@@ -28,40 +32,39 @@ jobs:
         include:
           - os: windows-latest
             target: win32-x64
+            action: package
           - os: macos-latest
             target: darwin-arm64
+            action: build
           - os: macos-latest
             target: darwin-x64
+            action: build
           - os: macos-latest
             target: darwin-universal
+            action: package
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-      - name: Set up Rust and target toolchains
-        shell: bash
-        run: |
-          rustup toolchain install 1.101.0 --profile minimal --component clippy
-          if [ "${{ runner.os }}" = macOS ]; then
-            rustup target add --toolchain 1.101.0 aarch64-apple-darwin x86_64-apple-darwin
-            xcrun --find metal || xcodebuild -downloadComponent MetalToolchain
-          fi
-      - name: Cache Cargo downloads
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-          key: cargo-${{ runner.os }}-${{ hashFiles('main/native/Cargo.lock') }}
-      - run: npm ci
+      - uses: ./.github/actions/setup-native
+      - name: Run host-specific packaging tests
+        if: matrix.action == 'package'
+        run: npm test
       - name: Test the native host
         if: matrix.target == 'win32-x64' || matrix.target == 'darwin-arm64'
         run: npm run test:native -- --target=${{ matrix.target }}
       - name: Lint the native host
         if: matrix.target == 'win32-x64' || matrix.target == 'darwin-arm64'
         run: npm run lint:native -- --target=${{ matrix.target }}
-      - run: npm run build -- --target=${{ matrix.target }}
+      - name: Build the native desktop
+        env:
+          MACOS_SIGNING_MODE: adhoc
+        run: npm run ${{ matrix.action }} -- --target=${{ matrix.target }}
       - run: node _analysis/bundle-selection-check.mjs --target=${{ matrix.target }}
+      - name: Verify the Rust installer, archive and update feed
+        if: matrix.action == 'package'
+        run: npm run verify:package -- --target=${{ matrix.target }}
+      - name: Verify the ad hoc macOS bundle and uninstaller
+        if: matrix.target == 'darwin-universal'
+        env:
+          MACOS_SIGNING_MODE: adhoc
+        run: node scripts/verify-macos-release.mjs --target=darwin-universal

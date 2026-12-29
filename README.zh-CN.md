@@ -6,7 +6,7 @@
 
 [English](README.md) · **简体中文** · [下载安装](https://github.com/Ninot1Quyi/chatgpt-desktop-community/releases/latest) · [从源码运行](#从源码运行)
 
-`test-rust` 的开发、构建、启动和打包命令都使用 Rust 与 GPUI。要体验这个分支，请[从源码运行](#从源码运行)。[原生客户端指南](docs/native.md)包含 Agent 配色切换实录、窗口操作和[旧版回退步骤](docs/rust-migration.md)。
+Windows 和 macOS 桌面版都使用 Rust 与 GPUI。可直接[从源码运行](#从源码运行)。[原生客户端指南](docs/native.md)包含 Agent 配色切换实录、窗口操作和[旧版回退步骤](docs/rust-migration.md)。
 
 在 Windows 和 macOS 上，用一个窗口管理 **Codex、Claude Code、Kimi Code 和 Antigravity**。每个 Agent 保留自己的账号、模型和会话。哪些项目常驻侧栏，哪些对话留到以后再看，由你决定。
 
@@ -14,7 +14,7 @@
 
 ![Atlas 项目下的独立对话，行首图标显示最近使用的 Agent](docs/screenshots/native-workspace-zh.png)
 
-*本文介绍 `test-rust` 分支，截图使用示例数据。按 Agent 管理归档、月度用量图和独立卸载工具均在 [v0.2.1](https://github.com/Ninot1Quyi/chatgpt-desktop-community/releases/tag/v0.2.1) 之后加入。*
+*截图使用示例数据。按 Agent 管理归档、月度用量图和独立卸载工具均在 [v0.2.1](https://github.com/Ninot1Quyi/chatgpt-desktop-community/releases/tag/v0.2.1) 之后加入。*
 
 ## 我们怎样理解 Light
 
@@ -158,6 +158,8 @@ npm run verify:package -- --target=win32-x64
 冒烟测试以只读方式访问本机 Codex app-server，输出中可能包含账户或会话信息，分享前请先脱敏。Windows 主程序在 `release/win32-x64/app/chatgpt-desktop-community.exe`，安装包和便携 ZIP 在它的上一级目录。打包无需下载 Agent。独立卸载工具输出到 `release/<target>/uninstaller/`。
 
 Windows 打包使用 NSIS 3 和 .NET Framework 编译器，校验安装包需要 7-Zip。macOS 通用包需要[两个 Rust 编译目标](docs/native.md#构建和启动)。在没有开发者证书的 Mac 上，可运行 `MACOS_SIGNING_MODE=adhoc npm run package -- --target=darwin-universal`。临时签名版未经 Apple 公证，macOS 可能阻止打开，请手动更新。
+
+推送到 `main`、`codex-communicate-windows` 或 `develop-mac` 时，[自动检查](.github/workflows/validate.yml)会构建原生程序，并验证 Windows x64 和 macOS 通用版安装包。正式发布需推送与 `package.json` 版本一致的 `v` 标签。两个平台的安装包、校验文件和更新清单都通过检查后才能发布。
 
 [发布流水线](.github/workflows/release.yml)仅在五项 Apple 签名凭据全部留空时使用临时签名。配置完整时使用 Developer ID 签名和 Apple 公证，并检查 Gatekeeper 及公证票据。凭据不完整或签名失败会中止发布。两种模式都会验证应用和卸载工具的签名、强化运行时和双架构支持。
 

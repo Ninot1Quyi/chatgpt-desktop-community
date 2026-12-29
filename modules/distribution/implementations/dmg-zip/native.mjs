@@ -4,13 +4,14 @@ import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { writeReleaseMetadata } from "../../shared/artifacts.mjs";
 import { withSigning } from "./signing.mjs";
-import { macUninstaller } from "./uninstaller.mjs";
+import { macUninstaller, uninstallerArchiveName } from "./uninstaller.mjs";
 
 export function releaseFiles({ product, version, target }) {
   const stem = `${product.productName.replaceAll(" ", "-")}-${version}-${target.id}`;
   const installer = stem + ".dmg";
   const archive = stem + ".zip";
-  return { installer, archive, updates: [archive, installer], feed: "latest-mac.yml", checksum: stem + "-rust.sha256" };
+  const uninstaller = uninstallerArchiveName(target.id);
+  return { installer, archive, uninstaller, updates: [archive, installer], feed: "latest-mac.yml", checksum: stem + "-rust.sha256" };
 }
 
 export async function packageNative(options) {

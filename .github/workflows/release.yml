@@ -5,7 +5,7 @@ on:
     tags: ["v*"]
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   version:
@@ -38,35 +38,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-
-      - name: Set up Rust and target toolchains
-        shell: bash
-        run: |
-          rustup toolchain install 1.101.0 --profile minimal --component clippy
-          if [ "${{ runner.os }}" = macOS ]; then
-            rustup target add --toolchain 1.101.0 aarch64-apple-darwin x86_64-apple-darwin
-            xcrun --find metal || xcodebuild -downloadComponent MetalToolchain
-          fi
-      - name: Cache Cargo downloads
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-          key: cargo-${{ runner.os }}-${{ hashFiles('main/native/Cargo.lock') }}
-      - name: Prepare NSIS
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          if (!(Test-Path -LiteralPath "${env:ProgramFiles(x86)}\NSIS\makensis.exe")) {
-            choco install nsis --yes --no-progress
-          }
-          Get-Command 7z.exe -ErrorAction Stop
-      - run: npm ci
+      - uses: ./.github/actions/setup-native
       - run: npm test
       - run: npm run test:native -- --target=${{ matrix.target }}
       - name: Prepare macOS signing credentials
@@ -113,15 +85,27 @@ jobs:
   publish:
     needs: package
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
       - uses: actions/download-artifact@v4
         with:
           pattern: release-*
           path: release-assets
           merge-multiple: true
 
+      - name: Check the combined Windows and macOS release assets
+        run: node _analysis/verify-release-assets.mjs release-assets
+
       - uses: softprops/action-gh-release@v2
         with:
+          fail_on_unmatched_files: true
           generate_release_notes: true
           body: ${{ needs.package.outputs.mac_signing == 'adhoc' && 'Mac 版采用临时签名，未经 Apple 公证，请手动更新。 The Mac build uses ad hoc signing without Apple notarization. Please update manually.' || '' }}
           files: release-assets/**
