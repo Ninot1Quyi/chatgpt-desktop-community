@@ -11,8 +11,8 @@ jobs:
   version:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
       - name: Verify tag matches package version
@@ -36,7 +36,7 @@ jobs:
 
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: ./.github/actions/setup-native
       - run: npm test
@@ -64,7 +64,7 @@ jobs:
           node scripts/verify-macos-release.mjs --target=darwin-universal
           echo "mode=$MACOS_SIGNING_MODE" >> "$GITHUB_OUTPUT"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.artifact }}
           path: |
@@ -88,13 +88,13 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           pattern: release-*
           path: release-assets
@@ -103,7 +103,7 @@ jobs:
       - name: Check the combined Windows and macOS release assets
         run: node _analysis/verify-release-assets.mjs release-assets
 
-      - uses: softprops/action-gh-release@v2
+      - uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5 # v3.1.1
         with:
           fail_on_unmatched_files: true
           generate_release_notes: true
