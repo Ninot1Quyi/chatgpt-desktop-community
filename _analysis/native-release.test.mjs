@@ -20,18 +20,23 @@ test("all desktop branches validate native packages and only matching version ta
   }
   for (const workflow of [validation, release]) {
     assert.ok(workflow.includes("uses: ./.github/actions/setup-native"));
+    assert.ok(workflow.includes("npm run package -- --target=${{ matrix.target }}"));
+    assert.ok(workflow.includes("npm run test:native -- --target=${{ matrix.target }}"));
     assert.ok(workflow.includes("npm run verify:package -- --target=${{ matrix.target }}"));
     assert.ok(workflow.includes("node _analysis/bundle-selection-check.mjs --target=${{ matrix.target }}"));
     assert.doesNotMatch(workflow, /electron-builder|electron-packager|\.asar/);
   }
   for (const target of targets) {
     assert.ok(release.includes("target: " + target));
-    assert.match(validation, new RegExp("target: " + target + "\\s+action: package"));
+    assert.ok(validation.includes("target: " + target));
+  }
+  for (const target of ["darwin-arm64", "darwin-x64"]) {
+    assert.ok(validation.includes("npm run build -- --target=" + target));
+    assert.ok(validation.includes("node _analysis/bundle-selection-check.mjs --target=" + target));
   }
   assert.doesNotMatch(validation, /action-gh-release|secrets\.|contents: write/);
   assert.match(release, /on:\s+push:\s+tags: \["v\*"\]\s+permissions:/);
   assert.ok(release.includes("node _analysis/check-release-tag.mjs"));
-  assert.ok(release.includes("npm run package -- --target=${{ matrix.target }}"));
   assert.ok(release.includes("/*-rust.sha256"));
   const guard = release.indexOf("node _analysis/verify-release-assets.mjs release-assets");
   assert.ok(guard > release.indexOf("uses: actions/download-artifact@"));

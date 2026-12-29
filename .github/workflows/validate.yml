@@ -32,39 +32,38 @@ jobs:
         include:
           - os: windows-latest
             target: win32-x64
-            action: package
-          - os: macos-latest
-            target: darwin-arm64
-            action: build
-          - os: macos-latest
-            target: darwin-x64
-            action: build
           - os: macos-latest
             target: darwin-universal
-            action: package
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/setup-native
       - name: Run host-specific packaging tests
-        if: matrix.action == 'package'
         run: npm test
       - name: Test the native host
-        if: matrix.target == 'win32-x64' || matrix.target == 'darwin-arm64'
         run: npm run test:native -- --target=${{ matrix.target }}
       - name: Lint the native host
-        if: matrix.target == 'win32-x64' || matrix.target == 'darwin-arm64'
         run: npm run lint:native -- --target=${{ matrix.target }}
-      - name: Build the native desktop
+      - name: Package the native desktop
         env:
           MACOS_SIGNING_MODE: adhoc
-        run: npm run ${{ matrix.action }} -- --target=${{ matrix.target }}
+        run: npm run package -- --target=${{ matrix.target }}
       - run: node _analysis/bundle-selection-check.mjs --target=${{ matrix.target }}
       - name: Verify the Rust installer, archive and update feed
-        if: matrix.action == 'package'
         run: npm run verify:package -- --target=${{ matrix.target }}
       - name: Verify the ad hoc macOS bundle and uninstaller
         if: matrix.target == 'darwin-universal'
         env:
           MACOS_SIGNING_MODE: adhoc
         run: node scripts/verify-macos-release.mjs --target=darwin-universal
+      # Reuse both Cargo targets on this runner instead of queuing two more Macs.
+      - name: Check the standalone Apple silicon build
+        if: runner.os == 'macOS'
+        run: |
+          npm run build -- --target=darwin-arm64
+          node _analysis/bundle-selection-check.mjs --target=darwin-arm64
+      - name: Check the standalone Intel build
+        if: runner.os == 'macOS'
+        run: |
+          npm run build -- --target=darwin-x64
+          node _analysis/bundle-selection-check.mjs --target=darwin-x64
