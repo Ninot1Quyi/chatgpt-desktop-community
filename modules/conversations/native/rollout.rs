@@ -144,11 +144,13 @@ enum Signal {
 
 fn watch(file: &Path, tx: mpsc::Sender<Signal>) -> Option<notify::RecommendedWatcher> {
   let name = file.file_name()?.to_owned();
+  let directory = file.parent()?.to_owned();
   let mut watcher =
     notify::recommended_watcher(move |event: notify::Result<notify::Event>| match event {
       Ok(e)
         if !matches!(e.kind, EventKind::Access(_))
-          && e.paths.iter().any(|p| p.file_name() == Some(&name)) =>
+          && (e.need_rescan()
+            || e.paths.iter().any(|p| p == &directory || p.file_name() == Some(&name))) =>
       {
         let _ = tx.send(Signal::Changed);
       }
@@ -162,17 +164,34 @@ fn watch(file: &Path, tx: mpsc::Sender<Signal>) -> Option<notify::RecommendedWat
   Some(watcher)
 }
 
+fn stamp(path: &Path) -> Option<(u64, Option<std::time::SystemTime>)> {
+  let stat = path.symlink_metadata().ok()?;
+  stat.is_file().then(|| (stat.len(), stat.modified().ok()))
+}
+
 impl Subscription {
   pub fn start(id: u64, owner: u64, home: &str, file: &str, bus: Bus) -> Option<Self> {
     let path = resolve(&Path::new(home).join("sessions"), Path::new(file))?;
+    Self::subscribe(id, owner, path, bus, watch)
+  }
+
+  fn subscribe(
+    id: u64,
+    owner: u64,
+    path: PathBuf,
+    bus: Bus,
+    monitor: fn(&Path, mpsc::Sender<Signal>) -> Option<notify::RecommendedWatcher>,
+  ) -> Option<Self> {
     let (tx, rx) = mpsc::channel();
-    let mut watcher = watch(&path, tx.clone());
+    let mut watcher = monitor(&path, tx.clone());
     thread::Builder::new()
       .name("session-activity".to_owned())
       .spawn(move || {
         let mut last = Value::Null;
-        let mut seen = None;
         loop {
+          // Take the stamp before reading so an append racing the read cannot
+          // be mistaken for data that was already delivered.
+          let seen = stamp(&path);
           let item = read(&path).unwrap_or_default();
           if item != last {
             let message = json!({"channel":"rollout:activity","data":{"id":id,"item":item}});
@@ -189,10 +208,11 @@ impl Subscription {
                 break;
               }
               rx.recv_timeout(instant - now)
-            } else if watcher.is_some() {
-              rx.recv().map_err(|_| mpsc::RecvTimeoutError::Disconnected)
             } else {
-              rx.recv_timeout(Duration::from_secs(1))
+              // FSEvents can coalesce writes made with an open file handle.
+              // Recheck only this file's metadata and leave idle windows quiet.
+              let idle = watcher.is_some() && last.is_null();
+              rx.recv_timeout(Duration::from_secs(if idle { 15 } else { 1 }))
             };
             match event {
               Ok(Signal::Stop) | Err(mpsc::RecvTimeoutError::Disconnected) => return,
@@ -205,9 +225,7 @@ impl Subscription {
               }
               Err(mpsc::RecvTimeoutError::Timeout) if due.is_some() => break,
               Err(mpsc::RecvTimeoutError::Timeout) => {
-                let stat = fs::metadata(&path).ok().map(|s| (s.len(), s.modified().ok()));
-                if seen != stat {
-                  seen = stat;
+                if seen != stamp(&path) {
                   break;
                 }
               }
@@ -266,7 +284,7 @@ mod tests {
     let (bus, rx) = mpsc::channel();
     let subscription =
       Subscription::start(7, 2, tmp.path().to_str().unwrap(), path.to_str().unwrap(), bus).unwrap();
-    let take = || match rx.recv_timeout(Duration::from_secs(6)).unwrap() {
+    let take = || match rx.recv_timeout(Duration::from_secs(6)).expect("rollout activity update") {
       Event::Action(2, data) if data["data"]["id"] == 7 => data["data"]["item"].clone(),
       _ => panic!("unexpected subscription"),
     };
@@ -280,6 +298,36 @@ mod tests {
     assert_eq!(take(), Value::Null);
     drop(subscription);
     assert!(matches!(rx.recv_timeout(Duration::from_secs(3)), Err(mpsc::RecvTimeoutError::Disconnected)));
+    Ok(())
+  }
+
+  #[test]
+  fn a_missed_notification_does_not_leave_a_completed_call_running() -> anyhow::Result<()> {
+    let root = tempfile::tempdir()?;
+    let path = root.path().canonicalize()?.join("silent.jsonl");
+    let mut file = File::create(&path)?;
+    writeln!(
+      file,
+      "{}",
+      json!({"type":"response_item","payload":{"type":"function_call","call_id":"x","name":"example"}})
+    )?;
+    let (bus, rx) = mpsc::channel();
+    let _subscription =
+      Subscription::subscribe(9, 3, path, bus, |_, _| notify::recommended_watcher(|_| {}).ok()).unwrap();
+    for pending in [true, false] {
+      let Event::Action(3, data) = rx.recv_timeout(Duration::from_secs(5))? else {
+        panic!("unexpected session update");
+      };
+      assert_eq!(data["data"]["item"].is_object(), pending);
+      if pending {
+        writeln!(
+          file,
+          "{}",
+          json!({"type":"response_item","payload":{"type":"function_call_output","call_id":"x"}})
+        )?;
+        file.sync_all()?;
+      }
+    }
     Ok(())
   }
 }

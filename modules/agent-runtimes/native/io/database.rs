@@ -2,26 +2,41 @@ use super::*;
 use rusqlite::{Connection, OpenFlags};
 use std::path::Path;
 
+fn session_path(home: &Path, requested: &Path) -> Result<PathBuf> {
+  let folder = Path::new(".gemini/antigravity-cli/conversations");
+  ensure!(
+    requested.parent().is_some_and(|parent| parent == home.join(folder))
+      && requested.extension().is_some_and(|ext| ext == "db")
+      && requested.file_stem().and_then(|v| v.to_str()).is_some_and(|s| uuid::Uuid::parse_str(s).is_ok()),
+    "Invalid Antigravity session path"
+  );
+  // SQLite NOFOLLOW also rejects aliases above the home directory, such as
+  // macOS /var -> /private/var. Resolve only the trusted home. Neither the
+  // provider subdirectories nor the database may be redirected.
+  let mut path = home.canonicalize()?;
+  for dir in folder {
+    path.push(dir);
+    ensure!(path.symlink_metadata()?.is_dir(), "Invalid Antigravity directory");
+  }
+  path.push(requested.file_name().context("Missing session file")?);
+  let stat = path.symlink_metadata()?;
+  ensure!(
+    stat.is_file() && agent_host::path_identity(&path, false, &stat)?.links == 1,
+    "Invalid Antigravity session file"
+  );
+  Ok(path)
+}
+
 // Only the statements used by antigravity-history.cjs are accepted.
 // The shared handler checks the schema and the current trajectory inside
 // a write transaction. Existing step rows are never modified.
 #[derive(Default)]
 pub(super) struct Sessions(HashMap<u64, Connection>);
 impl Sessions {
-  pub(super) fn io(&mut self, op: &str, args: &Value) -> Result<Value> {
+  pub(super) fn io(&mut self, op: &str, args: &Value, home: &Path) -> Result<Value> {
     let token = id(&args[0])?;
     if op == "sql.open" {
-      let path = Path::new(text(&args[1])?);
-      ensure!(
-        path.extension().is_some_and(|s| s == "db")
-          && path.file_stem().and_then(|v| v.to_str()).is_some_and(|s| uuid::Uuid::parse_str(s).is_ok()),
-        "Invalid session filename"
-      );
-      let stat = path.symlink_metadata()?;
-      ensure!(
-        stat.is_file() && agent_host::path_identity(path, false, &stat)?.links == 1,
-        "Invalid Antigravity session file"
-      );
+      let path = session_path(home, Path::new(text(&args[1])?))?;
       let db = Connection::open_with_flags(
         path,
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
@@ -85,4 +100,23 @@ impl Sessions {
     }
     Ok(Value::Null)
   }
+}
+
+#[test]
+fn session_database_stays_under_the_resolved_home_and_rejects_aliases() -> Result<()> {
+  let tmp = tempfile::tempdir()?;
+  let home = tmp.path().join("测试工作区");
+  let folder = home.join(".gemini/antigravity-cli/conversations");
+  std::fs::create_dir_all(&folder)?;
+  let name = format!("{}.db", uuid::Uuid::new_v4());
+  let db = folder.join(&name);
+  let outside = tmp.path().join(&name);
+  std::fs::write(&db, [])?;
+  assert_eq!(session_path(&home, &db)?, db.canonicalize()?);
+  std::fs::hard_link(&db, &outside)?;
+  assert!(session_path(&home, &db).is_err());
+  std::fs::remove_file(&db)?;
+  assert!(session_path(&home, &outside).is_err());
+  assert!(session_path(&home, &folder.join("../").join(&name)).is_err());
+  Ok(())
 }

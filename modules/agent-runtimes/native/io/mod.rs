@@ -203,7 +203,7 @@ impl Host {
         }
         self.http.io(op, &args, &self.tx)
       }
-      op if op.starts_with("sql.") => self.sql.io(op, &args),
+      op if op.starts_with("sql.") => self.sql.io(op, &args, &self.env.home),
       op if op.starts_with("fs.") || op.starts_with("path.") => {
         self.files.io(op, &args, bytes, &self.env, &self.tx, &mut self.bytes)
       }
