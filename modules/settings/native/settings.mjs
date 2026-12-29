@@ -10,6 +10,20 @@ const sandboxOptions = { "workspace-write": "ask", "danger-full-access": "full" 
 export function createSettings(store, api) {
   const history = createHistory(store, api);
   let section, remote, previous, hooks, previousHooks, previousFolders, saving, writing;
+  let accountPoll;
+
+  // External CLI sign-in can finish in a different window. Stop checking when
+  // the account page closes, even if a status request is still pending.
+  async function refreshAccounts(poll) {
+    try {
+      await store.getState().refreshExternalAuth();
+    } catch (error) {
+      if (poll === accountPoll) toast(error.message, "error");
+    } finally {
+      if (poll === accountPoll) poll.timer = setTimeout(() => refreshAccounts(poll), 5000);
+    }
+  }
+
   function toast(message, type) { store.getState().toast(message, type); }
 
   // Ignore replies to a closed settings page and stale lists from a previous environment.
@@ -117,6 +131,9 @@ export function createSettings(store, api) {
     const next = state.ui.settingsOpen && state.ui.settingsSection;
     const folders = state.gs?.["local-projects"];
     if (next !== section) {
+      if (accountPoll) clearTimeout(accountPoll.timer);
+      accountPoll = next === "account" ? {} : null;
+      if (accountPoll) refreshAccounts(accountPoll);
       remote = null;
       hooks = null;
       if (next === "connections") {

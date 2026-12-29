@@ -276,6 +276,7 @@ impl Desktop {
       }
       "appearance" => return self.appearance_view(cx),
       "profile" => return self.profile_section(cx),
+      "account" => return self.account_section(cx),
       "configuration" => return self.configuration(cx),
       "personalization" => {
         page = page.child(

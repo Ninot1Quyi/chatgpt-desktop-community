@@ -10,7 +10,7 @@
 - [浅色工作区](screenshots/native-workspace-zh.png) · [按 Agent 归档](screenshots/native-archive-zh.png) · [窗口与右侧面板](screenshots/native-window-chrome-zh.png)
 - [Claude 浅色](screenshots/native-agent-claude-light.png) · [Kimi 深色](screenshots/native-agent-kimi-dark.png)
 - [更新列表与自选头像（浅色）](screenshots/native-updates-avatar-en.png) · [深色](screenshots/native-updates-avatar-zh.png) · [悬停查看更新项](screenshots/native-update-hint-zh.png)
-- [账号菜单](screenshots/native-avatar-menu-zh.png) · [在个人资料中管理头像](screenshots/native-avatar-profile-zh.png)
+- [账号菜单](screenshots/native-avatar-menu-zh.png) · [本地账户设置](screenshots/native-account-zh.png) · [在个人资料中管理头像](screenshots/native-avatar-profile-zh.png)
 - [演示模式的额度示例](screenshots/native-provider-demo-zh.png) · [供应商未返回额度](screenshots/native-provider-empty-zh.png)
 
 录屏和截图使用 Windows 版的 Atlas 示例数据。动画时钟为 640 毫秒，沿用 `cubic-bezier(0.37, 0, 0.63, 1)`。窗体顶部和侧栏各有一层折光，强度在 42% 处达峰。Agent 名称和图标在中点淡出再淡入。选中行和用户气泡也跟随配色，阅读区、输入框和消息布局保持稳定。
@@ -58,6 +58,12 @@ Claude Code 使用 JSONL 父子链，Kimi Code 使用本地 wire 记录，Antigr
 | Claude Code | 当前连接只检查 CLI 登录状态，尚无额度来源，显示用量不可用。 |
 
 服务未报告数值时，窗口省略该进度条或显示「—」「用量数据不可用」。有效的 0% 和 100% 仍然显示。刷新失败、退出登录或停用供应商会清除相应的旧额度，迟到的结果不会覆盖较新的刷新。
+
+## 账户和插件
+
+「设置 → 账户」直接在客户端显示已启用的 Agent、连接状态和后端路径。外部登录期间，这个页面每隔五秒重新检查一次连接。离开页面后停止轮询。邮箱和订阅信息以 Codex 返回的内容为准。
+
+请求可用插件列表时，客户端会查找本机已有的 `openai-bundled` 目录。可用 `CODEX_BUNDLED_PLUGINS_PATH` 指定包含 `.agents/plugins/marketplace.json` 的绝对路径。客户端先检查指定目录，再检查应用资源和已安装的官方应用。找到后由 Codex 的 `marketplace/add` 注册到当前 Codex 配置中。同一后端的多个窗口共用一次注册。未找到目录或注册失败时仍会列出其他插件。
 
 ## 构建和启动
 

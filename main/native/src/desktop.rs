@@ -831,9 +831,7 @@ impl Desktop {
         }
       }
       "section" => {
-        if value == "account" {
-          self.api(json!(["openExternal", "https://chatgpt.com/#settings"]), "");
-        } else if self.section == value {
+        if self.section == value {
           self.select_section(value.text(), window, cx);
         } else {
           self.act("ui", json!([{"settingsSection":value}]));

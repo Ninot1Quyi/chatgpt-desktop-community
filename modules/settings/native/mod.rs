@@ -1,5 +1,6 @@
 use crate::{desktop::*, projects_navigation::Entry};
 
+mod account;
 mod appearance;
 mod billing;
 mod configuration;
@@ -291,10 +292,7 @@ impl Desktop {
           .text_color(c.sub)
           .when(active, |r| r.bg(c.active).font_weight(FontWeight::MEDIUM).text_color(c.fg))
           .child(icon(glyph, 16.).text_color(c.fg))
-          .child(text)
-          .when(key == "account", |b| {
-            b.child(space()).child(icon("ArrowUpRight", 12.).text_color(c.faint))
-          }),
+          .child(text),
       );
     }
     if group.is_empty() {

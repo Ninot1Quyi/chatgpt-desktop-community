@@ -3,7 +3,7 @@ use std::os::windows::fs::OpenOptionsExt;
 use std::{
   fs::{File, OpenOptions},
   os::windows::{io::AsRawHandle, process::CommandExt},
-  path::Path,
+  path::{Path, PathBuf},
   process::Command,
 };
 use windows_sys::Win32::Storage::FileSystem::{
@@ -12,6 +12,30 @@ use windows_sys::Win32::Storage::FileSystem::{
 };
 
 pub const SYSTEM: &str = "Windows_NT";
+
+pub fn plugin_resources(home: &Path, exe: &Path) -> Vec<PathBuf> {
+  let mut paths = Vec::new();
+  if let Some(dir) = exe.parent() {
+    paths.push(dir.join("resources"));
+  }
+  if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+    paths.push(PathBuf::from(local).join("Programs/OpenAI/Codex/resources"));
+  }
+  if let Some(programs) = std::env::var_os("ProgramFiles") {
+    paths.push(PathBuf::from(programs).join("OpenAI/Codex/resources"));
+  }
+  paths.push(home.join("AppData/Local/Programs/OpenAI/Codex/resources"));
+  paths
+}
+
+#[test]
+fn plugin_resources_prefer_own_directory_to_installed_apps() {
+  let home = Path::new("C:/Users/test");
+  let resources = plugin_resources(home, Path::new("C:/Community/app.exe"));
+  assert_eq!(resources[0], Path::new("C:/Community/resources"));
+  assert!(resources.last().unwrap().ends_with("AppData/Local/Programs/OpenAI/Codex/resources"));
+}
+
 pub fn hostname() -> String {
   std::env::var("COMPUTERNAME").unwrap_or_default()
 }

@@ -142,8 +142,15 @@ impl Scene<'_> {
       self.wait(300).await;
       self.capture(&format!("nav-{name}"))?;
     }
+    self.settings("general").await?;
+    self.pointer(68., 421., true)?;
+    self
+      .until("local account section", |app| app.ui()["settingsOpen"].flag() && app.section == "account")
+      .await?;
+    self.redraw()?;
+    self.wait(230).await;
+    self.capture("settings-account")?;
     for section in [
-      "general",
       "appearance",
       "profile",
       "voice",

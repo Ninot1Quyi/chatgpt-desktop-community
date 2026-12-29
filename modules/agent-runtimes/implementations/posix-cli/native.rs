@@ -1,10 +1,33 @@
 use std::{
   fs::{File, OpenOptions},
   os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
-  path::Path,
+  path::{Path, PathBuf},
   process::Command,
 };
 pub const SYSTEM: &str = "Darwin";
+
+pub fn plugin_resources(home: &Path, exe: &Path) -> Vec<PathBuf> {
+  let mut paths = Vec::new();
+  if let Some(dir) = exe.parent().filter(|dir| dir.ends_with("MacOS")).and_then(Path::parent) {
+    paths.push(dir.join("Resources"));
+  }
+  for directory in [PathBuf::from("/Applications"), home.join("Applications")] {
+    for app in ["ChatGPT.app", "Codex.app"] {
+      paths.push(directory.join(app).join("Contents/Resources"));
+    }
+  }
+  paths
+}
+
+#[test]
+fn plugin_resources_prefer_own_bundle_to_installed_apps() {
+  let resources =
+    plugin_resources(Path::new("/Users/test"), Path::new("/Example.app/Contents/MacOS/example"));
+  assert_eq!(resources[0], Path::new("/Example.app/Contents/Resources"));
+  assert_eq!(resources[1], Path::new("/Applications/ChatGPT.app/Contents/Resources"));
+  assert_eq!(resources[4], Path::new("/Users/test/Applications/Codex.app/Contents/Resources"));
+}
+
 fn info() -> libc::utsname {
   let mut value: libc::utsname = unsafe { std::mem::zeroed() };
   unsafe {

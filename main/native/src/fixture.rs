@@ -35,6 +35,11 @@ impl Sample {
     let notes = "D:/Field Notes";
     let at = chrono::Utc::now().timestamp();
     let signed_out = std::env::var("COMMUNITY_FIXTURE").as_deref() == Ok("login");
+    if channel == "appserver:get-status" && crate::fixture_background() {
+      return Ok(Some(
+        json!({"status":"ready","binary":"D:/Tools/codex.exe","codexHome":"D:/Atlas/.codex"}),
+      ));
+    }
     if std::env::var("COMMUNITY_FIXTURE").is_ok_and(|v| matches!(v.as_str(), "updates" | "updates-dark"))
     {
       let visual = crate::fixture_background();

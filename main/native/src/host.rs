@@ -188,6 +188,7 @@ struct Host {
   outgoing: VecDeque<(u64, Value)>,
   next: u64,
   requests: HashMap<u64, Pending>,
+  marketplace: runtimes::marketplace::Marketplace,
   approvals: HashSet<String>,
   running: HashSet<String>,
   awake: HashSet<u64>,
@@ -248,6 +249,7 @@ impl Host {
       outgoing: VecDeque::new(),
       next: 0,
       requests: HashMap::new(),
+      marketplace: Default::default(),
       approvals: HashSet::new(),
       running: HashSet::new(),
       awake: HashSet::new(),
@@ -284,6 +286,7 @@ impl Host {
       return;
     }
     self.processes.remove(&Service::Codex);
+    self.marketplace = Default::default();
     self.models.clear();
     self.status["status"] = json!("starting");
     self.status["error"] = Value::Null;
@@ -374,6 +377,7 @@ impl Host {
         .filter_map(|s| s.logic.deadline)
         .chain(self.processes.values().filter_map(|p| p.deadline))
         .chain(self.prefs.deadline())
+        .chain(self.marketplace.deadline())
         .chain(self.retry)
         .chain(projects_at)
         .chain(self.updater.next)
@@ -481,6 +485,9 @@ impl Host {
       }
       if self.retry.is_some_and(|at| at <= now) {
         self.start_codex();
+      }
+      if self.marketplace.deadline().is_some_and(|at| at <= now) {
+        self.finish_marketplace(false);
       }
       for service in [Service::Codex, Service::Providers] {
         if self.processes.get(&service).and_then(|p| p.deadline).is_some_and(|at| at <= now) {
@@ -783,7 +790,11 @@ impl Host {
     if arg.get("params").is_some() {
       request["params"] = params;
     }
-    self.processes[&Service::Codex].send(request)?;
+    if let Some(command) =
+      self.marketplace.prepare(request, || runtimes::marketplace::source(&self.prefs.home))
+    {
+      self.processes[&Service::Codex].send(command)?;
+    }
     self.requests.insert(
       id,
       Pending {
@@ -960,6 +971,21 @@ impl Host {
     Ok(None)
   }
 
+  fn finish_marketplace(&mut self, success: bool) {
+    if !success {
+      self.logs.record("bundled_marketplace_recovery_failed");
+    }
+    for list in self.marketplace.finish(success) {
+      let id = list["id"].as_u64().unwrap();
+      if self.requests.get(&id).is_none_or(|req| !self.sessions.contains_key(&req.owner)) {
+        self.requests.remove(&id);
+      } else if self.processes[&Service::Codex].send(list).is_err() {
+        self.exited(Service::Codex);
+        break;
+      }
+    }
+  }
+
   fn line(&mut self, service: Service, mut msg: Value) {
     if service == Service::Codex && msg["id"] == "initialize" {
       if msg["error"].is_object() {
@@ -998,6 +1024,10 @@ impl Host {
         }
         self.broadcast("rpc:notification", &msg);
       }
+      return;
+    }
+    if service == Service::Codex && self.marketplace.matches(&msg) {
+      self.finish_marketplace(msg["error"].is_null() && msg["result"].is_object());
       return;
     }
     if service == Service::Providers
@@ -1092,6 +1122,7 @@ impl Host {
       false
     });
     if service == Service::Codex {
+      self.marketplace = Default::default();
       self.profile = Value::Null;
       self.approvals.clear();
       self.running.clear();

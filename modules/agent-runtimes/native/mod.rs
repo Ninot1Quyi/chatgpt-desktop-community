@@ -1,5 +1,6 @@
 mod io;
 pub mod managed;
+pub mod marketplace;
 mod profile;
 pub mod versions;
 use crate::{
