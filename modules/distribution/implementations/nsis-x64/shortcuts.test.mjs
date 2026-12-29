@@ -23,7 +23,11 @@ test("native install and removal preserve shortcuts to other programs", {
       if (error.code === "ENOENT") return t.skip("NSIS unavailable");
       throw error;
     }
-    execFileSync(output, ["/S"], { cwd: folder, windowsHide: true, timeout: 15000 });
+    try {
+      execFileSync(output, ["/S"], { cwd: folder, windowsHide: true, timeout: 15000 });
+    } catch (error) {
+      throw new Error(`NSIS shortcut check failed at step ${error.status ?? error.code}`, { cause: error });
+    }
   } finally {
     await fs.rm(folder, { force: true, recursive: true, maxRetries: 3 });
   }

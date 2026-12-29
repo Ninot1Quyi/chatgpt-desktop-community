@@ -1,4 +1,5 @@
 !include "LogicLib.nsh"
+!include "FileFunc.nsh"
 !include "Win\COM.nsh"
 
 ; Read the raw target without resolving or launching a link. If COM cannot
@@ -22,10 +23,27 @@
   ${EndIf}
 !macroend
 
+; Windows can expand an 8.3 directory name when saving a shortcut. Expand
+; the existing parent, since the executable may already have been removed.
+!macro ReadShortcutTargets file target
+  !insertmacro ReadShortcut "${file}"
+  StrCpy $4 "${target}"
+  ${If} $3 != ""
+  ${AndIf} $3 != $4
+    ${GetParent} "$4" $5
+    ${GetFileName} "$4" $6
+    System::Call 'kernel32::GetLongPathNameW(w r5, w .r7, i ${NSIS_MAX_STRLEN}) i.r8'
+    ${If} $8 > 0
+    ${AndIf} $8 < ${NSIS_MAX_STRLEN}
+      StrCpy $4 "$7\$6"
+    ${EndIf}
+  ${EndIf}
+!macroend
+
 !macro RemoveOwnedShortcut file target
   ${If} ${FileExists} "${file}"
-    !insertmacro ReadShortcut "${file}"
-    ${If} $3 == "${target}"
+    !insertmacro ReadShortcutTargets "${file}" "${target}"
+    ${If} $3 == $4
       Delete "${file}"
     ${EndIf}
   ${EndIf}
@@ -35,8 +53,8 @@
   ${IfNot} ${FileExists} "${base}.lnk"
     CreateShortCut "${base}.lnk" "${target}"
   ${EndIf}
-  !insertmacro ReadShortcut "${base}.lnk"
-  ${If} $3 == "${target}"
+  !insertmacro ReadShortcutTargets "${base}.lnk" "${target}"
+  ${If} $3 == $4
     !insertmacro RemoveOwnedShortcut "${base} (Rust).lnk" "${target}"
   ${ElseIfNot} ${FileExists} "${base} (Rust).lnk"
     CreateShortCut "${base} (Rust).lnk" "${target}"

@@ -9,10 +9,10 @@ AutoCloseWindow true
 ; This probe only operates inside its private, temporary output folder.
 !define BASE "$EXEDIR\Community 快捷方式"
 !define APP "$EXEDIR\native.exe"
-!define OLD "$EXEDIR\previous.exe"
+!define OLD "$EXEDIR\Previous install\native.exe"
 !macro ExpectLink link expected failure
-  !insertmacro ReadShortcut "${link}"
-  ${If} $3 != "${expected}"
+  !insertmacro ReadShortcutTargets "${link}" "${expected}"
+  ${If} $3 != $4
     SetErrorLevel ${failure}
     Quit
   ${EndIf}
@@ -20,8 +20,26 @@ AutoCloseWindow true
 
 Section
   SetOutPath "$EXEDIR"
+  CreateDirectory "$EXEDIR\Previous install"
   CopyFiles /SILENT "$EXEPATH" "${APP}"
   CopyFiles /SILENT "$EXEPATH" "${OLD}"
+
+  ; A runner may use an 8.3 temp directory even though COM saves a long path.
+  ; Also exercise a short parent on machines whose temp path is already long.
+  GetFullPathName /SHORT $R0 "$EXEDIR\Previous install"
+  ${If} $R0 != ""
+    !insertmacro InstallShortcut "${BASE} alias" "$R0\native.exe"
+    !insertmacro ExpectLink "${BASE} alias.lnk" "${OLD}" 41
+    ${If} ${FileExists} "${BASE} alias (Rust).lnk"
+      SetErrorLevel 42
+      Quit
+    ${EndIf}
+    !insertmacro UninstallShortcut "${BASE} alias" "$R0\native.exe"
+    ${If} ${FileExists} "${BASE} alias.lnk"
+      SetErrorLevel 43
+      Quit
+    ${EndIf}
+  ${EndIf}
 
   ; Fresh install, repair and uninstall after the executable was removed.
   !insertmacro InstallShortcut "${BASE}" "${APP}"
