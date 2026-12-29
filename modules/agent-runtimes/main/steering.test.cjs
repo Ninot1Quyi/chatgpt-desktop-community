@@ -5,8 +5,6 @@ const { EventEmitter } = require("node:events");
 const { PassThrough } = require("node:stream");
 
 test("only the owning window can steer a running Claude process and stdin closes after the result", async (t) => {
-  const app = Object.assign(new EventEmitter(), { getPath: () => process.cwd() });
-  t.after(() => app.emit("before-quit"));
   const handlers = {};
   const child = Object.assign(new EventEmitter(), {
     stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(),
@@ -18,9 +16,8 @@ test("only the owning window can steer a running Claude process and stdin closes
   const read = t.mock.method(require("./claude-history.cjs"), "readClaudeSession", () => ({ turns: [] }));
   const { registerAgentRuntimeHandlers } = require("./register-ipc.cjs");
   registerAgentRuntimeHandlers({
-    app, ipcMain: { handle(name, handler) { handlers[name] = handler; } },
-    BrowserWindow: class { static getFocusedWindow() { return null; } },
-    session: { fromPartition() {} },
+    homePath: process.cwd(), directory: process.cwd(),
+    handle(name, handler) { handlers[name] = handler; },
     host: { resolveClaudeBinary: () => "claude", resolveKimiBinary: () => null, startLogin() {} },
   });
   const ready = Promise.withResolvers();

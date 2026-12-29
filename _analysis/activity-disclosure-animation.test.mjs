@@ -1,15 +1,11 @@
 import assert from "node:assert/strict";
-import fs from "node:fs";
 import test from "node:test";
+import { rust } from "./native-test.mjs";
 
-const source = fs.readFileSync(
-  new URL("../renderer/src/components/ui.jsx", import.meta.url),
-  "utf8",
-);
-
-test("the first disclosure expansion uses the same transition as later toggles", () => {
-  assert.doesNotMatch(source, /firstRender/);
-  assert.match(source, /height \$\{duration\}ms \$\{easing\}, opacity \$\{duration\}ms \$\{easing\}/);
-  assert.match(source, /element\.style\.height = "0rem";\s+element\.style\.opacity = "0";/);
-  assert.match(source, /element\.style\.height = `\$\{element\.scrollHeight\}px`;/);
+test("work details animate on first and later opens unless searching or reducing motion", () => {
+  const source = rust("modules/conversations/native/activity.rs");
+  const group = source.slice(source.indexOf("fn work_group("), source.indexOf("fn change_rows("));
+  assert.match(group, /if found \|\| self\.reduce_motion\(cx\)/);
+  assert.match(group, /content\.with_animation\([\s\S]*?details-\{key\}[\s\S]*?\.opacity\(progress\)/);
+  assert.doesNotMatch(group, /first_render|first_open/);
 });

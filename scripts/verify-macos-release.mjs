@@ -1,5 +1,6 @@
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
@@ -45,6 +46,31 @@ function exactlyOne(directory, predicate, description) {
   return matches[0];
 }
 
+export function verifyImage(dmg, applications, execute = run) {
+  const mount = fs.mkdtempSync(path.join(os.tmpdir(), "community-image-"));
+  let attached = false;
+  try {
+    execute("hdiutil", ["attach", "-readonly", "-nobrowse", "-noautoopen", "-mountpoint", mount, dmg]);
+    attached = true;
+    if (fs.readlinkSync(path.join(mount, "Applications")) !== "/Applications") {
+      throw new Error("Unexpected Applications link in disk image");
+    }
+    for (const source of applications) {
+      const app = path.join(mount, path.basename(source));
+      if (!fs.lstatSync(app).isDirectory()) throw new Error("Missing application in disk image");
+      execute("codesign", ["--verify", "--strict", "--all-architectures", app]);
+      const executable = execute("plutil", [
+        "-extract", "CFBundleExecutable", "raw", path.join(source, "Contents", "Info.plist"),
+      ]);
+      const program = path.join("Contents", "MacOS", executable);
+      execute("cmp", [path.join(app, program), path.join(source, program)]);
+    }
+  } finally {
+    if (attached) execute("hdiutil", ["detach", mount]);
+    if (fs.existsSync(mount)) fs.rmdirSync(mount);
+  }
+}
+
 function verifyApplication(appPath, universal) {
   if (universal) {
     const executable = run("plutil", [
@@ -57,7 +83,7 @@ function verifyApplication(appPath, universal) {
   if (!/^CodeDirectory .*flags=.*runtime/m.test(signature)) {
     throw new Error("Application signature does not enable hardened runtime");
   }
-  if (process.env.MACOS_SIGNING_MODE === "adhoc") {
+  if ((process.env.MACOS_SIGNING_MODE || "adhoc") === "adhoc") {
     if (!/^Signature=adhoc$/m.test(signature)) throw new Error("Expected an ad hoc signature");
     return;
   }
@@ -79,9 +105,8 @@ function verifyMacosRelease() {
 
   const target = targetFromArguments(process.argv.slice(2));
   const outputDirectory = path.join(repoRoot, "release", target);
-  const appDirectory = path.join(outputDirectory, "mac-universal");
   const appPath = exactlyOne(
-    appDirectory,
+    outputDirectory,
     (entry) => entry.endsWith(".app"),
     "packaged application",
   );
@@ -107,6 +132,9 @@ function verifyMacosRelease() {
     "ZIP update artifact",
   );
   run("hdiutil", ["verify", dmg]);
+  run("codesign", ["--verify", "--strict", dmg]);
+  verifyImage(dmg, [appPath, helper]);
+  if (process.env.MACOS_SIGNING_MODE === "developer-id") run("xcrun", ["stapler", "validate", dmg]);
   run("unzip", ["-tq", zip]);
   exactlyOne(
     outputDirectory,
@@ -114,9 +142,11 @@ function verifyMacosRelease() {
     "macOS update metadata",
   );
 
-  console.log(process.env.MACOS_SIGNING_MODE === "adhoc"
+  console.log((process.env.MACOS_SIGNING_MODE || "adhoc") === "adhoc"
     ? "Verified ad hoc signatures, hardened runtime, uninstaller and macOS update artifacts."
     : "Verified Developer ID signatures, hardened runtime, notarization, uninstaller and macOS update artifacts.");
 }
 
-verifyMacosRelease();
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  verifyMacosRelease();
+}

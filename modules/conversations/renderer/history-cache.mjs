@@ -10,7 +10,7 @@ export function trimHistory(state, recent, limit) {
   const cold = Object.keys(state.conversations).filter((id) => {
     const chat = state.conversations[id];
     return !protectedIds.has(id) && !id.startsWith("local-thread:") && chat.loaded
-      && !chat.activeTurnId && !chat.runRuntime && !chat.loading && !chat.error && !chat.diff
+      && !chat.activeTurnId && !chat.runRuntime && !chat.syncing && !chat.loading && !chat.error && !chat.diff
       && !chat.turns?.some((turn) => turn.status === "inProgress" || String(turn.id).startsWith("local-turn:"));
   });
   if (cold.length <= limit) return state.conversations;

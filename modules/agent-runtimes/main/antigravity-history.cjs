@@ -27,8 +27,7 @@ function message(fields) {
   return Buffer.concat(buffers);
 }
 
-function makeStep(text, idx, trajectoryId, sessionId, time) {
-  const user = idx % 2 === 0;
+function makeStep(text, idx, trajectoryId, sessionId, time, user) {
   const stamp = message({ 1: Math.floor(time / 1000), 2: (time % 1000) * 1000000 });
   const metadata = message({
     1: stamp, 3: user ? 4 : 2, 12: randomUUID(),
@@ -42,7 +41,10 @@ function makeStep(text, idx, trajectoryId, sessionId, time) {
   return [idx, type, metadata, payload];
 }
 
-async function seedAntigravity(dir, sessionId, turns) {
+async function seedAntigravity(dir, sessionId, turns, expected = 0, onWrite) {
+  if (!/^[0-9a-f-]{36}$/i.test(sessionId) || !Number.isSafeInteger(expected) || expected < 0) {
+    throw new Error("Invalid Antigravity history cursor");
+  }
   const file = path.join(dir, sessionId + ".db");
   const stat = await fs.lstat(file);
   if (!stat.isFile() || stat.nlink !== 1) throw new Error("Invalid Antigravity session file");
@@ -54,20 +56,28 @@ async function seedAntigravity(dir, sessionId, turns) {
     const meta = rows[0];
     if (rows.length !== 1 || meta.cascade_id !== sessionId || meta.trajectory_type !== 4 || meta.source !== 17
       || !/^[0-9a-f-]{36}$/i.test(meta.trajectory_id)
-      || db.prepare("SELECT 1 FROM sqlite_master WHERE type='trigger' OR (name='steps' AND type!='table') LIMIT 1").get()
-      || db.prepare("SELECT 1 FROM steps LIMIT 1").get()) {
-      throw new Error("Expected a new, empty Antigravity CLI session with a compatible schema");
+      || db.prepare("SELECT 1 FROM sqlite_master WHERE type='trigger' OR (name='steps' AND type!='table') LIMIT 1").get()) {
+      throw new Error("Expected a compatible Antigravity CLI session");
+    }
+    // Tool and reasoning steps consume their own indices. A conversation can
+    // have an odd number of steps even after a complete user/assistant pair.
+    const head = db.prepare("SELECT COUNT(*) AS n, MAX(idx) AS last, SUM(step_type=14) AS users FROM steps").get();
+    if (!expected && head.n) throw new Error("Expected an empty Antigravity CLI session");
+    if (expected && (head.users !== expected || head.last !== head.n - 1
+      || !db.prepare("SELECT 1 FROM steps WHERE idx=(SELECT MAX(idx) FROM steps) AND status=3 AND step_type=15").get())) {
+      throw new Error("The Antigravity session changed or is still running");
     }
     const insert = db.prepare("INSERT INTO steps (idx,step_type,status,metadata,step_payload,step_format) VALUES (?,?,3,?,?,0)");
     const start = Date.now() - turns.length * 2;
-    let i = 0;
+    let i = head.n;
     for (const { user, reply } of turns) {
-      for (const text of [user, reply]) {
-        insert.run(...makeStep(text, i, meta.trajectory_id, sessionId, start + i));
-        i++;
-      }
-      if (i % 128 === 0) await new Promise((resolve) => setImmediate(resolve));
+      insert.run(...makeStep(user, i, meta.trajectory_id, sessionId, start + i - head.n, true));
+      i++;
+      insert.run(...makeStep(reply, i, meta.trajectory_id, sessionId, start + i - head.n, false));
+      i++;
+      if ((i - head.n) % 128 === 0) await new Promise((resolve) => setImmediate(resolve));
     }
+    onWrite?.();
     db.exec("COMMIT");
   } finally {
     db.close();

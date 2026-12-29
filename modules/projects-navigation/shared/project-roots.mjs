@@ -141,3 +141,18 @@ export function createProjectIndex(gs, layout) {
   }
   return { projects, roots, resolve, other, directory, single, workspace, ambiguous, nativeSingles };
 }
+
+// Derive workspace grants from the authoritative index. The host passes
+// freshly loaded project data and independently verifies absolute directories.
+export function workspaceDirectories({ gs, layout, cwd, projectId }) {
+  if (projectId === null || (typeof projectId === "string" && projectId.startsWith("single:"))) return [];
+  const index = createProjectIndex(gs, layout);
+  const key = rootKey(cwd);
+  const project = projectId === undefined ? closest(index.roots, key) : index.workspace(projectId);
+  if (projectId !== undefined && !project?.rootPaths.some((dir) =>
+    key === rootKey(dir) || key.startsWith(rootKey(dir) + "/"))) {
+    throw new Error("The selected workspace has changed. Select the project again.");
+  }
+  if (!project || project.rootPaths.length < 2) return [];
+  return project.rootPaths.filter((dir) => rootKey(dir) !== key);
+}

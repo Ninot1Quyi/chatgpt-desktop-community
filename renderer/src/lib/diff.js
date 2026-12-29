@@ -2,7 +2,8 @@
 
 export function parseUnifiedDiff(text) {
   if (!text) return [];
-  const lines = String(text).split("\n");
+  const lines = String(text).split(/\r?\n/);
+  if (lines.at(-1) === "") lines.pop();
   const files = [];
   let cur = null;
   let hunk = null;
@@ -42,8 +43,8 @@ export function parseUnifiedDiff(text) {
     if (line.startsWith("deleted file mode")) { cur.isDeleted = true; continue; }
     if (line.startsWith("rename from ")) { cur.isRename = true; cur.oldPath = line.slice(12); continue; }
     if (line.startsWith("rename to ")) { cur.newPath = line.slice(10); continue; }
-    if (line.startsWith("--- ")) { cur.oldPath = stripPrefix(line.slice(4)); continue; }
-    if (line.startsWith("+++ ")) { cur.newPath = stripPrefix(line.slice(4)); continue; }
+    if (!hunk && line.startsWith("--- ")) { cur.oldPath = stripPrefix(line.slice(4)); continue; }
+    if (!hunk && line.startsWith("+++ ")) { cur.newPath = stripPrefix(line.slice(4)); continue; }
     if (line.startsWith("@@")) {
       const m = line.match(/^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(.*)$/);
       hunk = {
@@ -66,6 +67,19 @@ export function parseUnifiedDiff(text) {
 }
 
 function stripPrefix(p) {
+  // Git terminates a path containing spaces with a tab. Preserve literal
+  // spaces, including an intentional trailing space in a filename.
+  p = p.split("\t", 1)[0];
+  if (p.startsWith('"') && p.endsWith('"')) {
+    try {
+      // core.quotePath represents non-ASCII bytes as octal UTF-8 sequences.
+      p = JSON.parse(p.replace(/\\\\|(?:\\[0-3][0-7]{2})+/g, (part) => {
+        if (part === "\\\\") return part;
+        const bytes = part.replace(/\\([0-3][0-7]{2})/g, (_, n) => "%" + parseInt(n, 8).toString(16).padStart(2, "0"));
+        return JSON.stringify(decodeURIComponent(bytes)).slice(1, -1);
+      }));
+    } catch { /* Preserve an unknown producer's raw path. */ }
+  }
   if (p === "/dev/null") return p;
   return p.replace(/^[ab]\//, "");
 }

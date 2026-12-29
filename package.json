@@ -3,8 +3,8 @@
   "productName": "ChatGPT Desktop Community",
   "version": "0.3.3-beta.1",
   "private": true,
+  "type": "module",
   "description": "Community desktop client for ChatGPT and Codex, powered by the local codex app-server",
-  "main": "dist-main/index.cjs",
   "scripts": {
     "dev": "node scripts/target.mjs dev",
     "build": "node scripts/target.mjs build",
@@ -18,26 +18,14 @@
     "package:mac:x64": "npm run package -- --target=darwin-x64",
     "package:win": "npm run package -- --target=win32-x64",
     "dist:win": "npm run package -- --target=win32-x64",
-    "electron": "electron ."
+    "test:native": "node scripts/target.mjs test",
+    "test:visual": "node _analysis/native-visual-check.cjs",
+    "lint:native": "node scripts/target.mjs clippy",
+    "verify:package": "node _analysis/verify-packaged-app.cjs"
   },
   "devDependencies": {
-    "@tailwindcss/vite": "^4.1.11",
-    "@vitejs/plugin-react": "^4.6.0",
-    "electron": "^37.2.0",
-    "electron-builder": "^26.15.3",
     "esbuild": "^0.28.1",
-    "tailwindcss": "^4.1.11",
-    "vite": "^7.0.0"
-  },
-  "dependencies": {
-    "@xterm/xterm": "^6.0.0",
-    "electron-updater": "^6.8.9",
     "extract-zip": "^2.0.1",
-    "react": "^19.1.0",
-    "react-dom": "^19.1.0",
-    "react-markdown": "^10.1.0",
-    "remark-gfm": "^4.0.1",
-    "thinking-orbs": "0.3.2",
     "zustand": "^5.0.6"
   }
 }

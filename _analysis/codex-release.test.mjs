@@ -139,7 +139,11 @@ test("packaging leaves the CLI out and keeps standalone smoke preparation", () =
     "utf8",
   );
   assert.doesNotMatch(targetScript, /prepareRuntime|codex-runtime-stage|prepare-codex-runtime/);
-  assert.match(targetScript, /community-providers\.json/);
+  assert.match(targetScript, /runNative/);
+  const build = fs.readFileSync(new URL("../scripts/native-assets.mjs", import.meta.url), "utf8");
+  assert.match(build, /providers\.js/);
+  assert.match(build, /@modules\/agent-runtimes\/codex-release/);
+  assert.doesNotMatch(build, /prepareRuntime|codex-runtime-stage|prepare-codex-runtime/);
 
   const prepareScript = fs.readFileSync(
     new URL("../scripts/prepare-codex-runtime.mjs", import.meta.url),

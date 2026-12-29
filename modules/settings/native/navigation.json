@@ -1,0 +1,16 @@
+[
+  ["Personal","general","General","settings-general"],
+  ["Personal","profile","Profile","settings-profile"],
+  ["Personal","appearance","Appearance","settings-appearance"],
+  ["Personal","voice","Voice","settings-voice"],
+  ["Personal","configuration","Configuration","settings-configuration"],
+  ["Personal","personalization","Personalization","settings-personalization"],
+  ["Personal","shortcuts","Keyboard shortcuts","settings-shortcuts"],
+  ["Personal","usage","Usage & billing","settings-usage"],
+  ["Personal","account","Account","settings-account"],
+  ["Integrations","plugins","Plugins","settings-plugins"],
+  ["Coding","hooks","Hooks","settings-hooks"],
+  ["Coding","connections","Connections","settings-connections"],
+  ["Data & privacy","archived","Archived chats","settings-archived"],
+  ["Data & privacy","removed-projects","Removed projects","settings-removed-projects"]
+]

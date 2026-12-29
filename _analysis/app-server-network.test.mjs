@@ -1,19 +1,13 @@
 import assert from "node:assert/strict";
-import fs from "node:fs";
-import path from "node:path";
 import test from "node:test";
-import { fileURLToPath } from "node:url";
-
-const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const mainSource = fs.readFileSync(path.join(repoRoot, "main", "index.js"), "utf8");
+import { rust } from "./native-test.mjs";
 
 test("Codex app-server requests respect the host system proxy", () => {
-  const proxyFlag = '"features.respect_system_proxy=true"';
-  const appServerCommand = '"app-server"';
-
-  assert.match(mainSource, /const args = \[[\s\S]*?features\.respect_system_proxy=true[\s\S]*?\];/);
-  assert.ok(
-    mainSource.indexOf(proxyFlag) < mainSource.indexOf(appServerCommand),
-    "the proxy feature override must be applied before the app-server subcommand",
-  );
+  const source = rust("modules/agent-runtimes/native/mod.rs");
+  const args = source.match(/pub fn codex\([\s\S]*?\.args\(\[([\s\S]*?)\]\)/)?.[1];
+  assert.ok(args);
+  const argv = JSON.parse("[" + args.trim().replace(/,$/, "") + "]");
+  const proxy = argv.indexOf("features.respect_system_proxy=true");
+  assert.ok(proxy > 0 && argv[proxy - 1] === "-c");
+  assert.ok(proxy < argv.indexOf("app-server"));
 });

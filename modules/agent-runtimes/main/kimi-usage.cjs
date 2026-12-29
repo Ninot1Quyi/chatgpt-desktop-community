@@ -23,7 +23,7 @@ function firstString(record, keys) {
 }
 
 function toNumber(value) {
-  if (value == null || (typeof value === "string" && !value.trim())) return null;
+  if (typeof value !== "number" && (typeof value !== "string" || !value.trim())) return null;
   const number = typeof value === "number" ? value : Number(value);
   return Number.isFinite(number) ? number : null;
 }
@@ -71,9 +71,9 @@ function parseQuotaRow(raw, defaultLabel, window = null) {
   const { resetAt, resetInSeconds } = quotaReset(raw);
   return {
     label: firstString(raw, ["name", "title", "scope"]) || defaultLabel,
-    used: used ?? 0,
-    limit: limit ?? 0,
-    remaining: remaining ?? Math.max(0, (limit ?? 0) - (used ?? 0)),
+    used,
+    limit,
+    remaining,
     resetAt,
     resetInSeconds,
     window: isRecord(window)

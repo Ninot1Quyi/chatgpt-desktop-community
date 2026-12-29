@@ -87,7 +87,30 @@ export function normalizeProjectLayout(value) {
 }
 
 export function createPreferencesSlice(set, get, { runtimeIds }) {
+  let avatarStarted = false;
   return {
+    localAvatar: null,
+    initAvatar() {
+      if (avatarStarted) return;
+      avatarStarted = true;
+      // Later window notifications supersede a still-pending startup read.
+      let changed = false;
+      api.onAvatarChanged((photo) => {
+        changed = true;
+        set({ localAvatar: photo });
+      });
+      void Promise.resolve().then(api.avatarRead).then((photo) => {
+        if (!changed && photo) set({ localAvatar: photo });
+      }).catch(() => {});
+    },
+    async setLocalAvatar(photo) {
+      try {
+        await api.avatarWrite(photo);
+      } catch {
+        get().toast("Could not save avatar", "error");
+      }
+    },
+
     runtimeOrder: normalizeRuntimeOrder(storedWithLegacy("runtimeOrder", runtimeIds), runtimeIds),
     projectLayout: normalizeProjectLayout(stored(PREF_KEYS.projectLayout, null)),
     sidebarEdits: normalizeSidebarEdits(stored(PREF_KEYS.sidebarEdits, null)),

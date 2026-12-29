@@ -5,6 +5,15 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { macUninstaller } from "./uninstaller.mjs";
+
+test("Mac uninstaller uses the selected output and release architecture", () => {
+  const id = "darwin-universal";
+  const output = path.resolve("release", id);
+  const helper = macUninstaller(output, "chatgpt-desktop-community", id);
+  assert.equal(path.dirname(helper.app), path.join(output, "uninstaller"));
+  assert.equal(path.basename(helper.archive), "ChatGPT-Desktop-Community-Uninstall-darwin-universal.zip");
+});
 
 test("Mac uninstaller recognizes the community bundle and rejects links and unrelated apps", {
   skip: process.platform !== "darwin",
@@ -27,9 +36,10 @@ test("Mac uninstaller recognizes the community bundle and rejects links and unre
       return 0;
     }
   `);
+  const packageName = "chatgpt-desktop-community";
   execFileSync("xcrun", [
     "clang", "-fobjc-arc", "-framework", "AppKit", "-I", fileURLToPath(new URL(".", import.meta.url)),
-    checker, "-o", probe,
+    "-DCOMMUNITY_NATIVE=" + JSON.stringify(packageName), checker, "-o", probe,
   ]);
   const app = path.join(root, "ChatGPT Desktop Community.app");
   const link = path.join(root, "Link.app");
@@ -39,16 +49,20 @@ test("Mac uninstaller recognizes the community bundle and rejects links and unre
   await fs.copyFile(probe, path.join(contents, "MacOS", "ChatGPT Desktop Community"));
   await fs.symlink(app, link);
   const plist = path.join(contents, "Info.plist");
-  function writeId(id) {
+  function writeId(id, extra = {}) {
     execFileSync("plutil", ["-convert", "xml1", "-o", plist, "--", "-"], {
-      input: JSON.stringify({ CFBundleIdentifier: id, CFBundleExecutable: "ChatGPT Desktop Community" }),
+      input: JSON.stringify({ CFBundleIdentifier: id, CFBundleExecutable: "ChatGPT Desktop Community", ...extra }),
     });
   }
-  const inspect = () => execFileSync(probe, [app, link], { encoding: "utf8" });
+  const inspect = (program = probe) => execFileSync(program, [app, link], { encoding: "utf8" });
   writeId("com.ninot1quyi.chatgpt-desktop-community");
   assert.equal(inspect(), "NN");
-  await fs.writeFile(path.join(contents, "Resources", "app.asar"), "fixture");
-  assert.equal(inspect(), "YN");
-  writeId("com.example.other");
-  assert.equal(inspect(), "NN");
+  const id = "com.ninot1quyi.chatgpt-desktop-community";
+  await fs.copyFile(probe, path.join(contents, "MacOS", packageName));
+  writeId(id, { CFBundleExecutable: packageName });
+  assert.equal(inspect(probe), "NN");
+  writeId(id, { CFBundleExecutable: packageName, CommunityNativeHost: true });
+  assert.equal(inspect(probe), "YN");
+  writeId("com.example.other", { CFBundleExecutable: packageName, CommunityNativeHost: true });
+  assert.equal(inspect(probe), "NN");
 });

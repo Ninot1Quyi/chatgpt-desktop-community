@@ -6,7 +6,7 @@ export {
   normalizeProjectPath,
 } from "./runtimeProject.js";
 
-// Keep the store independent of React components and their hot updates.
+// Use the same runtime order in the model menu and provider settings.
 export const RUNTIME_IDS = Object.keys(registry);
 export const EXTERNAL_RUNTIME_IDS = RUNTIME_IDS.filter((id) => id !== "codex");
 export const hasExternalProvider = (providers) => EXTERNAL_RUNTIME_IDS.some((id) => providers[id] === "enabled");
@@ -27,7 +27,17 @@ export function runtimeConnected(s, runtime) {
   return !!s.externalAuth?.[runtime]?.loggedIn;
 }
 
-export function createProviderSlice(set, get, { stored, persist, key, translate, historyRuntime }) {
+export function createProviderSlice(set, get, { stored, persist, key, translate, historyRuntime, readAccount }) {
+  const requests = new Map();
+  function clearAccount(state, patch, id) {
+    requests.delete(id);
+    for (const key of ["externalAccounts", "externalAccountErrors", "externalAccountLoading"]) {
+      if (!state[key][id]) continue;
+      patch[key] ??= { ...state[key] };
+      patch[key][id] = key === "externalAccountLoading" ? false : null;
+    }
+  }
+
   function usesProvider(id, agent) {
     const state = get();
     return state.handoffs[id]?.sessions[agent] || state.conversations[id]?.runRuntime === agent
@@ -36,6 +46,43 @@ export function createProviderSlice(set, get, { stored, persist, key, translate,
 
   return {
     providers: normalizeProviders(stored(key, null)),
+
+    applyExternalAuth(status) {
+      const state = get();
+      const patch = { externalAuth: {}, externalAuthChecked: true };
+      for (const id of EXTERNAL_RUNTIME_IDS) {
+        const auth = state.providers[id] === "enabled" ? status?.[id] || null : null;
+        patch.externalAuth[id] = auth;
+        if (!auth?.loggedIn) clearAccount(state, patch, id);
+      }
+      set(patch);
+    },
+
+    async refreshExternalAccount(runtime, { refresh = false } = {}) {
+      if (get().providers[runtime] !== "enabled") return;
+      // A slow response from an earlier refresh or a signed-out session must never replace newer data.
+      const request = {};
+      requests.set(runtime, request);
+      set((state) => ({
+        externalAccountLoading: { ...state.externalAccountLoading, [runtime]: true },
+        externalAccountErrors: { ...state.externalAccountErrors, [runtime]: null },
+      }));
+      let account = null;
+      let error = null;
+      try {
+        account = await readAccount(runtime, refresh);
+      } catch (cause) {
+        error = String(cause?.message || cause);
+      }
+      if (requests.get(runtime) !== request) return;
+      requests.delete(runtime);
+      set((state) => ({
+        externalAccounts: { ...state.externalAccounts, [runtime]: account },
+        externalAccountErrors: { ...state.externalAccountErrors, [runtime]: error },
+        externalAccountLoading: { ...state.externalAccountLoading, [runtime]: false },
+      }));
+      return account;
+    },
 
     selectAvailableProvider() {
       const state = get();
@@ -72,7 +119,7 @@ export function createProviderSlice(set, get, { stored, persist, key, translate,
         else {
           patch[id + "ThreadsError"] = null;
           patch.externalAuth = { ...state.externalAuth, [id]: null };
-          patch.externalAccounts = { ...state.externalAccounts, [id]: null };
+          clearAccount(state, patch, id);
         }
         patch.modelsByRuntime = { ...state.modelsByRuntime, [id]: [] };
         patch.runtimeCatalog = { ...state.runtimeCatalog };

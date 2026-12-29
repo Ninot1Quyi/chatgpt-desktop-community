@@ -7,7 +7,7 @@ import process from "node:process";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { createDistribution } from "./index.mjs";
+import { packageNative } from "./native.mjs";
 
 test("portable archive ships a separate uninstaller and omits updater metadata", {
   skip: process.platform !== "win32",
@@ -15,18 +15,24 @@ test("portable archive ships a separate uninstaller and omits updater metadata",
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "community-portable-"));
   t.after(() => fs.rm(root, { recursive: true, force: true }));
   const outputDir = path.join(root, "release", "win32-x64");
-  const unpacked = path.join(outputDir, "win-unpacked");
-  await fs.mkdir(path.join(unpacked, "resources"), { recursive: true });
-  await fs.writeFile(path.join(unpacked, "ChatGPT Desktop Community.exe"), "app");
-  await fs.writeFile(path.join(unpacked, "resources", "app.asar"), "asar");
-  await fs.writeFile(path.join(unpacked, "resources", "app-update.yml"), "provider: github");
-
-  const distribution = createDistribution({
-    product: { productName: "ChatGPT Desktop Community" },
-    target: { id: "win32-x64" },
-    version: "9.8.7",
+  await fs.mkdir(outputDir, { recursive: true });
+  const exe = path.join(outputDir, "chatgpt-desktop-community.exe");
+  await fs.writeFile(exe, "sample");
+  const [archive, installer, tool, checksum, feed] = await packageNative({
+    output: outputDir, exe, product: { productName: "ChatGPT Desktop Community", appId: "test" },
+    target: { id: "win32-x64" }, version: "9.8.7",
+    run: async (command, args) => {
+      if (command.toLowerCase().endsWith("makensis.exe")) {
+        const destination = args.find((arg) => arg.startsWith("/DOUTPUT=")).slice(9);
+        await fs.writeFile(destination, "fixture");
+        return;
+      }
+      execFileSync(command, args, { windowsHide: true });
+    },
   });
-  const [archive, tool] = await distribution.finalizeArtifacts({ outputDir });
+  assert.equal(path.basename(installer), "ChatGPT-Desktop-Community-Setup-9.8.7-win32-x64.exe");
+  assert.ok((await fs.readFile(checksum, "utf8")).includes(path.basename(archive)));
+  assert.ok((await fs.readFile(feed, "utf8")).includes("path: " + path.basename(installer)));
   const tar = path.join(process.env.SystemRoot, "System32", "tar.exe");
   const entries = execFileSync(tar, ["-tf", archive], { encoding: "utf8" })
     .replaceAll("\\", "/")
@@ -34,11 +40,12 @@ test("portable archive ships a separate uninstaller and omits updater metadata",
     .filter(Boolean);
 
   assert.ok(entries.includes("ChatGPT Desktop Community/"));
-  assert.ok(entries.includes("ChatGPT Desktop Community/resources/app.asar"));
+  assert.ok(entries.includes("ChatGPT Desktop Community/chatgpt-desktop-community.exe"));
+  assert.equal(entries.length, 3);
   const helper = "Uninstall ChatGPT Desktop Community Portable.exe";
   assert.ok(entries.includes(helper));
-  const exe = await fs.readFile(tool);
-  assert.equal(exe.toString("ascii", 0, 2), "MZ");
+  const helperBytes = await fs.readFile(tool);
+  assert.equal(helperBytes.toString("ascii", 0, 2), "MZ");
   const versions = execFileSync("powershell.exe", [
     "-NoProfile", "-NonInteractive", "-Command",
     "$v = [Diagnostics.FileVersionInfo]::GetVersionInfo($env:UNINSTALLER_PATH); $v.ProductVersion; $v.FileVersion",
@@ -47,7 +54,7 @@ test("portable archive ships a separate uninstaller and omits updater metadata",
   assert.ok(!entries.some((entry) => entry.endsWith(".cs")));
   assert.deepEqual(
     execFileSync(tar, ["-xOf", archive, helper]),
-    exe,
+    helperBytes,
   );
   assert.ok(!entries.some((entry) => entry.endsWith("/app-update.yml")));
 });
@@ -59,10 +66,7 @@ test("portable removal rejects unrelated folders, junctions and installed copies
   t.after(() => fs.rm(root, { recursive: true, force: true }));
   const name = "ChatGPT Desktop Community";
   const folder = path.join(root, name);
-  const resources = path.join(folder, "resources");
-  await fs.mkdir(path.join(resources, "codex-runtime"), { recursive: true });
-  await fs.writeFile(path.join(resources, "app.asar"), "fixture");
-  await fs.writeFile(path.join(resources, "codex-runtime", "runtime-manifest.json"), "{}");
+  await fs.mkdir(folder, { recursive: true });
   const check = path.join(root, "Check.cs");
   const probe = path.join(root, "Check.exe");
   await fs.writeFile(check, `
@@ -80,11 +84,7 @@ test("portable removal rejects unrelated folders, junctions and installed copies
   ]);
   const inspect = (...folders) => execFileSync(probe, folders, { encoding: "utf8" });
   assert.equal(inspect(folder), "N");
-  await fs.copyFile(probe, path.join(folder, name + ".exe"));
-  assert.equal(inspect(folder), "Y");
-  await fs.unlink(path.join(resources, "codex-runtime", "runtime-manifest.json"));
-  assert.equal(inspect(folder), "N");
-  await fs.writeFile(path.join(resources, "community-providers.json"), "{}");
+  await fs.copyFile(probe, path.join(folder, "chatgpt-desktop-community.exe"));
   assert.equal(inspect(folder), "Y");
   const other = path.join(root, "other");
   await fs.rename(folder, other);
@@ -92,6 +92,6 @@ test("portable removal rejects unrelated folders, junctions and installed copies
   assert.equal(inspect(folder, other), "NN");
   await fs.unlink(folder);
   await fs.rename(other, folder);
-  await fs.writeFile(path.join(resources, "app-update.yml"), "provider: github");
+  await fs.writeFile(path.join(folder, "Uninstall.exe"), "installed");
   assert.equal(inspect(folder), "N");
 });

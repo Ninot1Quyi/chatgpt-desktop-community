@@ -132,24 +132,11 @@ test("provider install descriptors expose only required package metadata", () =>
   });
 });
 
-test("Codex installs only happen inside the plugin detail view", () => {
-  const source = fs.readFileSync(
-    new URL("./NavViews.jsx", import.meta.url),
-    "utf8",
-  );
-  const detailStart = source.indexOf("export function PluginDetailView");
-  const installCalls = source.match(/api\.rpc\("plugin\/install"/g) || [];
-  const firstInstall = source.indexOf('api.rpc("plugin/install"');
-
-  assert.equal(installCalls.length, 2);
-  assert.ok(detailStart >= 0);
-  assert.ok(firstInstall > detailStart);
-  assert.doesNotMatch(
-    source,
-    /api\.rpc\("plugin\/install",\s*\{\s*pluginId/,
-  );
-  assert.doesNotMatch(
-    source.slice(0, detailStart),
-    />\s*Install\s*</,
-  );
+test("Codex installs require an explicitly opened eligible catalog entry", () => {
+  const source = fs.readFileSync(new URL("../native/catalog.mjs", import.meta.url), "utf8");
+  assert.equal((source.match(/api\.rpc\("plugin\/install"/g) || []).length, 1);
+  assert.ok(source.includes('api.rpc("plugin/install", pluginRequestParams(item))'));
+  assert.ok(source.includes("const current = detail;"));
+  assert.ok(source.includes('if (op === "install") return await install(current, key)'));
+  assert.ok(source.includes("!t.installed && t.available"));
 });

@@ -14,11 +14,12 @@ static BOOL isCommunity(NSURL *url) {
   NSURL *contents = [url URLByAppendingPathComponent:@"Contents"];
   NSDictionary *info = [NSDictionary dictionaryWithContentsOfURL:[contents URLByAppendingPathComponent:@"Info.plist"]];
   NSFileManager *files = NSFileManager.defaultManager;
-  return [info[@"CFBundleIdentifier"] isEqual:identifier] &&
-    [info[@"CFBundleExecutable"] isEqual:product] &&
+  if (![info[@"CFBundleIdentifier"] isEqual:identifier]) return NO;
+  NSString *executable = @COMMUNITY_NATIVE;
+  if (![info[@"CommunityNativeHost"] isEqual:@YES]) return NO;
+  return [info[@"CFBundleExecutable"] isEqual:executable] &&
     [files isExecutableFileAtPath:[contents.path stringByAppendingPathComponent:
-      [@"MacOS" stringByAppendingPathComponent:product]]] &&
-    [files fileExistsAtPath:[contents.path stringByAppendingPathComponent:@"Resources/app.asar"]];
+      [@"MacOS" stringByAppendingPathComponent:executable]]];
 }
 
 static NSURL *chooseApp(void) {

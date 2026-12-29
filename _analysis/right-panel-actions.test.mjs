@@ -80,90 +80,16 @@ test("dark center and right-panel surfaces keep the measured reference colors", 
   assert.match(theme, /\.dark\s*\{[\s\S]*?--keybinding-bg:\s*rgb\(252 252 252 \/ 0\.065\);/);
 });
 
-test("right panel header keeps a draggable blank region outside controls and tabs", () => {
-  const source = read("modules/workspace-panels/renderer/RightPanel.jsx");
-  assert.match(source, /className="app-drag pointer-events-auto flex h-full min-w-0 items-center"/);
-  assert.match(source, /className="app-no-drag hide-scrollbar[^\"]*\bshrink\b/);
-  assert.doesNotMatch(source, /className="app-no-drag hide-scrollbar flex h-full min-w-0 flex-1/);
-  assert.match(source, /data-testid="right-panel-header-drag-region"/);
-  assert.match(source, /className="app-drag h-full min-w-4 flex-1"/);
-  assert.ok(
-    source.indexOf('data-testid="right-panel-header-drag-region"')
-      < source.indexOf("icon={expanded ? <IconCompress /> : <IconExpand />}"),
-  );
-});
-
-test("right panel keeps dragging while storing only a responsive width ratio", () => {
-  const styles = read("modules/desktop-shell/shared/styles.css");
-  const parts = read("modules/desktop-shell/shared/parts.jsx");
-  const store = read("renderer/src/store.js");
-  assert.match(styles, /width: clamp\(20rem, var\(--right-panel-size, 28vw\), 48rem\)/);
-  assert.match(styles, /width: clamp\(28rem, 52vw, 48rem\)/);
-  assert.match(styles, /flex: 0 1 auto/);
-  assert.match(parts, /export function RightPanelDragHandle/);
-  assert.match(parts, /window\.requestAnimationFrame\(flush\)/);
-  assert.match(parts, /getBoundingClientRect\(\)\.width \/ Math\.max\(1, window\.innerWidth\)/);
-  assert.match(parts, /"--right-panel-size": `\$\{normalizedRightPanelRatio\(ratio\) \* 100\}vw`/);
-  assert.match(store, /rightPanelRatio: stored\("ui\.rightPanelRatio", 0\.28\)/);
-  assert.doesNotMatch(store, /rightWidth/);
-
-  for (const shell of [
-    "modules/desktop-shell/implementations/windows-frameless/renderer.jsx",
-    "modules/desktop-shell/implementations/macos-native/renderer.jsx",
-  ]) {
-    const source = read(shell);
-    assert.match(source, /className="right-panel-frame/);
-    assert.match(source, /data-expanded=\{ui\.rightExpanded \? "true" : "false"\}/);
-    assert.match(source, /RightPanelDragHandle/);
-    assert.match(source, /rightPanelResponsiveStyle\(ui\.rightPanelRatio\)/);
-     assert.doesNotMatch(source, /ui\.rightExpanded && "min-w-0 flex-1"/);
-   }
-});
-
-test("mac right-panel header keeps blank title-bar space draggable", () => {
-  const panel = readFileSync(
-    new URL("../modules/workspace-panels/renderer/RightPanel.jsx", import.meta.url),
-    "utf8",
-  );
-  const sharedParts = readFileSync(
-    new URL("../modules/desktop-shell/shared/parts.jsx", import.meta.url),
-    "utf8",
-  );
-  const sharedStyles = readFileSync(
-    new URL("../modules/desktop-shell/shared/styles.css", import.meta.url),
-    "utf8",
-  );
-  const macShell = readFileSync(
-    new URL("../modules/desktop-shell/implementations/macos-native/renderer.jsx", import.meta.url),
-    "utf8",
-  );
-  const conversation = readFileSync(
-    new URL("../modules/conversations/renderer/Conversation.jsx", import.meta.url),
-    "utf8",
-  );
-  assert.match(panel, /className="app-drag pointer-events-auto flex h-full min-w-0 items-center"/);
-  assert.match(panel, /className="app-drag h-full min-w-4 flex-1"/);
-  assert.match(panel, /className="right-panel-root pointer-events-none h-full w-full pt-\[2\.875rem\]"/);
-  assert.match(panel, /\{tabs\.length > 0 && \(/);
-  assert.match(panel, /tabRef\.current\?\.scrollIntoView\(\{ block: "nearest", inline: "nearest" \}\);/);
-  assert.match(panel, /ref=\{plusRef\}[\s\S]*?className="app-no-drag /);
-  assert.match(panel, /className="app-no-drag group\/tab /);
-  assert.match(panel, /title=\{expanded \? "Restore panel width" : "Expand panel"\}[\s\S]*?className="mr-1"/);
-  assert.match(panel, /viewBox="0 0 20 20"[\s\S]*?M4\.33496 11C4\.33496/);
-  assert.match(panel, /viewBox="0 0 16 16"[\s\S]*?M6\.1664 8\.80845C6\.7325/);
-  assert.match(sharedParts, /import "\.\/styles\.css";/);
-  assert.match(sharedStyles, /\.app-drag\s*\{\s*-webkit-app-region:\s*drag;/);
-  assert.match(sharedStyles, /\.app-no-drag\s*\{\s*-webkit-app-region:\s*no-drag;/);
-  assert.match(
-    macShell,
-    /right-panel-frame pointer-events-none slide-in-right/,
-  );
-  assert.match(macShell, /items-center gap-1 pr-3 pl-\[5\.5rem\]/);
-  assert.match(conversation, /className="app-no-drag flex h-7 w-\[3\.25rem\]/);
-  assert.match(
-    conversation,
-    /IconHeaderSidebar style=\{\{ transform: "rotate\(180deg\)" \}\}/,
-  );
+test("only empty tab-strip space is used for dragging the window", () => {
+  const tabs = read("modules/workspace-panels/native/tabs.rs");
+  const header = read("modules/workspace-panels/native/mod.rs");
+  assert.ok(tabs.includes("strip.child(crate::layout::drag_surface())"));
+  assert.ok(tabs.includes("tabs.reorder(from, id)"));
+  assert.ok(header.includes('self.tool("add-tab"'));
+  assert.ok(header.includes('"resize-panel"'));
+  for (const host of ["macos-native", "windows-frameless"]) {
+    assert.ok(read("modules/desktop-shell/implementations/" + host + "/chrome.rs").includes("pub fn draggable("));
+  }
 });
 
 test("right-panel shortcuts match native modifiers on both platforms", () => {
@@ -188,43 +114,4 @@ test("right-panel shortcuts match native modifiers on both platforms", () => {
     winMatchAccel({ key: "g", code: "KeyG", ctrlKey: true, shiftKey: true }, "Ctrl+Shift+G"),
     true,
   );
-});
-
-test("functional right panels retain the measured reference structure", () => {
-  const review = readFileSync(
-    new URL("../modules/workspace-panels/renderer/panel/ReviewTab.jsx", import.meta.url),
-    "utf8",
-  );
-  const browser = readFileSync(
-    new URL("../modules/workspace-panels/renderer/panel/BrowserTab.jsx", import.meta.url),
-    "utf8",
-  );
-  const files = readFileSync(
-    new URL("../modules/workspace-panels/renderer/panel/FilesTab.jsx", import.meta.url),
-    "utf8",
-  );
-
-  for (const label of [
-    "Review options",
-    "Collapse all diffs",
-    "Jump to file",
-    "Switch to split diff",
-    "Show files",
-    "Open Git terminal",
-    "More Git actions",
-  ]) {
-    assert.match(review, new RegExp(label));
-  }
-  assert.doesNotMatch(review, /Commit or push/);
-  assert.match(review, /Showing tracked changes only/);
-  assert.match(review, /git clean -nd/);
-
-  assert.match(browser, /id="browser-address-input"/);
-  assert.match(browser, /title="Browser options"/);
-  assert.match(browser, /label: "Zoom out"/);
-  assert.doesNotMatch(browser, /<ZoomControl/);
-
-  assert.match(files, /useState\(0\.46\)/);
-  assert.match(files, /<IconListFiles size=\{18\}/);
-  assert.doesNotMatch(files, /filter\(\(e\) => !e\.fileName\.startsWith\("\."\)\)/);
 });

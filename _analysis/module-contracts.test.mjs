@@ -6,7 +6,9 @@ import { createRequire } from "node:module";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import {
   TARGETS,
-  buildImplementation,
+  nativeAliases,
+  nativeDistribution,
+  PRODUCT,
   mainAliases,
   rendererAliases,
   targetIds,
@@ -35,7 +37,7 @@ test("every supported target resolves every selected module", () => {
     for (const entry of Object.values(mainAliases(target))) {
       assert.ok(fs.existsSync(entry), `${target.id}: missing main entry ${entry}`);
     }
-    assert.ok(fs.existsSync(buildImplementation(target, "distribution")));
+    assert.ok(fs.existsSync(nativeDistribution(target)));
   }
 });
 
@@ -91,44 +93,23 @@ test("host copy implementations expose the same renderer contract", async () => 
   assert.equal(finder.formatHomePath("/Users/test/.codex", "/Users/test"), "~/.codex");
 });
 
-test("desktop shell main implementations expose the same lifecycle contract", () => {
-  const windows = require(
-    "../modules/desktop-shell/implementations/windows-frameless/main.cjs",
-  );
-  const macos = require(
-    "../modules/desktop-shell/implementations/macos-native/main.cjs",
-  );
-  assert.deepEqual(publicKeys(windows), publicKeys(macos));
-  assert.equal(windows.mainWindowOptions({ preloadPath: "preload" }).titleBarStyle, "hidden");
-  assert.equal(macos.mainWindowOptions({ preloadPath: "preload" }).titleBarStyle, "hiddenInset");
+test("desktop shells implement the same native lifecycle and system title bars", () => {
+  for (const target of Object.values(TARGETS)) {
+    const source = fs.readFileSync(nativeAliases(target).shell, "utf8");
+    for (const name of ["titlebar", "reveal", "show", "pin", "background_fixture"]) {
+      assert.ok(source.includes("pub fn " + name + "("), target.id + " is missing " + name);
+    }
+    assert.ok(source.includes("appears_transparent: true"));
+    assert.equal(source.includes("traffic_light_position: Some("), target.platform === "darwin");
+  }
 });
 
-test("both desktop shells isolate development and production product data", () => {
-  for (const implementation of [
-    require("../modules/desktop-shell/implementations/windows-frameless/main.cjs"),
-    require("../modules/desktop-shell/implementations/macos-native/main.cjs"),
-  ]) {
-    for (const [isDev, expectedProfile] of [
-      [false, "ChatGPT Desktop Community"],
-      [true, "ChatGPT Desktop Community Dev"],
-    ]) {
-      const paths = {};
-      const app = {
-        getPath: () => path.join("root", "AppData"),
-        setName: (name) => { paths.name = name; },
-        setPath: (key, value) => { paths[key] = value; },
-      };
-      implementation.configureApplicationStorage({
-        app,
-        env: {},
-        fs: { mkdirSync() {} },
-        isDev,
-      });
-      assert.equal(paths.name, "ChatGPT Desktop Community");
-      assert.ok(paths.userData.endsWith(expectedProfile));
-      assert.notEqual(paths.userData, paths.sessionData);
-    }
-  }
+test("both hosts isolate development and production profiles and share the product identifier", () => {
+  const entry = fs.readFileSync(path.join(repoRoot, "main/native/src/main.rs"), "utf8");
+  assert.match(entry, /app_id: Some\(env!\("PRODUCT_ID"\)/);
+  assert.match(entry, /root.push\(if cfg!\(debug_assertions\).*?concat!\(env!\("PRODUCT_NAME"\), " Dev"\).*?else.*?env!\("PRODUCT_NAME"\)/s);
+  assert.equal(PRODUCT.productName, "ChatGPT Desktop Community");
+  assert.equal(PRODUCT.appId, "com.ninot1quyi.chatgpt-desktop-community");
 });
 
 test("runtime locator and agent host implementations have matching exports", () => {
@@ -148,27 +129,23 @@ test("runtime locator and agent host implementations have matching exports", () 
   assert.deepEqual(publicKeys(winAgentHost), publicKeys(posixAgentHost));
 });
 
-test("distribution implementations expose one builder contract", async () => {
-  const windows = await import(moduleUrl(
-    "modules/distribution/implementations/nsis-x64/index.mjs",
-  ));
-  const macos = await import(moduleUrl(
-    "modules/distribution/implementations/dmg-zip/index.mjs",
-  ));
+test("distribution hosts agree on the package contract and the website release names", async () => {
+  const windows = await import(pathToFileURL(nativeDistribution(TARGETS["win32-x64"])));
+  const macos = await import(pathToFileURL(nativeDistribution(TARGETS["darwin-universal"])));
   assert.deepEqual(publicKeys(windows), publicKeys(macos));
-  for (const [id, implementation] of [
-    ["win32-x64", windows],
-    ["darwin-universal", macos],
-  ]) {
-    const result = implementation.createDistribution({
-      product: {
-        productName: "ChatGPT Desktop Community",
-      },
-      target: TARGETS[id],
-    });
-    assert.ok(result.builderPlatform);
-    assert.ok(result.builderTargets.length);
-    assert.equal(typeof result.finalizeArtifacts, "function");
-    assert.ok(result.config.artifactName.includes(id));
+  const expected = {
+    "win32-x64": ["Setup-2.4.0-win32-x64.exe", "2.4.0-win32-x64-portable.zip", "latest.yml"],
+    "darwin-universal": ["2.4.0-darwin-universal.dmg", "2.4.0-darwin-universal.zip", "latest-mac.yml"],
+  };
+  for (const target of Object.values(TARGETS)) {
+    const implementation = await import(pathToFileURL(nativeDistribution(target)));
+    assert.equal(typeof implementation.packageNative, "function");
+    const plan = implementation.releaseFiles({ product: PRODUCT, target: TARGETS[target.updateTarget], version: "2.4.0" });
+    const [setup, zip, feed] = expected[target.updateTarget];
+    assert.equal(plan.installer, "ChatGPT-Desktop-Community-" + setup);
+    assert.equal(plan.archive, "ChatGPT-Desktop-Community-" + zip);
+    assert.equal(plan.feed, feed);
+    assert.ok(plan.checksum.endsWith("-rust.sha256"));
+    assert.ok(plan.updates.includes(plan.installer));
   }
 });

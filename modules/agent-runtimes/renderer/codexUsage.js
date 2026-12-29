@@ -71,7 +71,7 @@ export function codexRateLimitWindows(snapshot) {
       fallback: "Secondary usage limit",
     },
   ]
-    .filter((entry) => entry.window)
+    .filter((entry) => codexRemainingPercent(entry.window) != null)
     .map((entry) => ({
       id: entry.id,
       window: entry.window,
@@ -79,8 +79,33 @@ export function codexRateLimitWindows(snapshot) {
     }));
 }
 
+function reportedNumber(value) {
+  const number = typeof value === "string" && value.trim() ? Number(value) : value;
+  return Number.isFinite(number) ? number : null;
+}
+
 export function codexRemainingPercent(window) {
-  return Math.max(0, Math.min(100, 100 - Number(window?.usedPercent || 0)));
+  const used = reportedNumber(window?.usedPercent);
+  return used == null ? null : Math.max(0, Math.min(100, 100 - used));
+}
+
+export function codexBillingDetails(data) {
+  const source = data?.rateLimits?.individualLimit;
+  const remaining = reportedNumber(source?.remainingPercent);
+  const summary = data?.rateLimitResetCredits;
+  const count = reportedNumber(summary?.availableCount);
+  return {
+    limit: source && typeof source === "object" ? {
+      used: reportedNumber(source.used),
+      limit: reportedNumber(source.limit),
+      remainingPercent: remaining == null ? null : Math.max(0, Math.min(100, remaining)),
+      resetsAt: source.resetsAt,
+    } : null,
+    resets: summary && typeof summary === "object" ? {
+      count: Number.isSafeInteger(count) && count >= 0 ? count : null,
+      credits: Array.isArray(summary.credits) ? summary.credits.filter((row) => row?.id) : [],
+    } : null,
+  };
 }
 
 export function codexResetDate(timestamp, includeTime = false) {

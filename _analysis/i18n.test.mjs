@@ -39,22 +39,14 @@ test("the selected language participates in preference hydration and persistence
 });
 
 test("settings exposes an enabled persisted language picker", () => {
-  const source = fs.readFileSync(
-    path.join(repoRoot, "modules", "settings", "renderer", "Settings.jsx"),
-    "utf8",
-  );
-  assert.match(source, /options=\{SUPPORTED_LANGUAGES\}/);
-  assert.match(source, /onChange=\{\(value\) => setUi\(\{ language: value \}\)\}/);
-  assert.doesNotMatch(source, /<Dropdown value="en"[^>]*disabled/);
+  const source = fs.readFileSync(path.join(repoRoot, "modules/settings/native/mod.rs"), "utf8");
+  assert.ok(source.includes('set(json!({"language":id}))'));
 });
 
-test("plugin marketplace metadata is rendered through i18n while prompts keep their source value", () => {
-  const source = fs.readFileSync(
-    path.join(repoRoot, "modules", "projects-navigation", "renderer", "NavViews.jsx"),
-    "utf8",
-  );
-  assert.match(source, /\{t\(iface\.shortDescription \|\| ""\)\}/);
-  assert.match(source, /\{t\(iface\.longDescription\)\}/);
-  assert.match(source, /\{t\(p\)\}/);
-  assert.match(source, /newChatWithPrefill\(p \+ " ",/);
+test("marketplace metadata uses localized text while prompt insertion keeps its source", () => {
+  const view = fs.readFileSync(path.join(repoRoot, "modules/projects-navigation/native/catalog.rs"), "utf8");
+  const actions = fs.readFileSync(path.join(repoRoot, "modules/projects-navigation/native/catalog.mjs"), "utf8");
+  assert.ok(view.includes('self.t(item["desc"].text())'));
+  assert.ok(view.includes('self.t(item["name"].text())'));
+  assert.ok(actions.includes('newChatWithPrefill(prompt ? prompt + " " : "", [skill])'));
 });

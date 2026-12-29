@@ -15,7 +15,7 @@ import {
   listOfClients,
 } from "./connections-protocol.mjs";
 
-const personalizationSource = fs.readFileSync(new URL("./PersonalizationSection.jsx", import.meta.url), "utf8");
+const personalizationSource = fs.readFileSync(new URL("../../native/settings.mjs", import.meta.url), "utf8");
 
 test("token activity keeps Daily, Weekly, and Cumulative semantics distinct", () => {
   const usage = {
@@ -183,7 +183,7 @@ test("remote-control helpers use server environment and protocol client fields",
 test("custom instructions use the config/value/write keyPath protocol", () => {
   assert.match(
     personalizationSource,
-    /api\.rpc\("config\/value\/write", \{ keyPath: "instructions", value: instructions, mergeStrategy: "replace" \}\)/,
+    /api\.rpc\("config\/value\/write", \{ keyPath: "instructions", value, mergeStrategy: "replace" \}\)/,
   );
   assert.doesNotMatch(personalizationSource, /\{ key: "instructions"/);
 });

@@ -1,13 +1,14 @@
 import { digestRange, nativeDigest, verifyRange } from "./continuity.mjs";
 import { composerDraftKey, readComposerDraft, writeComposerDraft } from "./composer-drafts.mjs";
-import { boundary, legacyEnd, marker, turnStamp } from "./pull.mjs";
+import { boundary, legacyEnd, marker, receiver, turnStamp } from "./pull.mjs";
+import { createLocalSync } from "./local-sync.mjs";
 
 // The original thread remains the sidebar, navigation and archive identity.
 export const HANDOFF_KEY = "community.handoffs";
 const agents = ["codex", "claude", "kimi", "antigravity"];
 
 function validSession(runtime, id) {
-  if (typeof id !== "string" || !id || Object.hasOwn(Object.prototype, id)) return false;
+  if (!agents.includes(runtime) || typeof id !== "string" || !id || Object.hasOwn(Object.prototype, id)) return false;
   return runtime === "codex" ? !id.includes(":")
     : agents.includes(runtime) && id.startsWith(`${runtime}:`) && id.length > runtime.length + 1;
 }
@@ -19,12 +20,14 @@ function validRanges(link) {
   for (const part of [link.base, ...link.hops]) {
     const { runtime, sessionId, count, tail } = part;
     const seeded = part.seedDigest != null;
-    if (part.codexContext && (runtime !== "codex" || part === link.base || sessionId === link.base.sessionId
+    if (part.nativeSync != null && (part.nativeSync !== true || part === link.base || seeded
+      || part.offset > at || (runtime === "codex" && !part.codexContext))) return false;
+    if (part.codexContext && (runtime !== "codex" || part === link.base || (!part.nativeSync && sessionId === link.base.sessionId)
       || part.codexContext !== true || part.offset !== (ends.get(sessionId) ?? 0))) return false;
     if (seeded && (part === link.base || link.origin !== "codex" || runtime === "codex"
       || ends.has(sessionId) || !at || part.offset !== at || !Number.isSafeInteger(part.seedDigest))) return false;
     if (!validSession(runtime, sessionId) || part.at !== at || !Number.isSafeInteger(part.offset)
-      || (!seeded && (ends.has(sessionId) ? part.offset < ends.get(sessionId) : part.offset !== 0))
+      || part.offset < 0 || (!seeded && (ends.has(sessionId) ? part.offset < ends.get(sessionId) : part.offset !== 0 && !part.nativeSync))
       || !Number.isSafeInteger(count) || count < (part === link.base ? 0 : 1)
       || (count && (typeof tail !== "string" || !tail))) return false;
     if (part.remaining) {
@@ -40,7 +43,20 @@ function validRanges(link) {
     ends.set(sessionId, part.offset + count);
     at += count;
   }
-  return Object.keys(latest).length === Object.keys(link.sessions).length
+  if (link.cursors && (Array.isArray(link.cursors) || typeof link.cursors !== "object")) return false;
+  for (const [runtime, cursor] of Object.entries(link.cursors || {})) {
+    if (!cursor || !validSession(runtime, cursor.sessionId)
+      || !Number.isSafeInteger(cursor.through) || cursor.through < 1 || cursor.through > at
+      || !Number.isSafeInteger(cursor.count) || cursor.count < 0 || cursor.count > cursor.through
+      || (runtime !== "codex" && !cursor.count)
+      || (runtime === "codex" ? cursor.count !== (ends.get(cursor.sessionId) || 0)
+        : cursor.count < (ends.get(cursor.sessionId) || 0))
+      || (runtime === link.active && cursor.through !== at)
+      || (cursor.digest != null && !Number.isSafeInteger(cursor.digest))) return false;
+    latest[runtime] = cursor.sessionId;
+  }
+  return (!link.active || (agents.includes(link.active) && !!link.cursors?.[link.active]))
+    && Object.keys(latest).length === Object.keys(link.sessions).length
     && Object.entries(latest).every(([runtime, id]) => link.sessions[runtime] === id);
 }
 
@@ -61,7 +77,8 @@ export function readHandoffs(value) {
   for (const [root, link] of Object.entries(value || {})) {
     const { base, sessions, hops, origin } = link || {};
     const branch = !!link?.parent;
-    if (!validSession(origin, root) || !sessions || !Array.isArray(hops) || (!branch && !hops.length)) continue;
+    if (!validSession(origin, root) || !sessions || !Array.isArray(hops)
+      || (!branch && !hops.length && !(base && link.active))) continue;
     if (branch && (!base || !Number.isInteger(link.shared) || link.shared < 0 || link.shared > hops.length
       || !/^(?:(?:claude|kimi|antigravity):)?branch-[0-9a-f-]{36}$/.test(root)
       || typeof link.parent !== "string" || link.parent === root || typeof link.cwd !== "string"
@@ -70,7 +87,8 @@ export function readHandoffs(value) {
     if (hops.some((hop) => !agents.includes(hop?.runtime) || !sessions[hop.runtime]
       || !/^[0-9a-f-]{36}$/.test(hop.id)) || new Set(hops.map((hop) => hop.id)).size !== hops.length) continue;
     if (base ? base.runtime !== origin || (!branch && base.sessionId !== root) || !validRanges(link) : sessions[origin] !== root) continue;
-    const ids = branch ? [root, ...new Set(hops.slice(link.shared).map((p) => p.sessionId))] : [...nativeSessions(link).keys()];
+    const ids = branch ? [root, ...new Set([...hops.slice(link.shared), ...Object.values(link.cursors || {})]
+      .map((p) => p.sessionId))] : [...nativeSessions(link).keys()];
     if (branch && [base, ...hops.slice(0, link.shared)].some((p) => ids.includes(p.sessionId))) continue;
     if (ids.some((id) => used.has(id))) continue;
     handoffs[root] = link;
@@ -169,13 +187,14 @@ async function replayHandoffs(link, histories, missing) {
     const offset = part.offset - (history?.skipped || 0);
     if (!turns || (count && turnStamp(runtime, turns[offset + count - 1]) !== tail)
       || (part.digest != null && part.digest !== await verifyRange(turns, offset, count))
-      || (part.seedDigest == null && !part.codexContext && id && boundary(turns[offset]) !== id)) {
+      || (part.seedDigest == null && !part.nativeSync && !part.codexContext && id && boundary(turns[offset]) !== id)) {
       missing.add(runtime);
       continue;
     }
     for (let i = offset; i < offset + count; i++) {
       const turn = turns[i];
-      const items = part.codexContext ? turn.items : (turn.items || []).map((item) => displayItem(item, (key) => key === id));
+      const items = part.nativeSync || part.codexContext ? turn.items
+        : (turn.items || []).map((item) => displayItem(item, (key) => key === id));
       // Positional IDs like kimi-turn:1 repeat across sessions.
       const turnId = runtime === "codex" ? turn.id : `${sessionId}/${turn.id}`;
       result.push({ ...turn, id: turnId, runtime, threadId: sessionId, items, nativeStamp: turnStamp(runtime, turn),
@@ -190,7 +209,7 @@ export function canSwitchAgent(state) {
   const id = state.activeThreadId;
   if (!id) return true;
   const conv = state.conversations[id];
-  return !!conv?.loaded && !conv.readOnly && !conv.loading && !conv.activeTurnId
+  return !!conv?.loaded && !conv.readOnly && !conv.loading && !conv.activeTurnId && !conv.syncing
     && !id.startsWith("local-thread:") && !state.queue.some((item) => item.threadId === id);
 }
 
@@ -198,7 +217,8 @@ export function activeCodexId(state) {
   const root = state.activeThreadId;
   if (!root || state.runtime !== "codex" || root.startsWith("local-thread:")) return null;
   const link = state.handoffs[root];
-  if (link) return link.hops.slice(link.shared || 0).findLast((p) => p.runtime === "codex" && p.sessionId !== link.base.sessionId)?.sessionId || null;
+  if (link && state.conversations?.[root]?.handoffTarget) return null;
+  if (link) return receiver(link, "codex")?.sessionId || null;
   return validSession("codex", root) ? root : null;
 }
 
@@ -214,6 +234,26 @@ export function createHandoffSlice(set, get, { api, stored, persist, branchRow }
   }
   return {
     ...readHandoffs(stored(HANDOFF_KEY, {})),
+    ...createLocalSync(set, get, {
+      api, validSession,
+      async save(root, link, operation, runtime, id) {
+        if (api.conversationJournal) {
+          // A transport failure must never trigger another native append.
+          const commit = () => api.conversationJournal({ action: "commit", operation, root, link });
+          await commit().catch(commit);
+        }
+        const handoffs = { ...get().handoffs, [root]: link };
+        if (!api.conversationJournal) persist(HANDOFF_KEY, handoffs);
+        const key = lists[runtime];
+        set((s) => ({
+          handoffs,
+          ...(id !== root && {
+            sessionOwners: { ...s.sessionOwners, [id]: root },
+            [key]: s[key].filter((row) => row.id !== id),
+          }),
+        }));
+      },
+    }),
     // Codex can emit turn/started before the turn/start promise settles.
     pendingCodex: {},
     async pullReplyToParent(turn) {
@@ -260,6 +300,7 @@ export function createHandoffSlice(set, get, { api, stored, persist, branchRow }
           at: part.at, offset: part.offset, count, runtime: part.runtime, sessionId: part.sessionId,
           ...(part.id && { id: part.id }),
           ...(part.codexContext && { codexContext: true }),
+          ...(part.nativeSync && { nativeSync: true }),
           ...(part.seedDigest != null && { seedDigest: part.seedDigest }),
           tail: tail?.nativeStamp || turnStamp(part.runtime, tail),
           digest: count === part.count && part.digest != null ? part.digest : await verifyRange(current.turns, part.at, count),
@@ -295,9 +336,17 @@ export function createHandoffSlice(set, get, { api, stored, persist, branchRow }
       const part = { ...last, status: turn.status, digest: turn.items?.length && (last.count === 1 || last.priorDigest != null)
         ? digestRange([turn], 0, 1, last.priorDigest) : undefined };
       delete part.priorDigest;
+      delete part.priorCursorDigest;
       const operation = part.operation;
       delete part.operation;
-      const link = { ...current, hops: [...current.hops.slice(0, -1), part], revision: crypto.randomUUID() };
+      const cursor = current.cursors?.codex;
+      const link = { ...current, hops: [...current.hops.slice(0, -1), part], revision: crypto.randomUUID(),
+        ...(cursor && { cursors: { ...current.cursors, codex: {
+          ...cursor, through: part.at + part.count, count: part.offset + part.count,
+          digest: turn.items?.length && (cursor.count === 1 || last.priorCursorDigest != null)
+            ? digestRange([turn], 0, 1, last.priorCursorDigest) : undefined,
+        } } }),
+      };
       set({ handoffs: { ...get().handoffs, [root]: link } });
       record(root, link, operation, "commit");
     },
@@ -321,13 +370,21 @@ export function createHandoffSlice(set, get, { api, stored, persist, branchRow }
       if (runtime === "codex") {
         part.operation = plan.operation;
         part.priorDigest = part.digest;
+        part.priorCursorDigest = plan.cursor.digest;
         delete part.digest;
       } else {
         part.digest = digestRange(received, received.length - added, added, segment.digest);
         part.status = turn.status;
       }
+      // An accepted Codex turn already owns a slot on disk. A restart while
+      // streaming must retain this range even though its final hash is pending.
+      const cursor = {
+        ...plan.cursor, through: part.at + part.count, count: part.offset + part.count, version,
+        digest: runtime === "codex" ? undefined : digestRange(received, received.length - added, added, plan.cursor.digest),
+      };
       const link = {
         ...current, origin: base.runtime, base, revision: crypto.randomUUID(), updatedAt: Math.floor(Date.now() / 1000),
+        active: runtime, cursors: { ...current?.cursors, [runtime]: cursor },
         sessions: { [base.runtime]: base.sessionId, ...current?.sessions, [runtime]: id },
         hops: [...(append ? hops : hops.slice(0, -1)), part],
       };
@@ -345,7 +402,7 @@ export function createHandoffSlice(set, get, { api, stored, persist, branchRow }
 
     async openLinkedThread(root, link) {
       const existing = get().conversations[root];
-      const runtime = existing?.runRuntime || link.hops.at(-1)?.runtime || link.origin;
+      const runtime = existing?.runRuntime || existing?.syncing || link.active || link.hops.at(-1)?.runtime || link.origin;
       get()._restoreComposer(root, runtime);
       if (existing?.loaded || existing?.loading) return;
       const summary = get()[lists[link.origin]].find((thread) => thread.id === root);
@@ -366,6 +423,9 @@ export function createHandoffSlice(set, get, { api, stored, persist, branchRow }
           const { turns, ...info } = result.thread;
           if (id === root) thread = { ...summary, ...info, runtime: agent };
           const raw = turns || result.turns || [];
+          const cursor = link.cursors?.[agent];
+          if (cursor?.sessionId === id && cursor.digest != null &&
+            await verifyRange(raw, 0, cursor.count) !== cursor.digest) throw new Error("Native history changed");
           const seed = seeds.get(id);
           if (seed && await verifyRange(raw, 0, seed.offset) !== seed.seedDigest) throw new Error("Native history changed");
           histories.set(id, {

@@ -3,7 +3,8 @@ import { closest, closestKey, createProjectIndex, rootKey, singleId } from "../s
 export { rootKey };
 
 export function lastAgent(threadId, handoffs) {
-  return handoffs?.[threadId]?.hops?.at(-1)?.runtime || historyRuntime(threadId);
+  const link = handoffs?.[threadId];
+  return link?.active || link?.hops?.at(-1)?.runtime || historyRuntime(threadId);
 }
 
 export function moveTarget(project) {

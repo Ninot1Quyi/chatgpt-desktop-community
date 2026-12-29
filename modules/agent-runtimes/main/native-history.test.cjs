@@ -5,7 +5,7 @@ const path = require("node:path");
 const os = require("node:os");
 const { randomUUID } = require("node:crypto");
 const { DatabaseSync } = require("node:sqlite");
-const { createNativeHistory, validateNativeHistory } = require("./native-history.cjs");
+const { createNativeHistory, validateNativeHistory, syncNativeHistory } = require("./native-history.cjs");
 const { seedAntigravity } = require("./antigravity-history.cjs");
 const { readClaudeSession } = require("./claude-history.cjs");
 const { AcpClient } = require("./kimi-acp.cjs");
@@ -51,6 +51,56 @@ test("Claude imports form a fresh JSONL chain keyed by project and session", asy
   assert.equal(await fs.readFile(file, "utf8"), raw);
 });
 
+test("Claude pulls extend the same chain once and refuse stale, shared, busy or malformed files", async (t) => {
+  const options = await temporaryHome(t);
+  const fork = { runtime: "claude", nativeCount: 0, nativeHistory };
+  await assert.rejects(syncNativeHistory({ ...fork, prompt: "never send" }, options), /Invalid/);
+  await assert.rejects(syncNativeHistory({ ...fork, nativeHistory: [{ ...nativeHistory[0], agent: {} }] }, options), /agent/);
+  const first = await syncNativeHistory(fork, options);
+  const { sessionId } = first;
+  const configDir = path.join(options.homePath, ".claude");
+  const read = () => readClaudeSession({ configDir, sessionId });
+  const file = (await read()).thread.path;
+  const parent = JSON.parse((await fs.readFile(file, "utf8")).trim().split("\n").at(-1));
+  const attachment = {
+    type: "attachment", uuid: randomUUID(), parentUuid: parent.uuid, sessionId, isSidechain: false,
+    attachment: { type: "task_reminder" },
+  };
+  await fs.appendFile(file, JSON.stringify(attachment) + "\n" + JSON.stringify({ type: "last-prompt", sessionId }) + "\n");
+  const before = await fs.readFile(file, "utf8");
+  const delta = { user: "检查变更", reply: "第一行\n  第二行\n下一步" };
+  const pull = {
+    runtime: "claude", sessionId, nativeVersion: (await read()).version, nativeCount: first.turnCount,
+    nativeHistory: [{ ...delta, agent: "kimi" }],
+  };
+  const second = await syncNativeHistory(pull, options);
+  assert.equal(second.sessionId, sessionId);
+  assert.equal(second.turnCount, 3);
+  const raw = await fs.readFile(file, "utf8");
+  assert.ok(raw.startsWith(before));
+  const rows = raw.trim().split("\n").map((line) => JSON.parse(line));
+  assert.equal(rows.length, 8);
+  assert.equal(rows[6].parentUuid, attachment.uuid);
+  assert.equal(rows[7].parentUuid, rows[6].uuid);
+  assert.equal(rows[7].message.model, "kimi");
+  assert.deepEqual((await read()).turns.map(exchange), [...nativeHistory, delta]);
+  await assert.rejects(syncNativeHistory(pull, options), /changed/);
+  const more = async () => ({ ...pull, nativeCount: second.turnCount, nativeVersion: (await read()).version });
+  await assert.rejects(syncNativeHistory(await more(), { ...options, cwd: options.homePath }), /changed/);
+  await fs.link(file, file + ".other");
+  await assert.rejects(syncNativeHistory(await more(), options), /changed/);
+  assert.equal(await fs.readFile(file, "utf8"), raw);
+  await fs.unlink(file + ".other");
+  rows.at(-1).message.stop_reason = "tool_use";
+  const busy = rows.map((row) => JSON.stringify(row)).join("\n") + "\n";
+  await fs.writeFile(file, busy);
+  await assert.rejects(syncNativeHistory(await more(), options), /incomplete|busy/);
+  assert.equal(await fs.readFile(file, "utf8"), busy);
+  await fs.appendFile(file, '{"partial":');
+  await assert.rejects(async () => syncNativeHistory(await more(), options));
+  assert.equal(await fs.readFile(file, "utf8"), busy + '{"partial":');
+});
+
 test("Kimi imports retain the ACP-created profile, indexes and native message records", async (t) => {
   const options = await temporaryHome(t);
   const configDir = path.join(options.homePath, ".kimi-code");
@@ -69,14 +119,44 @@ test("Kimi imports retain the ACP-created profile, indexes and native message re
     await fs.writeFile(wire, header, { flag: "wx" });
     return { sessionId };
   });
-  const id = await createNativeHistory({ ...request, runtime: "kimi" }, options);
-  assert.equal(id, sessionId);
+  const calls = [];
+  t.mock.method(AcpClient.prototype, "request", async function (method, params) {
+    calls.push(method);
+    assert.equal(method, "session/load");
+    assert.equal(params.sessionId, sessionId);
+    for (const { user, reply } of (await readKimiSession({ configDir, sessionId })).turns.map(exchange)) {
+      for (const [sessionUpdate, text] of [["user_message_chunk", user], ["agent_message_chunk", reply]]) {
+        for (const chunk of [text.slice(0, 1), text.slice(1)]) {
+          this.onUpdate({ sessionId, update: { sessionUpdate, content: { text: chunk } } });
+        }
+      }
+    }
+    return {};
+  });
+  const first = await syncNativeHistory({ runtime: "kimi", nativeHistory, nativeCount: 0 }, options);
+  assert.equal(first.sessionId, sessionId);
   assert.deepEqual((await readKimiSession({ configDir, sessionId })).turns.map(exchange), nativeHistory);
-  assert.ok((await fs.readFile(wire, "utf8")).startsWith(header));
+  const before = await fs.readFile(wire, "utf8");
+  assert.ok(before.startsWith(header));
+  const delta = [{ user: "增量", reply: "已完成" }];
+  const pull = {
+    runtime: "kimi", sessionId, nativeCount: 2, nativeVersion: first.version, nativeHistory: delta,
+  };
+  const second = await syncNativeHistory(pull, options);
+  assert.equal(second.sessionId, sessionId);
+  assert.equal(second.turnCount, 3);
+  assert.deepEqual(calls, ["session/load", "session/load"]);
+  assert.deepEqual((await readKimiSession({ configDir, sessionId })).turns.map(exchange), [...nativeHistory, ...delta]);
+  const content = await fs.readFile(wire, "utf8");
+  assert.ok(content.startsWith(before));
+  const rows = content.trim().split("\n").map((line) => JSON.parse(line));
+  assert.deepEqual(rows.filter((r) => r.type === "turn.ended").map((r) => r.turnId), [0, 1, 2]);
+  await assert.rejects(syncNativeHistory(pull, options), /changed/);
+  assert.equal(await fs.readFile(wire, "utf8"), content);
   assert.equal(await fs.readFile(path.join(configDir, "session_index.jsonl"), "utf8"), index);
 });
 
-test("Antigravity writes completed native steps only to a compatible empty CLI trajectory", async (t) => {
+test("Antigravity appends after completed steps, preserving tool steps and rejecting stale cursors", async (t) => {
   const { homePath } = await temporaryHome(t);
   const sessionId = randomUUID();
   const file = path.join(homePath, sessionId + ".db");
@@ -95,6 +175,18 @@ test("Antigravity writes completed native steps only to a compatible empty CLI t
       assert.ok(Buffer.from(rows[i].step_payload).includes(text));
       assert.equal(rows[i].status, 3);
     }
+    db.exec("UPDATE steps SET idx=4 WHERE idx=3; INSERT INTO steps(idx,step_type,status) VALUES(3,5,3)");
+    await seedAntigravity(homePath, sessionId, [nativeHistory[0]], 2);
+    const all = () => db.prepare("SELECT * FROM steps ORDER BY idx").all();
+    const complete = all();
+    assert.deepEqual(complete.map((r) => r.step_type), [14, 15, 14, 5, 15, 14, 15]);
+    assert.deepEqual(complete.slice(0, 3), rows.slice(0, 3));
+    await assert.rejects(seedAntigravity(homePath, sessionId, nativeHistory, 2), /changed/);
+    assert.deepEqual(all(), complete);
+    db.exec("UPDATE steps SET status=1 WHERE idx=6");
+    const busy = all();
+    await assert.rejects(seedAntigravity(homePath, sessionId, nativeHistory, 3), /still running/);
+    assert.deepEqual(all(), busy);
   } finally {
     db.close();
   }

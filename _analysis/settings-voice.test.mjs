@@ -1,21 +1,20 @@
 import assert from "node:assert/strict";
-import fs from "node:fs";
 import test from "node:test";
+import { rust } from "./native-test.mjs";
 
-const voiceSectionSource = fs.readFileSync(
-  new URL("../modules/settings/renderer/sections/VoiceSection.jsx", import.meta.url),
-  "utf8",
-);
+const section = rust("modules/settings/native/mod.rs");
+const audio = rust("modules/conversations/native/voice.rs");
 
-test("Voice settings can populate microphones from browser media devices", () => {
-  assert.equal(voiceSectionSource.includes("navigator.mediaDevices?.enumerateDevices?.()"), true);
-  assert.match(voiceSectionSource, /device\.kind === "audioinput"/);
-  assert.match(voiceSectionSource, /setMics\(\[\{ id: "default", label: "System default" \}, \.\.\.inputs\]\)/);
+test("voice settings enumerate the native input devices, including a system default", () => {
+  assert.ok(section.includes("Voice::microphones()"));
+  assert.ok(section.includes('["voice.microphone", "default"]'));
+  assert.ok(section.includes('["voice.microphone", id]'));
+  assert.ok(audio.includes("host.input_devices()"));
 });
 
-test("Voice settings can populate GPT Live voices from app-server while keeping fallbacks", () => {
-  assert.match(voiceSectionSource, /const FALLBACK_GPT_LIVE_VOICES = \[/);
-  assert.match(voiceSectionSource, /api\.rpc\("thread\/realtime\/listVoices", \{\}\)/);
-  assert.match(voiceSectionSource, /response\?\.voices\?\.v2\?\.length/);
-  assert.match(voiceSectionSource, /setLiveVoices\(voices\.map\(voiceOption\)\)/);
+test("voice settings use the realtime server catalog and a fallback", () => {
+  assert.ok(section.includes('self.rpc("thread/realtime/listVoices"'));
+  assert.ok(section.includes('["voice.gptLive.voice", id]'));
+  assert.ok(audio.includes('["v2", "v1"]'));
+  assert.ok(audio.includes("VOICES.to_vec()"));
 });

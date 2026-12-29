@@ -6,13 +6,15 @@
 
 **English** · [简体中文](README.zh-CN.md) · [Download](https://github.com/Ninot1Quyi/chatgpt-desktop-community/releases/latest) · [Build from source](#build-from-source)
 
+On `test-rust`, all desktop commands use Rust and GPUI. [Build this branch](#build-from-source) or see the [native guide](docs/native.md) for agent color transitions, window controls and [rollback instructions](docs/rust-migration.md).
+
 Use **Codex, Claude Code, Kimi Code, and Antigravity** in one desktop window on Windows or macOS. Each agent keeps its own conversations, models, and sign-in. You choose which projects and chats stay in view.
 
 **Light** is our first design principle. Keep the familiar ChatGPT Desktop layout and interactions. Spend less time waiting for the app, finding a conversation, or getting back to where you were.
 
 ![Independent chats under Atlas with the most recently used agent shown beside each title](docs/screenshots/workspace-en.png)
 
-*This guide describes `main`. Screenshots use sample data. The per-agent archive, monthly chart, and standalone uninstallers were added after [v0.2.1](https://github.com/Ninot1Quyi/chatgpt-desktop-community/releases/tag/v0.2.1).*
+*This guide covers `test-rust`. Screenshots use sample data. The per-agent archive, monthly chart, and standalone uninstallers were added after [v0.2.1](https://github.com/Ninot1Quyi/chatgpt-desktop-community/releases/tag/v0.2.1).*
 
 ## What Light means here
 
@@ -64,7 +66,7 @@ Community refreshes its lists when the window regains focus. You can also refres
 
 ## Get started
 
-Download the [latest release](https://github.com/Ninot1Quyi/chatgpt-desktop-community/releases/latest). On **Windows x64**, use the installer or extract the portable ZIP. On **macOS**, use the universal DMG or ZIP for Apple silicon and Intel.
+Download the [latest release](https://github.com/Ninot1Quyi/chatgpt-desktop-community/releases/latest). On **Windows x64**, use the installer or extract the portable ZIP. On **macOS**, use the universal DMG or ZIP for Apple silicon and Intel. The release page tracks published builds. Rust releases include a `-rust.sha256` checksum file matching the version and platform.
 
 Community reuses local Codex, Claude Code, Kimi Code, and Antigravity CLIs. Installers ship without these tools. When you add, connect, or run a missing agent, Community downloads the official runtime for your platform, verifies its digest and version, and stores it in the Community profile. The first download needs internet access and additional disk space. You can use other agents without installing Codex. Explicit CLI overrides and Codex updates installed through Community still take precedence.
 
@@ -76,21 +78,19 @@ Manage supported agents in **Settings → General → Providers**. Switch an age
 
 Switching between Gemini and Claude inside the Antigravity group keeps the same Antigravity session. Choosing the separate Claude Code provider starts a handoff. Quotas follow the groups reported by Antigravity.
 
-**Switch agents in the same chat** from the model picker once the current turn and queue finish. Preview as many agents as you like. Only sending a message starts the transfer to the selected agent. A small progress bar appears while Community prepares the receiving session. Switching back before sending keeps the original session. The chat stays in the project and is archived under its original agent.
+**Switch agents in the same chat.** Once the current turn and queue finish, pick another agent’s model at the lower right. Local sync starts after about 250 ms. Pressing Enter immediately joins that same operation. The chat keeps its sidebar entry, project, draft and archive category.
 
-**Continuing a Codex chat.** In a chat or branch that started in Codex, sending to Claude Code, Kimi Code or Antigravity CLI creates an independent native session. Community imports user questions and final answers in order up to the branch point, then sends the new message separately. Steering text stays with its user turn. Attachments, tool calls, logs and private reasoning are excluded. Missing questions or replies, text over 8 MiB or incompatible formats stop the import without switching to a prompt. The model’s context limits still apply.
+- **Fork** creates a native session the first time an agent takes over. For example, switching from Codex to Kimi Code imports the completed exchanges in order.
+- **Pull** reuses that agent’s existing session ID on return. If Kimi Code completed two turns, switching back adds just those two exchanges to the original Codex thread. An up-to-date session receives no duplicate writes.
+- **Send** submits only your new input and selected attachments. Switching makes no model request and adds no handoff prompt. Later requests use the receiving agent’s context and are subject to its context and billing limits.
 
-Claude Code receives a new project JSONL file. For Kimi Code and Antigravity, ACP creates an empty session. Community adds native wire records or SQLite steps and verifies each message through a fresh CLI process. Antigravity CLI uses a separate store from the desktop app. Only new CLI sessions receive imported text. Native formats may change across versions. Follow-ups reuse the verified session. Intervening work in another agent, a workspace change or a divergence creates a fresh copy. Copies remain with the destination, including possible incomplete imports after a failure.
+All directions use local formats. Claude Code uses linked JSONL records, Kimi Code uses wire records, and Antigravity CLI uses SQLite steps. The local Codex app-server writes user and assistant items with `thread/inject_items` and maintains the thread’s files and index. Community displays the exchanges in order. Codex’s own history view may omit separate bubbles for imported items.
 
-**Switching to Codex.** Community uses the Codex app-server's experimental `thread/inject_items` method to add prior questions and final answers to a separate receiving thread. The new message contains only your current input. Imported context persists in Codex but does not appear as separate chat bubbles. Follow-ups reuse the verified thread. After working in another agent, only new exchanges are imported. If the import fails, sending stops. Existing messages from older versions stay unchanged.
+The transfer includes user text, steering text and final answers. It excludes attachment contents, tool logs, private reasoning and permissions. Agents work against the same project files. Incomplete exchanges, transfers above 8 MiB, changed workspaces or detected accounts, divergent history and unsupported formats pause the operation. Check the original chat before retrying. Avoid concurrent writes from multiple clients.
 
-**Other transfers.** When neither the original nor the receiving agent is Codex, Community still sends excerpts in the prompt. It prioritizes steering messages, instructions and corrections detected by local rules, referenced lists, and recent failure and edit counts. Recent exchanges fill the remaining space. Mention “turn 12” to include that exchange from this branch. If essential context exceeds the limit, the send stops. Detection is heuristic. Restate critical constraints and check the runtime’s actual permissions before relying on read-only behavior.
+**Manual branches.** Choose **Continue in new chat from here**, use the chat menu or type `/continue` to create a separate sidebar entry. It references the selected prefix and keeps later work independent. The return arrow under a branch reply quotes it in the parent draft for you to review and send.
 
-After switching agents, the first return to the original agent starts a separate session. Community resumes verified sessions owned by this branch and supplies recent changes. Activity in other clients stays separate. Deleted or rewritten source records can leave gaps that Community cannot restore. Shared excerpts can appear in the receiving agent’s native history.
-
-**Fork.** Choose **Continue in new chat from here** under a completed reply, or branch from the end using the chat menu or `/continue`. The branch references the conversation through the selected turn. Ordinary branches share the current files and never roll them back. Use the return arrow under a new branch reply to quote it in the parent chat’s draft. Edit and send it when ready.
-
-**Storage and rollback.** The app profile’s `conversation-links-v2` directory stores session references, working directories, range fingerprints and delivery status. It holds no transcript. The previous `community.handoffs` mapping is retained. If delivery is uncertain, verify the receiving session and files before retrying. Before downgrading, finish active work, quit and back up this directory and `renderer-prefs.json`. Older versions cannot reconstruct new branches. Avoid continuing these chats through stale mappings. To restore, quit, reinstall a version supporting the new index and restore the matching backup to the same profile. Rollback cannot undo file edits or retract shared context.
+**Storage and rollback.** The profile’s `conversation-links-v2` holds references, working directories, cursors and fingerprints. Community retains the old `community.handoffs` mapping. Sync appends records to native histories. Older builds cannot fully reconstruct new links. Before trying the new flow, quit both clients and back up the index and corresponding native histories together. See [backup and rollback](docs/native.md#数据和回退).
 
 - **Conversations** support streaming Markdown, attachments, queued messages, and live tool activity. The available models, reasoning controls, and approval flows depend on the agent.
 - **Workspace panels** bring files, changes, review, the terminal, browser, and side chat into the same window. The embedded browser supports navigation with a subset of the original client's controls.
@@ -99,9 +99,9 @@ After switching agents, the first return to the original agent starts a separate
 
 ### Desktop and agent updates
 
-The installed Windows app checks GitHub Releases at startup, every five minutes while running, and on focus if at least a minute has passed since the last check. Click the update count next to your avatar or open **Updates** in the profile menu. Each row shows the installed and available versions. **Check for updates** refreshes the app and agents together.
+The installed Windows app checks GitHub Releases for stable native packages at startup, every five minutes while running, and on focus if at least a minute has passed since the last check. Click the update count next to your avatar or open **Updates** in the profile menu. Each row shows the installed and available versions. **Check for updates** refreshes the app and agents together.
 
-Click **Update** in the **Desktop app** row to download and verify the installer. The app restarts automatically to install it. If an agent starts a task during the download, click **Restart to update** after the task finishes. Replace Windows portable builds manually.
+Click **Update** in the **Desktop app** row to download and verify the installer. The app restarts automatically to install it. If an agent starts a task during the download, click **Restart to update** after the task finishes. Replace Windows portable builds manually. On macOS the app opens a verified DMG for manual installation.
 
 When a blue dot and update count appear next to your avatar, click the count to see which agents have updates. You can also open **Provider** from your profile menu. A blue arrow marks an update and a green dot indicates a signed-in account. Providers with in-app update checks show version information, the last check time and a refresh button. Use the official CLI to update Antigravity.
 
@@ -116,18 +116,20 @@ Quit the app, including its tray or menu bar icon. The uninstallers preserve Com
 | Installation | How to remove it |
 | --- | --- |
 | Windows installer | Open **Uninstall ChatGPT Desktop Community** from Start or use Windows Settings. The standalone helper opens the registered uninstaller. |
-| Windows portable | Move personal files out of the extracted folder first. Run **Uninstall ChatGPT Desktop Community Portable.exe** beside it and check the path. The entire folder goes to the Recycle Bin. On removable drives, remove it manually. |
+| Windows portable | Run **Uninstall ChatGPT Desktop Community Portable.exe** beside the extracted program folder. Confirm the path to move only the executable to the Recycle Bin. Other files stay in place. Remove copies on removable drives manually. |
 | macOS | Open **Uninstall ChatGPT Desktop Community** from the DMG or standalone uninstaller ZIP. Confirm the application to move to the Trash. |
 
 For older packages without a helper, use Windows Settings for an installed copy, remove the extracted portable folder after checking its contents, or move the Mac app to the Trash.
 
 ## Build from source
 
-Use Node.js 22 as in [CI](.github/workflows/validate.yml), npm, and a local Codex CLI for development. `CODEX_CLI_PATH` can override the local executable. Development preferences live under `ChatGPT Desktop Community Dev`, separate from the installed app’s `ChatGPT Desktop Community` profile. Both can access the same agent history.
+Install Node.js 22, npm, Git and Rust 1.101.0. Windows requires the Visual Studio C++ desktop tools and the Windows SDK. macOS requires Xcode and its Metal toolchain. Set `CODEX_CLI_PATH` to override the local Codex executable. Development preferences live under `ChatGPT Desktop Community Dev`, separate from the installed app’s `ChatGPT Desktop Community` profile. Both can access the same agent history.
 
 ```sh
 npm ci
+rustup toolchain install 1.101.0 --profile minimal --component clippy
 npm test
+npm run test:native -- --target=win32-x64
 npm run dev -- --target=win32-x64
 ```
 
@@ -142,18 +144,20 @@ npm start -- --target=win32-x64
 <details>
 <summary>Architecture, packaging, and release checks</summary>
 
-Electron hosts the desktop shell. React renders the workspace. The [store](renderer/src/store.js) composes state from [feature modules](modules/). Each module shares its behavior across Windows and macOS. Host-specific code stays inside the relevant module’s `implementations/` directory.
+Rust manages the application, local files, agent processes and updates. GPUI draws the workspace directly. An embedded QuickJS engine runs the [store](renderer/src/store.js) and shared conversation and provider logic. Node.js and esbuild prepare these resources at build time. The desktop client runs without Electron or a Node.js runtime. Browser tabs and Kimi web sign-in use the system WebView on demand. Each [feature module](modules/) keeps platform differences in its own `implementations/` directory.
 
 [build/targets.mjs](build/targets.mjs) selects the shell, shortcuts, terminal, runtime locator, host copy, CLI host, and distribution implementation. The bundle check verifies the actual inputs for each target.
 
 ```sh
 node _analysis/smoke.mjs --target=win32-x64
 npm run package -- --target=win32-x64
+node _analysis/bundle-selection-check.mjs --target=win32-x64
+npm run verify:package -- --target=win32-x64
 ```
 
-The smoke test exercises the local Codex app-server in read-only mode. Its output may contain account or thread details, so redact it before sharing. Packaging requires no agent downloads. Standalone uninstallers go under `release/<target>/uninstaller/`.
+The smoke test exercises the local Codex app-server in read-only mode. Its output may contain account or thread details, so redact it before sharing. The Windows executable is `release/win32-x64/app/chatgpt-desktop-community.exe`. The installer and portable ZIP go in `release/win32-x64/`. Packaging requires no agent downloads. Standalone uninstallers go under `release/<target>/uninstaller/`.
 
-Windows packaging uses the .NET Framework compiler. macOS packaging uses Xcode command line tools. To build locally on a Mac without a developer certificate, run `MACOS_SIGNING_MODE=adhoc npm run package -- --target=darwin-universal`. Ad hoc builds lack Apple notarization. macOS may block them. Update these builds manually.
+Windows packaging uses NSIS 3 and the .NET Framework compiler. Package verification requires 7-Zip. The universal macOS package needs [both Rust targets](docs/native.md#构建和启动). To build locally on a Mac without a developer certificate, run `MACOS_SIGNING_MODE=adhoc npm run package -- --target=darwin-universal`. Ad hoc builds lack Apple notarization. macOS may block them. Update these builds manually.
 
 The [release workflow](.github/workflows/release.yml) uses ad hoc signing only when all five Apple signing secrets are empty. With a full set, it uses Developer ID signing and notarization and checks Gatekeeper and the stapled ticket. Partial credentials or signing errors stop the release. Both modes verify signatures, hardened runtime and both architectures for the app and uninstaller.
 
@@ -165,7 +169,7 @@ Start with [AGENTS.md](AGENTS.md). Run `npm test` and build the affected targets
 
 For a performance change, compare the same machine, agent, and conversation before and after. Measure time to usable history, scrolling while a reply streams, and CPU and memory use with the window visible and hidden. Check that the reply still finishes and that switching back keeps your place.
 
-Keep credentials, private paths, and conversation content out of reports. Never share `~/.codex/auth.json`. **Full Access** allows commands, network access, and file changes. Review changes to IPC, preload code, and filesystem access carefully. Agent protocol changes can affect compatibility.
+Keep credentials, private paths, and conversation content out of reports. Never share `~/.codex/auth.json`. **Full Access** allows commands, network access, and file changes. Review changes to host messages, runtime integration and filesystem access carefully. Agent protocol changes can affect compatibility.
 
 ## License and attribution
 

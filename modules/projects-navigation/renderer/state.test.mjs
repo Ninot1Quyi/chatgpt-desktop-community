@@ -97,6 +97,25 @@ function createHarness(initial = {}, api) {
   return { get: () => state };
 }
 
+test("the Create button starts a draft with the matching extension creator", () => {
+  const drafts = [];
+  const { get } = createHarness({
+    appInfo: { home: "C:/User Data" },
+    newChatWithPrefill: (...args) => drafts.push(args),
+  });
+  for (const [tab, id, displayName] of [
+    ["plugins", "plugin-creator", "Plugin Creator"],
+    ["skills", "skill-creator", "Skill Creator"],
+  ]) {
+    get().setUi({ pluginsTab: tab });
+    get().createExtensionDraft();
+    const base = "C:/User Data/.codex/skills/.system/" + id;
+    assert.deepEqual(drafts.pop(), ["", [{
+      kind: "skill", name: id, displayName, path: base + "/SKILL.md", icon: base + "/assets/" + id + "-small.svg",
+    }]]);
+  }
+});
+
 test("archiving a different chat keeps the active selection and archiving the active one clears it", async () => {
   for (const runtime of ["kimi", "claude", "codex"]) {
     const prefix = runtime === "codex" ? "" : `${runtime}:`;

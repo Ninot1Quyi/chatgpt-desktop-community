@@ -6,11 +6,10 @@ export function messageInput(text, images, mentions) {
   return input;
 }
 
-export function externalPrompt(text, images, mentions, context) {
+export function externalPrompt(text, images, mentions) {
   const parts = [text];
   if (mentions.length) parts.push("Referenced paths:\n" + mentions.map((m) => m.path || m.name).filter(Boolean).join("\n"));
   if (images.length) parts.push("Attached local images:\n" + images.join("\n"));
-  if (context) parts.push(context);
   return parts.filter(Boolean).join("\n\n");
 }
 
@@ -36,7 +35,7 @@ export function createSteeringSlice(set, get, { api, runtimeForThread, enqueue }
     const conv = state.conversations[threadId];
     const link = state.handoffs[threadId];
     const turnId = conv?.activeTurnId;
-    const running = conv?.runRuntime || link?.hops.at(-1)?.runtime || runtimeForThread(conv?.thread, threadId);
+    const running = conv?.runRuntime || link?.active || link?.hops.at(-1)?.runtime || runtimeForThread(conv?.thread, threadId);
     if (!steerTurnId || steerTurnId !== turnId || running !== runtime || state.providers[runtime] !== "enabled"
       || state.isChatHidden(threadId)) return defer(message);
 

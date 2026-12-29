@@ -3,14 +3,15 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   TARGETS,
-  buildImplementation,
+  nativeAliases,
+  nativeDistribution,
   mainAliases,
   rendererAliases,
 } from "../build/targets.mjs";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const errors = [];
-const sourceExtensions = new Set([".js", ".jsx", ".cjs", ".mjs"]);
+const sourceExtensions = new Set([".js", ".cjs", ".mjs", ".rs"]);
 
 function walk(directory) {
   if (!fs.existsSync(directory)) return [];
@@ -39,6 +40,8 @@ const bannedSharedPatterns = [
   [/\bappInfo\.platform\b/, "appInfo.platform"],
   [/\bisWin\b/, "isWin"],
   [/\bisMac\b/, "isMac"],
+  [/\bcfg!?\((?:target_os|windows|unix)\b/, "host-specific Rust conditional"],
+  [/\bstd::os::(?:windows|unix)\b/, "host-specific system API"],
 ];
 
 for (const file of sharedSource) {
@@ -52,9 +55,23 @@ for (const file of sharedSource) {
   }
 }
 
-const compositionRoot = path.join(repoRoot, "main", "index.js");
-if (/require\(["']\.\.\/modules\//.test(fs.readFileSync(compositionRoot, "utf8"))) {
-  errors.push("main/index.js bypasses a module public entry");
+const sourceRoots = ["main", "modules", "renderer/src", "scripts", "build"];
+for (const file of sourceRoots.flatMap((dir) => walk(path.join(repoRoot, dir)))) {
+  if (file.endsWith(".jsx")) errors.push(relative(file) + ": unsupported desktop component");
+  if (!sourceExtensions.has(path.extname(file)) || file.includes(".test.")) continue;
+  const text = fs.readFileSync(file, "utf8");
+  if (/(?:from\s+|require\(|import\()["'](?:electron(?:-builder|-updater)?|vite|react(?:-dom)?|app-builder-lib)(?:\/|["'])/.test(text)) {
+    errors.push(relative(file) + ": dependency on a retired host");
+  }
+  if (relative(file).startsWith("main/") && /(?:require\(|from\s+)["']\.\.\/.*?modules\//.test(text)) {
+    errors.push(relative(file) + ": bypasses a module public entry");
+  }
+}
+const lock = JSON.parse(fs.readFileSync(path.join(repoRoot, "package-lock.json"), "utf8"));
+for (const name of Object.keys(lock.packages)) {
+  if (/node_modules\/(?:electron(?:-builder|-updater)?|react(?:-dom)?|vite|app-builder-lib)$/.test(name)) {
+    errors.push("Retired desktop dependency: " + name);
+  }
 }
 
 const requiredModules = [
@@ -85,7 +102,10 @@ for (const target of Object.values(TARGETS)) {
   for (const entry of Object.values(mainAliases(target))) {
     if (!fs.existsSync(entry)) errors.push(`${target.id}: missing ${entry}`);
   }
-  const distribution = buildImplementation(target, "distribution");
+  for (const entry of Object.values(nativeAliases(target))) {
+    if (!fs.existsSync(entry)) errors.push(`${target.id}: missing ${entry}`);
+  }
+  const distribution = nativeDistribution(target);
   if (!fs.existsSync(distribution)) {
     errors.push(`${target.id}: missing distribution implementation`);
   }
@@ -103,7 +123,8 @@ const userVisibleNoma = [
 ].filter((file, index, all) => all.indexOf(file) === index)
   .filter((file) => {
     const allowed = relative(file);
-    return allowed !== "modules/preferences/renderer/state.js" &&
+    return allowed !== "modules/preferences/native/mod.rs" &&
+      allowed !== "modules/preferences/renderer/state.js" &&
       !/^modules\/preferences\/main\/.*\.test\.cjs$/.test(allowed) &&
       !/^modules\/desktop-shell\/implementations\/[^/]+\/main\.cjs$/.test(allowed);
   })

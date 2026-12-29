@@ -6,13 +6,15 @@
 
 [English](README.md) · **简体中文** · [下载安装](https://github.com/Ninot1Quyi/chatgpt-desktop-community/releases/latest) · [从源码运行](#从源码运行)
 
+`test-rust` 的开发、构建、启动和打包命令都使用 Rust 与 GPUI。要体验这个分支，请[从源码运行](#从源码运行)。[原生客户端指南](docs/native.md)包含 Agent 配色切换实录、窗口操作和[旧版回退步骤](docs/rust-migration.md)。
+
 在 Windows 和 macOS 上，用一个窗口管理 **Codex、Claude Code、Kimi Code 和 Antigravity**。每个 Agent 保留自己的账号、模型和会话。哪些项目常驻侧栏，哪些对话留到以后再看，由你决定。
 
 **Light 是这个项目的首要设计原则。** 我们保留原版 ChatGPT Desktop 的布局和交互，重点优化启动、长对话和空闲时的资源占用。打开应用能尽快接着上次的对话，长回复生成时可以往回翻，窗口隐藏后让暂时用不到的界面任务停下来。
 
-![Atlas 项目下的独立对话，行首图标显示最近使用的 Agent](docs/screenshots/workspace-zh.png)
+![Atlas 项目下的独立对话，行首图标显示最近使用的 Agent](docs/screenshots/native-workspace-zh.png)
 
-*本文介绍 `main` 分支，截图使用示例数据。按 Agent 管理归档、月度用量图和独立卸载工具均在 [v0.2.1](https://github.com/Ninot1Quyi/chatgpt-desktop-community/releases/tag/v0.2.1) 之后加入。*
+*本文介绍 `test-rust` 分支，截图使用示例数据。按 Agent 管理归档、月度用量图和独立卸载工具均在 [v0.2.1](https://github.com/Ninot1Quyi/chatgpt-desktop-community/releases/tag/v0.2.1) 之后加入。*
 
 ## 我们怎样理解 Light
 
@@ -64,7 +66,7 @@
 
 ## 开始使用
 
-从[发行页](https://github.com/Ninot1Quyi/chatgpt-desktop-community/releases/latest)下载对应版本。**Windows x64** 可以使用安装程序或解压便携版 ZIP。**macOS** 通用版提供 DMG 和 ZIP，支持 Apple 芯片与 Intel 处理器。
+从[发行页](https://github.com/Ninot1Quyi/chatgpt-desktop-community/releases/latest)下载对应版本。**Windows x64** 可以使用安装程序或解压便携版 ZIP。**macOS** 通用版提供 DMG 和 ZIP，支持 Apple 芯片与 Intel 处理器。 发行页展示已发布的版本。原生版的发布附件中会有同版本、同平台的 `-rust.sha256` 校验文件。
 
 社区版优先复用本机的 Codex、Claude Code、Kimi Code 和 Antigravity CLI。安装包不附带这些工具。添加、连接或使用缺失的 Agent 时，社区版才会下载对应平台的官方运行时，校验摘要和版本后保存到社区版的用户数据目录。首次下载需要联网和额外磁盘空间。如果只用其他 Agent，可以跳过 Codex。已有的自定义 CLI 路径和在社区版里手动安装的 Codex 更新仍然有效。
 
@@ -76,21 +78,19 @@
 
 在 Antigravity 分组里切换 Gemini 和 Claude 会沿用同一个 Antigravity 会话。选择独立的 Claude Code 才会触发跨 Agent 接续。额度按 Antigravity 返回的模型组显示。
 
-**在同一条对话里切换 Agent。** 当前回复和排队消息处理完后，可以在模型选择器里反复预览不同 Agent。发出消息时才会向最终选中的 Agent 交接上下文，准备会话期间会显示一条进度条。发送前切回原 Agent 会沿用原会话。对话留在原项目，归档仍按原 Agent 分类。
+**在同一条对话里切换 Agent。** 当前回复和排队消息结束后，在右下角选择另一位 Agent 的模型。停留约 250 毫秒就会开始本地同步，立即按 Enter 也只同步一次。侧栏继续显示原来的对话，项目、草稿和归档归属不变。
 
-**从 Codex 接续。** 在起始于 Codex 的对话或分支中，切到 Claude Code、Kimi Code 或 Antigravity CLI 并发送时，社区版会为目标 Agent 创建独立的原生会话。它按顺序保存分叉点以内的用户提问和最终回复，当前消息单独发送。运行中追加的文字合并到该轮提问。附件、工具调用、日志和内部推理不会导入。缺少提问或最终回复、文本超过 8 MiB 或目标格式校验失败时会停止导入，不会自动改用提示词。模型自身的上下文限制仍然有效。
+- **Fork** 在目标 Agent 第一次接手时建立它自己的本地会话。比如从 Codex 切到 Kimi Code，会按原顺序写入已经完成的问答。
+- **Pull** 在切回时复用这个 Agent 已有的会话 ID。比如 Kimi Code 新完成两轮，切回 Codex 就只给原来的 Codex 会话补这两轮。没有新进展时显示“已是最新”，不重复写入。
+- **发送** 仅提交你本次输入的消息和主动选择的附件。切换本身不发起模型请求，历史不会拼入新提示词。后续发送时，目标 Agent 会使用同步后的上下文，仍受其上下文窗口和计费规则限制。
 
-Claude Code 使用项目目录下的新 JSONL 文件。Kimi Code 和 Antigravity 通过 ACP 创建空会话，分别写入原生 wire 记录和 SQLite 步骤，再由新 CLI 进程逐条回读。Antigravity CLI 和桌面版各有独立的会话目录。这里仅写入 CLI 新建的会话。原生格式可能随版本变化。连续追问复用已校验的会话，切到其他 Agent 产生新进展再切回、工作区变化或检测到分叉时会新建副本。接收方的历史可独立保留，失败也可能留下未完成的副本。
+四个 Agent 之间都使用本地格式转换。Claude Code 沿 JSONL 的父子链追加消息，Kimi Code 使用 wire 记录，Antigravity CLI 使用 SQLite 步骤。Codex 通过本机 app-server 的 `thread/inject_items` 在原线程写入用户和助手消息，维护自己的文件和索引。社区版会按时间显示各段问答，Codex 自己的原生历史视图可能不会为补入的上下文逐条显示气泡。
 
-**切到 Codex。** 社区版通过 Codex app-server 的实验接口 `thread/inject_items`，把之前的提问和最终回复作为上下文导入独立的接续会话。新消息只包含本次输入。导入的历史保存在 Codex 中，原版界面不会为它逐条显示气泡。连续追问复用校验通过的同一会话。中途切到其他 Agent 再回来，只补充新增问答。导入失败时停止发送，旧版本已写入的消息保持原样。
+同步内容包括用户提问、同一轮里追加的文字和最终回复。附件内容、工具日志、内部推理和权限不随之转移。所有 Agent 继续使用当前工作区，磁盘文件无需在会话之间复制。遇到问答不完整、单次同步超过 8 MiB、工作区或可识别账号改变、目标历史另有改动或格式不兼容时，应用会暂停并提示原因。请先核对原会话，避免直接在多个客户端同时编辑。
 
-**其他方向的交接。** 当对话起始 Agent 和接收方都不是 Codex 时，社区版仍通过提示词传递节选。运行中追加的指令、通过本地规则识别的要求和纠正、引用的编号列表、近期失败与改动计数优先进入交接，剩余空间按时间补充问答节选。可以在请求中写「回看第 12 轮」来引用当前分支中的一轮原文。必要资料超出上限时会停止发送。识别规则不能保证理解所有自然语言约束，请明确重申关键限制。计划模式也不等于操作系统级的只读隔离。
+**手动分支。** 只有明确选择“从这里继续新对话”、顶部菜单的分支操作或 `/continue` 才会创建另一条可见对话。该分支引用截止点之前的记录，独立保存后续进展。分支回复下的返回按钮可以把一条回复引用到原对话草稿，是否发送由你决定。
 
-跨 Agent 后，首次切回原 Agent 会另建接续会话，原来的记录保持不动。之后只复用属于当前分支且校验一致的接续会话，补充新的进展。原客户端单独追加的消息不会自动混入。原始记录被删除或改写后，相关区间可能无法恢复。共享节选可能保存在接收方的原生历史中。
-
-**Fork 分支。** 在已完成的回复下选择「从这里继续新对话」，或在顶部菜单和输入框的 `/continue` 中从末尾分叉。分支只引用截止点及之前的对话。普通分支共用当前磁盘文件，不会回滚代码。分支新回复下的返回按钮会把该条回复作为引用放入来源对话的草稿，你可以编辑后再发送。
-
-**保存与回退。** 社区版在当前应用数据目录的 `conversation-links-v2` 中保存原生会话引用、工作目录、范围校验和交付状态，不另存完整会话。旧版 `community.handoffs` 映射保留。发送结果不明时先核对接收方和工作区，应用不会自动重发。降级前请停止新任务、退出应用、备份该目录和 `renderer-prefs.json`。旧版无法还原新分支，请勿用旧映射继续这些对话。恢复时退出应用，换回支持新索引的版本，使用同一配置目录和对应备份。回退不会撤销已完成的文件修改或已发送的内容。
+**数据与回退。** `conversation-links-v2` 保存会话引用、工作目录、进度和校验信息。旧版 `community.handoffs` 映射保留。同步会追加到各 Agent 的本地记录，旧版本不能完整重建新的关联。试用前请先退出两版客户端并备份对应的历史和索引，详见[数据和回退](docs/native.md#数据和回退)。
 
 - **对话**支持流式 Markdown、附件、消息排队和工具执行进度。可用模型、推理强度和审批能力取决于所选 Agent。
 - **工作区**可以查看文件和变更、审查代码、使用终端、浏览器和侧边对话。内置浏览器支持页面导航，部分原版浏览器控制功能尚未覆盖。
@@ -99,9 +99,9 @@ Claude Code 使用项目目录下的新 JSONL 文件。Kimi Code 和 Antigravity
 
 ### 桌面应用和 Agent 更新
 
-Windows 安装版会在启动后、距上次检查至少一分钟且切回窗口时，以及运行期间每五分钟检查一次 GitHub 正式版。发现新版后，点击左下角头像旁的更新数量，或打开头像菜单中的「更新」。列表会分别显示桌面应用和各个 Agent 的版本，点击「检查更新」可一起刷新。
+Windows 安装版会在启动后、距上次检查至少一分钟且切回窗口时，以及运行期间每五分钟检查一次带有原生版校验文件的 GitHub 正式版。发现新版后，点击左下角头像旁的更新数量，或打开头像菜单中的「更新」。列表会分别显示桌面应用和各个 Agent 的版本，点击「检查更新」可一起刷新。
 
-点击「桌面应用」一行的「更新」后，应用会下载安装包，校验通过后自动重启并安装。如果下载期间有 Agent 任务开始运行，请在任务结束后点击「重启并更新」。Windows 便携版仍需手动下载和替换。
+点击「桌面应用」一行的「更新」后，应用会下载安装包，校验通过后自动重启并安装。如果下载期间有 Agent 任务开始运行，请在任务结束后点击「重启并更新」。Windows 便携版仍需手动下载和替换。 macOS 版会打开已校验的 DMG，由你完成替换。
 
 左下角头像旁出现蓝点和更新数量时，点数量即可查看可更新的 Agent。也可以从头像菜单打开「供应商」。蓝色上箭头表示有更新，绿点表示已登录。支持应用内检查的页签显示版本信息和检查时间。Antigravity CLI 请通过官方工具更新。
 
@@ -116,18 +116,20 @@ Windows 原生版 Kimi Code 直接下载官方可执行文件，核对 SHA-256 �
 | 安装方式 | 卸载方法 |
 | --- | --- |
 | Windows 安装版 | 从开始菜单打开 **Uninstall ChatGPT Desktop Community**，或在 Windows 设置中卸载。独立卸载工具也能打开已注册的卸载程序。 |
-| Windows 便携版 | 先移出解压目录中的个人文件。运行该目录旁的 **Uninstall ChatGPT Desktop Community Portable.exe** 并核对路径。整个便携目录将移入回收站。使用移动存储设备时请手动移除目录。 |
+| Windows 便携版 | 解压后，运行主程序文件夹旁的 **Uninstall ChatGPT Desktop Community Portable.exe** 并核对路径。工具只把主程序移到回收站，保留同目录下的其他文件。移动存储设备上的程序请手动移除。 |
 | macOS | 打开 DMG 或独立卸载工具 ZIP 中的 **Uninstall ChatGPT Desktop Community**，确认要移入废纸篓的应用。 |
 
 如果旧版安装包没有附带卸载工具，Windows 安装版可从系统设置卸载，便携版可在核对目录内容后手动移除，Mac 版可将应用移入废纸篓。
 
 ## 从源码运行
 
-建议使用与 [CI](.github/workflows/validate.yml) 一致的 Node.js 22、npm 和本机 Codex CLI。开发时可用 `CODEX_CLI_PATH` 指定本机可执行文件。开发版使用 `ChatGPT Desktop Community Dev` 保存偏好，与安装版的 `ChatGPT Desktop Community` 分开。两者仍可访问同一份 Agent 历史记录。
+准备 Node.js 22、npm、Git 和 Rust 1.101.0。Windows 需要 Visual Studio C++ 桌面开发工具和 Windows SDK，macOS 需要 Xcode 和 Metal 工具。可用 `CODEX_CLI_PATH` 指定本机 Codex。开发版使用 `ChatGPT Desktop Community Dev` 保存偏好，与安装版的 `ChatGPT Desktop Community` 分开。两者仍可访问同一份 Agent 历史记录。
 
 ```sh
 npm ci
+rustup toolchain install 1.101.0 --profile minimal --component clippy
 npm test
+npm run test:native -- --target=win32-x64
 npm run dev -- --target=win32-x64
 ```
 
@@ -142,18 +144,20 @@ npm start -- --target=win32-x64
 <details>
 <summary>架构、打包和正式发布检查</summary>
 
-应用使用 Electron 承载桌面窗口，React 渲染工作区。[根状态管理](renderer/src/store.js)组合各个[功能模块](modules/)的状态。Windows 与 macOS 共用业务逻辑，确有平台差异的代码放在对应模块的 `implementations/` 目录中。
+Rust 管理应用生命周期、本机文件、Agent 进程和更新，GPUI 直接绘制工作区。[根状态管理](renderer/src/store.js)与部分会话和 Agent 协议代码在进程内的 QuickJS 执行。构建阶段用 Node.js 和 esbuild 打包这些代码与静态资源，桌面程序不需要运行 Electron 或 Node.js。浏览器标签和 Kimi 网页登录按需使用系统 WebView。各平台的差异保留在对应[功能模块](modules/)的 `implementations/` 目录中。
 
 [build/targets.mjs](build/targets.mjs) 统一选择窗口、快捷键、终端、运行时定位、平台文案、命令行工具和分发实现。构建检查会核对每个目标实际打入的模块。
 
 ```sh
 node _analysis/smoke.mjs --target=win32-x64
 npm run package -- --target=win32-x64
+node _analysis/bundle-selection-check.mjs --target=win32-x64
+npm run verify:package -- --target=win32-x64
 ```
 
-冒烟测试以只读方式访问本机 Codex app-server，输出中可能包含账户或会话信息，分享前请先脱敏。打包无需下载 Agent。独立卸载工具输出到 `release/<target>/uninstaller/`。
+冒烟测试以只读方式访问本机 Codex app-server，输出中可能包含账户或会话信息，分享前请先脱敏。Windows 主程序在 `release/win32-x64/app/chatgpt-desktop-community.exe`，安装包和便携 ZIP 在它的上一级目录。打包无需下载 Agent。独立卸载工具输出到 `release/<target>/uninstaller/`。
 
-Windows 打包使用 .NET Framework 编译器，macOS 使用 Xcode 命令行工具。在没有开发者证书的 Mac 上，可运行 `MACOS_SIGNING_MODE=adhoc npm run package -- --target=darwin-universal`。临时签名版未经 Apple 公证，macOS 可能阻止打开，请手动更新。
+Windows 打包使用 NSIS 3 和 .NET Framework 编译器，校验安装包需要 7-Zip。macOS 通用包需要[两个 Rust 编译目标](docs/native.md#构建和启动)。在没有开发者证书的 Mac 上，可运行 `MACOS_SIGNING_MODE=adhoc npm run package -- --target=darwin-universal`。临时签名版未经 Apple 公证，macOS 可能阻止打开，请手动更新。
 
 [发布流水线](.github/workflows/release.yml)仅在五项 Apple 签名凭据全部留空时使用临时签名。配置完整时使用 Developer ID 签名和 Apple 公证，并检查 Gatekeeper 及公证票据。凭据不完整或签名失败会中止发布。两种模式都会验证应用和卸载工具的签名、强化运行时和双架构支持。
 
@@ -165,7 +169,7 @@ Windows 打包使用 .NET Framework 编译器，macOS 使用 Xcode 命令行工�
 
 如果改动涉及性能，建议在同一台机器、同一个 Agent、同一段对话上做前后对比。记录启动到历史列表可用的时间、流式回复期间的滚动表现，以及窗口可见和隐藏时的 CPU 与内存占用。还要确认回复能正常完成，切回来时仍能找到刚才读到的位置。
 
-请勿在问题报告中暴露凭据、本地路径或私人会话。切勿分享 `~/.codex/auth.json`。**完全访问权限**允许执行命令、访问网络和修改文件。修改 IPC、预加载脚本或文件访问逻辑时，请仔细检查权限边界。各 Agent 的协议变化也可能影响兼容性。
+请勿在问题报告中暴露凭据、本地路径或私人会话。切勿分享 `~/.codex/auth.json`。**完全访问权限**允许执行命令、访问网络和修改文件。修改进程内消息、运行时桥接或文件访问逻辑时，请仔细检查权限边界。各 Agent 的协议变化也可能影响兼容性。
 
 ## 许可与致谢
 

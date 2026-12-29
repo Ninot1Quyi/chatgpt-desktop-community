@@ -1,6 +1,6 @@
 export const WORK_ITEM_TYPES = new Set([
   "commandExecution", "mcpToolCall", "dynamicToolCall",
-  "webSearch", "sleep", "hookPrompt",
+  "webSearch", "sleep",
   "fileChange", "collabAgentToolCall", "subAgentActivity",
 ]);
 

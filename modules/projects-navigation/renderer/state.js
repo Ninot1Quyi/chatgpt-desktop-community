@@ -16,6 +16,20 @@ export function createProjectsNavigationState(set, get, api) {
     _navigating: false,
     gs: {},
 
+    createExtensionDraft() {
+      const { ui, appInfo, newChatWithPrefill } = get();
+      const skills = ui.pluginsTab === "skills";
+      const name = skills ? "skill-creator" : "plugin-creator";
+      const folder = `${appInfo?.home || ""}/.codex/skills/.system/${name}`;
+      newChatWithPrefill("", [{
+        kind: "skill",
+        name,
+        displayName: skills ? "Skill Creator" : "Plugin Creator",
+        path: `${folder}/SKILL.md`,
+        icon: `${folder}/assets/${name}-small.svg`,
+      }]);
+    },
+
     workspaceId(row) {
       return workspaceIdFor(get(), row);
     },

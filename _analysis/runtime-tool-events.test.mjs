@@ -1,13 +1,8 @@
 import assert from "node:assert/strict";
-import fs from "node:fs";
+import { rust, turnView } from "./native-test.mjs";
 import test from "node:test";
 
-const storeSource = fs.readFileSync(new URL("../renderer/src/store.js", import.meta.url), "utf8");
-const itemsSource = fs.readFileSync(new URL("../modules/conversations/renderer/items.jsx", import.meta.url), "utf8");
-const conversationSource = fs.readFileSync(
-  new URL("../modules/conversations/renderer/Conversation.jsx", import.meta.url),
-  "utf8",
-);
+const storeSource = rust("renderer/src/store.js");
 
 test("dynamic tool requests fail explicitly with the app-server response shape", () => {
   assert.match(storeSource, /case "item\/tool\/call": \{/);
@@ -23,35 +18,34 @@ test("MCP progress notifications update the existing live tool item", () => {
   assert.match(storeSource, /status: it\.status \|\| "inProgress",/);
 });
 
-test("dynamic tool rows expose protocol input and output fields", () => {
-  assert.match(itemsSource, /Namespace: \{item\.namespace\}/);
-  assert.match(itemsSource, /item\.progressMessage/);
-  assert.match(itemsSource, /Array\.isArray\(item\.contentItems\)/);
-  assert.match(itemsSource, /contentItem\?\.type === "inputText"/);
-  assert.match(itemsSource, /item\.status === "failed" \|\| item\.success === false/);
+test("dynamic tool rows expose namespace, protocol input, text output and failure", () => {
+  const item = { type: "dynamicToolCall", namespace: "workspace", tool: "build", success: false,
+    arguments: { target: "all" }, contentItems: [{ type: "inputText", text: "failed" }] };
+  const row = turnView([item]).items[0];
+  assert.ok(row.failed);
+  assert.match(row.label, /workspace.*build/);
+  assert.match(row.command, /all/);
+  assert.equal(row.output, "failed");
+  const running = { ...item, status: "inProgress", progressMessage: "Compiling" };
+  assert.equal(turnView([running], { streaming: true }).items[0].label, "Compiling");
 });
 
-test("reasoning remains opt-in while Kimi can stream thought text when expanded", () => {
-  assert.match(itemsSource, /if \(item\.type === "reasoning" && !showReasoning\) return null;/);
-  assert.match(conversationSource, /const text = itemText\(item, showReasoning\);/);
-  assert.match(
-    conversationSource,
-    /case "reasoning":[\s\S]*?return showReasoning[\s\S]*?: "";/,
-  );
-  assert.match(itemsSource, /case "reasoning": return <Reasoning item=\{item\} streaming=\{streaming\} \/>/);
-  assert.match(itemsSource, /<AgentMessage item=\{item\} streaming=\{streaming\} showThinking=\{showReasoning\} \/>/);
-  assert.match(itemsSource, /aria-expanded=\{open\}/);
-  assert.match(itemsSource, /onClick=\{\(\) => setOpen\(!open\)\}/);
-  assert.match(itemsSource, /\{open && text && \(/);
-  assert.doesNotMatch(itemsSource, /onClick=\{\(\) => !streaming && setOpen/);
-  assert.doesNotMatch(itemsSource, /\{open && !streaming && text && \(/);
+test("reasoning remains opt-in and Kimi can stream text while expanded", () => {
+  const items = [{ type: "reasoning", content: ["sample"] }];
+  assert.deepEqual(turnView(items, { streaming: true }).items, []);
+  const thought = turnView(items, { runtime: "kimi", streaming: true }).items[0];
+  assert.equal(thought.text, "sample");
+  assert.equal(thought.live, true);
   assert.match(storeSource, /content\[0\] = \(content\[0\] \|\| ""\) \+ delta;/);
 });
 
-test("hook prompts render as right-aligned user-style feedback bubbles", () => {
-  assert.match(itemsSource, /case "hookPrompt": return <HookPrompt item=\{item\} \/>/);
-  assert.match(itemsSource, /function HookPrompt\(\{ item \}\) \{/);
-  assert.match(itemsSource, /max-w-\[77%\] rounded-\[1\.25rem\] bg-\(--bubble-user\)/);
-  assert.match(itemsSource, />Hook feedback<\/div>/);
-  assert.match(itemsSource, /function hookPromptText\(item\) \{/);
+test("hook feedback remains a distinct right-aligned bubble between tool groups", () => {
+  const search = { type: "webSearch", query: "sample" };
+  const hook = { type: "hookPrompt", fragments: ["part 1", { text: "part 2" }] };
+  const result = turnView([search, hook, search]);
+  assert.deepEqual(result.items.map((row) => row.type), ["work", "hookPrompt", "work"]);
+  assert.equal(result.items[1].text, "part 1\npart 2");
+  const source = rust("modules/conversations/native/activity.rs");
+  assert.ok(source.includes('"userMessage" | "hookPrompt" => group = group.child(self.user_item'));
+  assert.ok(source.includes('self.t("Hook feedback")'));
 });

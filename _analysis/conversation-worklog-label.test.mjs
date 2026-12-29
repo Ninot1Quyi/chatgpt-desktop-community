@@ -1,41 +1,23 @@
 import assert from "node:assert/strict";
-import fs from "node:fs";
 import test from "node:test";
+import { rust, turnView } from "./native-test.mjs";
 
-const conversationSource = fs.readFileSync(
-  new URL("../modules/conversations/renderer/Conversation.jsx", import.meta.url),
-  "utf8",
-);
-
-test("worklog labels prefer semantic tool names over generic tool counts", () => {
-  assert.match(
-    conversationSource,
-    /sources\.size === 1 \? toolActivityLabel\(toolItems\[0\]\) : "Used tools"/,
-  );
-  assert.doesNotMatch(conversationSource, /called \$\{tools\} tool/);
+test("worklog groups use the tool source and keep per-call details", () => {
+  const first = { type: "mcpToolCall", server: "file_search", tool: "query" };
+  const grouped = turnView([first, { ...first, tool: "status" }]).items[0];
+  assert.equal(grouped.label, "Used File Search");
+  assert.equal(grouped.entries.length, 2);
+  const mixed = turnView([first, { ...first, server: "other" }]).items[0];
+  assert.equal(mixed.label, "Used tools");
 });
 
-test("completed historical turns compact transient work without losing the final answer", () => {
-  assert.match(
-    conversationSource,
-    /compactHistorical = !streaming && !latest && turn\.status === "completed"/,
-  );
-  assert.match(
-    conversationSource,
-    /item\.type === "agentMessage" && index !== lastAgent/,
-  );
+test("namespaced dynamic tools do not impersonate native shell actions", () => {
+  const row = turnView([{ type: "dynamicToolCall", namespace: "external", tool: "exec_command", arguments: { cmd: "pwd" } }]).items[0];
+  assert.ok(!row.label.includes("Ran command"));
+  assert.equal(row.icon, "IconMcpSource");
 });
 
-test("internal dynamic tools do not render as visible command activity", () => {
-  assert.match(
-    conversationSource,
-    /function isCommandAction\(it\) \{\s*return it\.type === "commandExecution";\s*\}/,
-  );
-});
-
-test("collapsed worklog activity headers use the same foreground as the official client", () => {
-  assert.match(
-    conversationSource,
-    /data-activity-icon=\{activityKind\}[\s\S]*?"text-\(--fg\)",[\s\S]*?onClick=\{\(\) => setOpen\(!open\)\}/,
-  );
+test("collapsed work activity headers use the regular text color", () => {
+  const source = rust("modules/conversations/native/activity.rs");
+  assert.match(source, /let label_row = row\(\)[\s\S]*?text_color\(c.fg\)/);
 });

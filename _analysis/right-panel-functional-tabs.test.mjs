@@ -6,30 +6,12 @@ import {
   iconTokenFor,
 } from "../modules/workspace-panels/renderer/panel/fileIconMap.js";
 
-const filesSource = readFileSync(
-  new URL("../modules/workspace-panels/renderer/panel/FilesTab.jsx", import.meta.url),
-  "utf8",
-);
-const reviewSource = readFileSync(
-  new URL("../modules/workspace-panels/renderer/panel/ReviewTab.jsx", import.meta.url),
-  "utf8",
-);
-const sideChatSource = readFileSync(
-  new URL("../modules/workspace-panels/renderer/panel/SideChatTab.jsx", import.meta.url),
-  "utf8",
-);
-
-test("Files panel keeps real file IO, Unicode-safe save, and cross-platform save hint", () => {
-  assert.match(filesSource, /api\.rpc\("fs\/readDirectory", \{ path \}\)/);
-  assert.match(filesSource, /api\.rpc\("fs\/readFile", \{ path \}\)/);
-  assert.match(filesSource, /api\.rpc\("fs\/writeFile", \{\s*path: file\.path,\s*content: text,\s*dataBase64: encodeTextBase64\(text\),/);
-  assert.match(filesSource, /function encodeTextBase64\(value\) \{/);
-  assert.match(filesSource, /new TextEncoder\(\)\.encode\(value\)/);
-  assert.match(filesSource, /function decodeTextBase64\(value\) \{/);
-  assert.match(filesSource, /function directoryEntriesFromRpcResult\(result\) \{/);
-  assert.match(filesSource, /const SAVE_HINT = "Ctrl\/⌘S";/);
-  assert.match(filesSource, /IconFolder size=\{13\}/);
-  assert.match(filesSource, /FileIcon name=\{name\} size=\{13\}/);
+const read = (name) => readFileSync(new URL("../modules/workspace-panels/native/" + name + ".rs", import.meta.url), "utf8");
+test("file reads and writes use the real UTF-8 file protocol", () => {
+  const files = read("files");
+  assert.ok(files.includes('"fs/readFile"') && files.includes('"fs/writeFile"'));
+  assert.ok(files.includes("STANDARD.encode(text.as_bytes())"));
+  assert.ok(files.includes("STANDARD.decode(encoded)"));
 });
 
 test("FileIcon maps reference filename and extension icons with stable colors", () => {
@@ -41,28 +23,15 @@ test("FileIcon maps reference filename and extension icons with stable colors", 
   assert.match(iconColorFor("react", "light"), /^#[0-9a-f]{6}$/i);
 });
 
-test("Review panel closes diff workflows: select files, review changes, and undo", () => {
-  assert.match(reviewSource, /import \{ openFileInPanel, usePanelStore \} from "\.\.\/state\.js";/);
-  assert.match(reviewSource, /const joinWorkspacePath = \(root, child\) => \{/);
-  assert.match(reviewSource, /const openFile = \(name\) => \{/);
-  assert.match(reviewSource, /openFileInPanel\(target\)/);
-  assert.match(reviewSource, /title="Review changes"/);
-  assert.match(reviewSource, /Review the current workspace changes/);
-  assert.match(reviewSource, /Do not expose hidden reasoning/);
-  assert.match(reviewSource, /git\(\["restore", "--", p\]\)/);
-  assert.match(reviewSource, /git\(\["restore", "--staged", "--", p\]\)/);
-  assert.match(reviewSource, /git\(\["restore", "--", "\."\]\)/);
-  assert.match(reviewSource, /git\(\["add", "--", p\]\)/);
-  assert.doesNotMatch(reviewSource, /Revert hunk|revertHunk|onRevertHunk|codex-hunk-/);
-  assert.match(reviewSource, /onDoubleClick=\{\(\) => onOpenFile\?\.\(name\)\}/);
+test("review uses path-limited Git commands for staging and unstaging", () => {
+  const review = read("review");
+  assert.ok(review.includes('["add", "--", path]'));
+  assert.ok(review.includes('["restore", "--staged", "--", path]'));
+  assert.ok(review.includes("if safe"));
 });
 
-test("Side chat sends into active thread without exposing hidden reasoning", () => {
-  assert.match(sideChatSource, /function threadContextSummary\(conv, cwd\) \{/);
-  assert.match(sideChatSource, /store\.sendMessage\(t, \[\], \[\], \{/);
-  assert.match(sideChatSource, /steer: !!activeThreadId && store\.isTurnActive\(activeThreadId\)/);
-  assert.match(sideChatSource, /Ask in the active thread without leaving this view/);
-  assert.match(sideChatSource, />Enter<\/kbd>/);
-  assert.doesNotMatch(sideChatSource, /\.turns/);
-  assert.doesNotMatch(sideChatSource, /reasoning|thought|thinking/i);
+test("side chat sends into the active conversation and steers an existing turn", () => {
+  assert.ok(read("mod").includes('self.client.call("sendSide"'));
+  const actions = readFileSync(new URL("../main/native/logic/index.mjs", import.meta.url), "utf8");
+  assert.match(actions, /case "sendSide":[\s\S]*?s\.sendMessage\(args\[0\][\s\S]*?s\.isTurnActive\(s.activeThreadId\)/);
 });

@@ -258,7 +258,7 @@ function runAntigravity(request, options) {
       history.resume(request.nativeHistory.length);
     } else if (appendOnly) {
       // The visible timeline already has this exact revision. Avoid replaying
-      // a long session through ACP and Electron for every message.
+      // a long session through ACP and the host for every message.
       history.resume(request.nativeCount);
       session = await client.resumeSession({ sessionId, cwd });
     } else {

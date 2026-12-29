@@ -41,6 +41,16 @@ export function normalizeUsageBuckets(usage) {
     .sort((a, b) => a.date - b.date);
 }
 
+// QuickJS doesn't ship the optional Intl extension. Keep the same date
+// boundaries and compact labels in the two supported locales.
+const shortMonths = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split(" ");
+function dayLabel(date, year = false) {
+  if (globalThis.Intl?.DateTimeFormat) {
+    return date.toLocaleDateString("en-US", { month: "short", day: "numeric", year: year ? "numeric" : undefined });
+  }
+  return shortMonths[date.getMonth()] + " " + date.getDate() + (year ? ", " + date.getFullYear() : "");
+}
+
 function monthlySeries(buckets, today, language) {
   const totals = new Map();
   const first = new Date(today.getFullYear(), today.getMonth() - 11, 1);
@@ -49,14 +59,18 @@ function monthlySeries(buckets, today, language) {
     const key = bucket.key.slice(0, 7);
     totals.set(key, (totals.get(key) || 0) + bucket.tokens);
   }
-  const month = new Intl.DateTimeFormat(language, { month: "short" });
-  const monthYear = new Intl.DateTimeFormat(language, { month: "short", year: "numeric" });
+  const intl = globalThis.Intl?.DateTimeFormat;
+  const month = intl && new intl(language, { month: "short" });
+  const monthYear = intl && new intl(language, { month: "short", year: "numeric" });
   return Array.from({ length: 12 }, (_, i) => {
     const date = new Date(first.getFullYear(), first.getMonth() + i, 1);
     const key = dateKey(date).slice(0, 7);
     // A missing month is different from a reported zero.
     const tokens = totals.get(key) ?? null;
-    return { key, label: month.format(date), fullLabel: monthYear.format(date), tokens, value: tokens ?? 0 };
+    const zh = language.startsWith("zh");
+    const label = month?.format(date) ?? (zh ? date.getMonth() + 1 + "月" : shortMonths[date.getMonth()]);
+    const fullLabel = monthYear?.format(date) ?? (zh ? date.getFullYear() + "年" + label : label + " " + date.getFullYear());
+    return { key, label, fullLabel, tokens, value: tokens ?? 0 };
   });
 }
 
@@ -76,7 +90,7 @@ export function buildTokenSeries(usage, mode, now = new Date(), language = "en-U
       }
       weeks.push({
         key: `${dateKey(start)}:${dateKey(end)}`,
-        label: end.toLocaleDateString("en-US", { month: "short", day: "numeric" }),
+        label: dayLabel(end),
         tokens,
         value: tokens,
       });
@@ -93,7 +107,7 @@ export function buildTokenSeries(usage, mode, now = new Date(), language = "en-U
     cumulative += tokens;
     return {
       key,
-      label: date.toLocaleDateString("en-US", { month: "short", day: "numeric" }),
+      label: dayLabel(date),
       tokens,
       value: mode === "cumulative" ? cumulative : tokens,
     };
@@ -107,11 +121,7 @@ export function recentUsageRows(usage, limit = 6) {
     .reverse()
     .map((bucket) => ({
       key: bucket.key,
-      label: bucket.date.toLocaleDateString("en-US", {
-        month: "short",
-        day: "numeric",
-        year: "numeric",
-      }),
+      label: dayLabel(bucket.date, true),
       tokens: bucket.tokens,
     }));
 }

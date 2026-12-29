@@ -11,7 +11,6 @@ const { fetchKimiAccount } = require("./kimi-account.cjs");
 const { parseKimiOAuthProfile } = require("./kimi-profile.cjs");
 const { parseKimiUsagePayload } = require("./kimi-usage.cjs");
 const {
-  createKimiWebProfileService,
   normalizeKimiWebProfile,
 } = require("./kimi-web-profile.cjs");
 
@@ -479,7 +478,6 @@ module.exports = {
   ...require("./kimi-history.cjs"),
   CLAUDE_MODELS,
   createModelCache,
-  createKimiWebProfileService,
   getAntigravityAccount,
   getExternalAuthStatus,
   getKimiAccount,

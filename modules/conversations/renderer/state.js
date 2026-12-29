@@ -6,7 +6,8 @@ export {
   displayItem,
   readHandoffs,
 } from "./handoff.mjs";
-export { boundary, preparePull, turnStamp } from "./pull.mjs";
+export { turnStamp } from "./pull.mjs";
+export { requestInThread, reserve } from "./local-sync.mjs";
 export { fingerprint, nativeDigest } from "./continuity.mjs";
 export { watchHistoryCache } from "./history-cache.mjs";
 export { createSteeringSlice, externalPrompt, messageInput, validateSteeredTurns } from "./steering.mjs";

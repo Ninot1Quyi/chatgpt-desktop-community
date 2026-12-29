@@ -1,4 +1,4 @@
-import { create } from "zustand";
+import { createStore } from "zustand/vanilla";
 import * as api from "./api.js";
 import { panelHook } from "./lib/panelHook.js";
 import { applyAppearance, setDesktopAppearance } from "./lib/appearance.js";
@@ -28,7 +28,6 @@ import {
 import {
   HANDOFF_KEY,
   allocateExternalTextSegment,
-  boundary,
   canSwitchAgent,
   createConversationState,
   createHandoffSlice,
@@ -40,7 +39,8 @@ import {
   nativeDigest,
   markExternalToolSegment,
   messageInput,
-  preparePull,
+  requestInThread,
+  reserve,
   readHandoffs,
   reconcileExternalTurns,
   removeConversationQueueItem,
@@ -132,7 +132,7 @@ function storedSidebarRatio() {
   return legacyWidth / viewportWidth;
 }
 
-export const useStore = create((set, get) => ({
+export const useStore = createStore((set, get) => ({
   // ---- connection ----
   status: "starting",
   codexHome: null,
@@ -148,7 +148,9 @@ export const useStore = create((set, get) => ({
   loginError: null,
   loginId: null,
   ...createAgentRuntimeState(),
-  ...createProviderSlice(set, get, { stored, persist, key: PREF_KEYS.providers, translate, historyRuntime }),
+  ...createProviderSlice(set, get, {
+    stored, persist, key: PREF_KEYS.providers, translate, historyRuntime, readAccount: api.agentRuntimeAccount,
+  }),
   ...createProjectsNavigationState(set, get, api),
   ...createConversationState(stored),
   ...createHandoffSlice(set, get, { api, stored, persist, branchRow }),
@@ -177,7 +179,7 @@ export const useStore = create((set, get) => ({
   },
   toasts: [],
   ...createPreferencesSlice(set, get, { runtimeIds: RUNTIME_IDS }),
-  profile: null, // { name, username, photo(dataUrl) } from /wham/profiles/me
+  profile: null, // { name, username } from /wham/profiles/me
   renameRequest: 0, // bump to open the thread rename dialog (⌃R)
   draftAt: 0, // when the current new-chat draft was opened (seconds)
   composerPrefill: null, // { text, nonce } — Composer consumes and clears
@@ -194,6 +196,7 @@ export const useStore = create((set, get) => ({
   // boot
   // =======================================================================
   async init() {
+    get().initAvatar();
     await get().initChatHistory().catch((error) => get().toast(error.message, "error"));
     // Hydrate persisted prefs from the file backup first (localStorage may
     // have been wiped by a hard kill; the file mirror is authoritative).
@@ -670,50 +673,11 @@ export const useStore = create((set, get) => ({
       kimiLoggedIn: !!status?.kimi?.loggedIn,
       statusAvailable: !!status,
     }, status ? "info" : "warn");
-    set((state) => ({
-      externalAuth: Object.fromEntries(EXTERNAL_RUNTIME_IDS.map((id) => [
-        id, state.providers[id] === "enabled" ? status?.[id] || null : null,
-      ])),
-      externalAuthChecked: true,
-      ...(!status?.kimi?.loggedIn
-        ? {
-          externalAccounts: { ...state.externalAccounts, kimi: null },
-          externalAccountErrors: { ...state.externalAccountErrors, kimi: null },
-        }
-        : {}),
-    }));
+    get().applyExternalAuth(status);
     get().selectAvailableProvider();
     const { runtime, models, model } = get();
     if (runtime && runtime !== "codex" && models.length && !models.some((entry) => entry.model === model)) {
       get().setRuntime(runtime, { quiet: true, saveThreadPrefs: false });
-    }
-  },
-
-  async refreshExternalAccount(runtime, { refresh = false } = {}) {
-    if (get().providers[runtime] !== "enabled") return;
-    set((state) => ({
-      externalAccountLoading: { ...state.externalAccountLoading, [runtime]: true },
-      externalAccountErrors: { ...state.externalAccountErrors, [runtime]: null },
-    }));
-    try {
-      const account = await api.agentRuntimeAccount(runtime, refresh);
-      if (get().providers[runtime] !== "enabled") return;
-      set((state) => ({
-        externalAccounts: { ...state.externalAccounts, [runtime]: account },
-      }));
-      return account;
-    } catch (error) {
-      set((state) => ({
-        externalAccountErrors: {
-          ...state.externalAccountErrors,
-          [runtime]: String(error?.message || error),
-        },
-      }));
-      return null;
-    } finally {
-      set((state) => ({
-        externalAccountLoading: { ...state.externalAccountLoading, [runtime]: false },
-      }));
     }
   },
 
@@ -774,6 +738,8 @@ export const useStore = create((set, get) => ({
           ...(cursor ? { cursor } : {}),
           ...(searchTerm ? { searchTerm } : {}),
         });
+        const pendingFork = get().pendingHistoryFork("codex");
+        if (pendingFork) await pendingFork;
         if (!isCurrent()) return;
         for (const row of page?.data || []) {
           if (get().sessionOwners[row.id] || get().chatVisibility[row.id] || (!archivedView && !belongsToHistory(row, "codex"))) continue;
@@ -821,6 +787,8 @@ export const useStore = create((set, get) => ({
     set({ [requestKey]: request, [loadingKey]: !background, [errorKey]: null });
     try {
       const result = await load();
+      const pendingFork = get().pendingHistoryFork(runtime);
+      if (pendingFork) await pendingFork;
       if (get()[requestKey] !== request) return;
       const sessions = result?.sessions || [];
       const pending = new Set(Object.values(get().externalRunContexts)
@@ -869,8 +837,8 @@ export const useStore = create((set, get) => ({
   _restoreComposer(threadId, runtime) {
     get().setRuntime(runtime, { quiet: true, force: true, saveThreadPrefs: false });
     const current = get().conversations[threadId];
-    if (current?.handoffTarget && !current.activeTurnId) {
-      get()._mutateConv(threadId, (conv) => ({ ...conv, handoffTarget: null }));
+    if (current?.handoffTarget && !current.activeTurnId && !current.syncing) {
+      get()._mutateConv(threadId, (conv) => ({ ...conv, handoffTarget: null, syncError: null }));
     }
     const prefs = stored(`thread.prefs.${threadId}`, null);
     const models = get().modelsByRuntime[runtime] || [];
@@ -901,7 +869,7 @@ export const useStore = create((set, get) => ({
     get().setUi({ navView: "chats" });
     const link = get().handoffs[threadId];
     if (link) return get().openLinkedThread(threadId, link);
-    const running = get().conversations[threadId]?.runRuntime;
+    const running = get().conversations[threadId]?.runRuntime || get().conversations[threadId]?.syncing;
     if (running) {
       get()._restoreComposer(threadId, running);
       return;
@@ -1115,7 +1083,7 @@ export const useStore = create((set, get) => ({
     let perm = PERMISSIONS[normalizePermission(get().permission)] || PERMISSIONS.ask;
     const link = get().handoffs[activeThreadId];
     const origin = link?.origin || (activeThreadId ? runtimeForThread(current.thread, activeThreadId) : runtime);
-    const previous = link?.hops.at(-1)?.runtime || origin;
+    const previous = link?.active || link?.hops.at(-1)?.runtime || origin;
     const switching = runtime !== previous;
     if (switching && (current?.handoffTarget !== runtime || current.activeTurnId)) return;
     const cwd = current?.thread?.cwd || (activeThreadId ? undefined : get().cwd || undefined);
@@ -1164,7 +1132,8 @@ export const useStore = create((set, get) => ({
             ...conv,
             renderKey: conv.renderKey || shownId,
             runRuntime: runtime,
-            handoffPhase: switching ? "prepare" : null,
+            lastSync: null,
+            handoffPhase: switching ? conv.handoffPhase || "prepare" : null,
             ...(switching && { plan: null, diff: null, tokenUsage: null }),
             activeTurnId: localTurnId,
             turns: upsertTurn(conv.turns, optimisticTurn),
@@ -1175,45 +1144,17 @@ export const useStore = create((set, get) => ({
 
     try {
       if (linked) {
-        const profile = runtime === "codex" ? get().account : get().externalAuth[runtime];
-        const account = fingerprint([JSON.stringify([profile?.email, profile?.accountId, profile?.username,
-          get()[runtime + "ConfigDir"], get().runtimeCatalog[runtime]?.path])]);
-        const workspace = cwd && api.conversationJournal
-          ? await api.conversationJournal({ action: "workspace", cwd, communityProjectId }) : get().projectLayout?.links;
-        const scope = fingerprint([JSON.stringify([account, cwd, get().permission, workspace])]);
-        const prior = link?.hops.slice(link.shared || 0).findLast((part) => part.runtime === runtime);
-        if (prior?.account != null && prior.account !== account &&
-          !window.confirm("The agent account or configuration changed. Share this conversation with the new profile?")) {
-          throw new Error("Sharing cancelled");
-        }
-        const refresh = current.turns.at(-1)?.items?.some((item) => item.type === "contextCompaction");
-        plan = await preparePull(api, current, shownId, origin, runtime, link, { request: text, scope, refresh });
-        if (!plan.segment.count) plan.segment.account = account;
-        plan.operation = crypto.randomUUID();
+        plan = await get().prepareForSend(shownId, current, origin, runtime, model, text);
         if (plan.readOnly) perm = { approvalPolicy: "never", sandbox: "read-only", sandboxPolicy: { type: "readOnly" } };
         if (get().conversations[shownId]?.activeTurnId !== localTurnId || get().isChatHidden(shownId)) {
           throw new Error("The conversation changed during the handoff");
         }
-        if (api.conversationJournal) {
-          const receipt = await api.conversationJournal({
-            action: "begin", operation: plan.operation, root: shownId, revision: link?.revision,
-            pending: { runtime, target: plan.sessionId, boundary: plan.segment.id, inputDigest: fingerprint([text]) },
-          });
-          if (receipt.unresolved) {
-            if (window.confirm("A previous send has no final receipt. Check the agent and your files for completed work. Clear the pending send without retrying it?")) {
-              await api.conversationJournal({ action: "release", operation: receipt.unresolved, root: shownId });
-            }
-            throw new Error("Previous delivery was uncertain. No message was sent.");
-          }
-          reserved = true;
-        }
+        await reserve(api, shownId, get().handoffs[shownId]?.revision, plan.operation, {
+          runtime, target: plan.sessionId, boundary: plan.segment.id, inputDigest: fingerprint([text]),
+        });
+        reserved = !!api.conversationJournal;
         threadId = plan.sessionId;
-        if (switching || !threadId) {
-          get()._mutateConv(shownId, (conv) => conv.activeTurnId === localTurnId
-            ? { ...conv, handoffPhase: threadId ? "sync" : "fork" } : conv);
-        }
       }
-      const context = plan?.context;
       if (runtime !== "codex") {
         const runId = crypto.randomUUID();
         const sessionId = threadId ? threadId.slice(`${runtime}:`.length) : null;
@@ -1240,12 +1181,11 @@ export const useStore = create((set, get) => ({
           sessionId,
           latestOnly: linked,
           ...(linked && (switching || !sessionId) && { handoff: true }),
-          ...(plan?.nativeHistory && { nativeHistory: plan.nativeHistory }),
           ...(runtime === "antigravity" && sessionId && {
-            nativeVersion: linked ? plan.nativeVersion ?? plan.segment.version : current.nativeVersion,
+            nativeVersion: linked ? plan.cursor.version : current.nativeVersion,
             nativeCount: linked ? plan.segment.offset + plan.segment.count : current.turns.length,
           }),
-          prompt: externalPrompt(text, images, mentions, context),
+          prompt: externalPrompt(text, images, mentions),
           cwd,
           communityProjectId,
           model,
@@ -1268,7 +1208,6 @@ export const useStore = create((set, get) => ({
           const { segment } = plan;
           added = (result.turnCount ?? result.turns.length) - segment.offset - segment.count;
           if (!latest || added < 1 || added > result.turns.length || added > 1 + (result.steerCount || 0)
-            || (context && boundary(result.turns.at(-added)) !== segment.id)
             || (added > 1 && !validateSteeredTurns(result.turns.slice(1 - added), get().conversations[shownId].turns.at(-1)))) {
             throw new Error("The native chat changed while the agent was running");
           }
@@ -1398,23 +1337,7 @@ export const useStore = create((set, get) => ({
           settings: { model, reasoning_effort: effort || null },
         };
       }
-      // thread/read can inspect an unloaded thread. Resume on demand and
-      // retry only the failed RPC, never an already accepted context import.
-      const request = async (method, params) => {
-        try {
-          return await api.rpc(method, params);
-        } catch (e) {
-          if (!/thread not found/i.test(e?.message || "")) throw e;
-          const resumed = await api.rpc("thread/resume", { threadId });
-          if (resumed?.thread?.id !== threadId) throw new Error("Could not resume the selected Codex thread");
-          return api.rpc(method, params);
-        }
-      };
-      if (plan?.codexItems?.length) {
-        const result = await request("thread/inject_items", { threadId, items: plan.codexItems });
-        if (!result || typeof result !== "object") throw new Error("Codex did not acknowledge native history");
-      }
-      const started = await request("turn/start", turnParams);
+      const started = await requestInThread(api, threadId, "turn/start", turnParams);
       if (plan && get().pendingCodex[threadId]?.plan === plan) {
         get().finishHandoff(shownId, plan, threadId, started?.turn);
       }
@@ -1468,7 +1391,8 @@ export const useStore = create((set, get) => ({
     if (conv?.readOnly) return;
     if (!conv?.activeTurnId || !threadId) return;
     try {
-      const runtime = conv.runRuntime || get().handoffs[threadId]?.hops.at(-1)?.runtime || runtimeForThread(conv.thread, threadId);
+      const link = get().handoffs[threadId];
+      const runtime = conv.runRuntime || link?.active || link?.hops.at(-1)?.runtime || runtimeForThread(conv.thread, threadId);
       if (runtime === "codex") {
         const id = get().handoffs[threadId]?.sessions.codex || threadId;
         if (!conv.activeTurnId.startsWith("local-turn:")) await api.rpc("turn/interrupt", { threadId: id, turnId: conv.activeTurnId });
@@ -1555,15 +1479,17 @@ export const useStore = create((set, get) => ({
       if (!quiet) get().toast(`${runtimeLabel(runtime)} has no available models`, "error");
       return false;
     }
-    if (!force && activeId && runtime !== get().runtime) {
+    const active = get().conversations[activeId];
+    const retry = active?.syncError && active.handoffTarget === runtime;
+    if (!force && activeId && (runtime !== get().runtime || retry)) {
       if (quiet || !canSwitchAgent(get())) return false;
       const link = get().handoffs[activeId];
       const origin = link?.origin || runtimeForThread(get().activeConversation()?.thread, activeId);
-      const previous = link?.hops.at(-1)?.runtime || origin;
-      // Picking a model previews the agent. Only sendMessage may start a transfer.
+      const previous = link?.active || link?.hops.at(-1)?.runtime || origin;
       get()._mutateConv(activeId, (conv) => ({
-        ...conv, handoffTarget: runtime === previous ? null : runtime,
+        ...conv, handoffTarget: runtime === previous ? null : runtime, lastSync: null, syncError: null,
       }));
+      get().scheduleHistorySync(activeId, origin, runtime);
     }
     const selections = { ...get().modelSelections };
     const selected = models.length
@@ -1596,7 +1522,9 @@ export const useStore = create((set, get) => ({
       get().toast(`Model "${model}" does not belong to ${runtimeLabel(runtime)}`, "error");
       return false;
     }
-    if (runtime !== get().runtime && !get().setRuntime(runtime, { saveThreadPrefs: false })) return false;
+    const current = get().activeConversation();
+    const retry = current?.syncError && current.handoffTarget === runtime;
+    if ((runtime !== get().runtime || retry) && !get().setRuntime(runtime, { saveThreadPrefs: false })) return false;
     const selections = { ...get().modelSelections, [runtime]: model };
     set({ model, modelSelections: selections, models });
     persist("composer.runtime", runtime);
@@ -1979,15 +1907,18 @@ export const useStore = create((set, get) => ({
       || method === "thread/tokenUsage/updated" || method === "error")) {
       const conv = s.conversations[params.threadId];
       const turnId = params.turn?.id || params.turnId;
-        if (linked.sessions.codex !== nativeId || hop?.runtime !== "codex"
+      if (linked.sessions.codex !== nativeId || hop?.runtime !== "codex"
         || conv?.runRuntime !== "codex" || (turnId && turnId !== hop.tail)) return;
     }
     const clean = (item) => hop?.runtime === "codex" && !hop.codexContext && item?.type === "userMessage"
       ? displayItem(item, (id) => id === hop.id) : item;
     switch (method) {
-      case "thread/started":
-        if (params.thread) s.upsertThread(params.thread);
+      case "thread/started": {
+        const pendingFork = s.pendingHistoryFork("codex");
+        if (params.thread && pendingFork) pendingFork.then(() => get().upsertThread(params.thread));
+        else if (params.thread) s.upsertThread(params.thread);
         break;
+      }
       case "thread/name/updated": {
         const { threadId, threadName } = params;
         set((st) => ({

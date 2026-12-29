@@ -4,9 +4,11 @@ const registry = require("../providers.json");
 const { createManagedCodex } = require("./managed-codex.cjs");
 const { createProviderUpdates } = require("./provider-updates.cjs");
 const { createLocalRuntimes } = require("./local-runtimes.cjs");
+const { syncNativeHistory } = require("./native-history.cjs");
+const fs = require("node:fs/promises");
+const path = require("node:path");
 
 const {
-  createKimiWebProfileService,
   getAntigravityAccount,
   getClaudeConfigDir,
   getExternalAuthStatus,
@@ -35,186 +37,135 @@ function resultOrError(operation) {
     }));
 }
 
-function withCodexWorkspace(params, directories) {
-  if (!params?.cwd || (!directories.length && !params.threadId)) return params;
-  // Codex remembers runtimeWorkspaceRoots across turns. Send the primary
-  // directory alone after unlinking, including when continuing a handoff.
-  const next = { ...params, runtimeWorkspaceRoots: [params.cwd, ...directories] };
-  const policy = params.sandboxPolicy;
-  if (directories.length && policy?.type === "workspaceWrite") {
-    next.sandboxPolicy = {
-      ...policy,
-      writableRoots: [...new Set([...(policy.writableRoots || []), ...directories])],
-    };
-  }
-  return next;
-}
-
 function registerAgentRuntimeHandlers({
-  app,
-  BrowserWindow,
-  additionalDirectories,
+  homePath,
+  directory,
   host: platformHost,
-  ipcMain,
-  preferences,
+  handle,
+  providerSettings = () => null,
   prepareCodex,
   downloadFetch,
-  session,
+  webProfile,
   updates,
 }) {
   const { host, ensure } = createLocalRuntimes({
-    directory: app.getPath("userData"), platformHost, fetchImpl: downloadFetch,
+    directory, platformHost, fetchImpl: downloadFetch,
   });
-  let settings;
-  const enabled = (id) => Object.hasOwn(registry, id) && (
-    ["enabled", "disabled", "removed"].includes(settings?.[id])
-      ? settings[id] === "enabled" : registry[id].enabledByDefault === true
-  );
+  const enabled = (id) => {
+    const value = providerSettings()?.[id];
+    return Object.hasOwn(registry, id) && (["enabled", "disabled", "removed"].includes(value)
+      ? value === "enabled" : registry[id].enabledByDefault === true);
+  };
   const external = () => Object.keys(registry).filter((id) => id !== "codex" && enabled(id));
-  const kimiWebProfile = createKimiWebProfileService({
-    BrowserWindow,
-    session,
-    log: (level, event) => {
-      const method = level === "error" ? "error" : level === "warn" ? "warn" : "log";
-      console[method](`[kimi-profile] ${event}`);
-    },
-  });
-  app.once("before-quit", () => kimiWebProfile.dispose());
 
-  ipcMain.handle("claude-history:list", () => resultOrError(async () => {
-    const configDir = getClaudeConfigDir(app.getPath("home"));
+  handle("claude-history:list", () => resultOrError(async () => {
+    const configDir = getClaudeConfigDir(homePath);
     return listClaudeSessions({ configDir });
   }));
-  ipcMain.handle("claude-history:read", (_event, { sessionId, ifVersion } = {}) =>
+  handle("claude-history:read", (_event, { sessionId, ifVersion } = {}) =>
     resultOrError(async () => {
-      const configDir = getClaudeConfigDir(app.getPath("home"));
+      const configDir = getClaudeConfigDir(homePath);
       return readClaudeSession({ configDir, sessionId, ifVersion, latestOnly: !!ifVersion });
     }));
-  ipcMain.handle("kimi-history:list", () => resultOrError(async () => {
-    const configDir = getKimiConfigDir(app.getPath("home"));
+  handle("kimi-history:list", () => resultOrError(async () => {
+    const configDir = getKimiConfigDir(homePath);
     return listKimiSessions({ configDir });
   }));
-  ipcMain.handle("kimi-history:read", (_event, { sessionId, ifVersion } = {}) =>
+  handle("kimi-history:read", (_event, { sessionId, ifVersion } = {}) =>
     resultOrError(async () => {
-      const configDir = getKimiConfigDir(app.getPath("home"));
+      const configDir = getKimiConfigDir(homePath);
       return readKimiSession({ configDir, sessionId, ifVersion, latestOnly: !!ifVersion });
     }));
   function antigravityOptions() {
     if (!enabled("antigravity")) throw new Error("Provider disabled");
-    const cwd = app.getPath("home");
+    const cwd = homePath;
     return { cwd, binary: host.resolveAntigravityBinary(cwd, process.env) };
   }
-  ipcMain.handle("antigravity-history:list", () =>
+  handle("antigravity-history:list", () =>
     resultOrError(() => listAntigravitySessions(antigravityOptions())));
-  ipcMain.handle("antigravity-history:read", (_event, { sessionId, ifVersion } = {}) =>
+  handle("antigravity-history:read", (_event, { sessionId, ifVersion } = {}) =>
     resultOrError(() => readAntigravitySession(antigravityOptions(), sessionId, ifVersion)));
-  ipcMain.handle("agent-runtime:catalog", (_event, refresh, requested) => resultOrError(() =>
+  handle("agent-runtime:catalog", (_event, refresh, requested) => resultOrError(() =>
     getRuntimeCatalog({
       providers: external().filter((id) => !Array.isArray(requested) || requested.includes(id)),
       refresh: refresh === true,
-      homePath: app.getPath("home"),
+      homePath,
       host,
     })));
-  ipcMain.handle("agent-runtime:auth-status", (_event, check) => resultOrError(() =>
+  handle("agent-runtime:auth-status", (_event, check) => resultOrError(() =>
     getExternalAuthStatus({
       providers: check && Object.hasOwn(registry, check) ? [check] : external(),
-      homePath: app.getPath("home"),
+      homePath,
       host,
     })));
-  ipcMain.handle("agent-runtime:account", (_event, { runtime, refresh } = {}) =>
+  handle("agent-runtime:account", (event, { runtime, refresh } = {}) =>
     resultOrError(() => {
-      if (runtime === "antigravity" && enabled(runtime)) return getAntigravityAccount(app.getPath("home"), host);
+      if (runtime === "antigravity" && enabled(runtime)) return getAntigravityAccount(homePath, host);
       if (runtime !== "kimi") throw new Error(`Account details are not available for "${runtime || "unknown"}"`);
       return getKimiAccount({
-        homePath: app.getPath("home"),
+        homePath,
         forceRefresh: refresh === true,
         host,
-        profileProvider: kimiWebProfile,
+        profileProvider: { getProfile: () => event.profile || webProfile.disconnected() },
       });
     }));
-  ipcMain.handle("agent-runtime:profile-login", (event, { runtime } = {}) =>
+  handle("agent-runtime:profile-login", (event, { runtime } = {}) =>
     resultOrError(() => {
       if (runtime !== "kimi") {
         throw new Error(`Profile sign-in is not available for "${runtime || "unknown"}"`);
       }
-      const parent = BrowserWindow.fromWebContents(event.sender);
-      return kimiWebProfile.login({ parent });
+      return webProfile.login(event.login);
     }));
-  ipcMain.handle("agent-runtime:profile-logout", (_event, { runtime } = {}) =>
+  handle("agent-runtime:profile-logout", (_event, { runtime } = {}) =>
     resultOrError(() => {
       if (runtime !== "kimi") {
         throw new Error(`Profile sign-out is not available for "${runtime || "unknown"}"`);
       }
-      return kimiWebProfile.logout();
+      return webProfile.disconnected();
     }));
-  ipcMain.handle("agent-runtime:prepare", (_event, runtime) => resultOrError(async () => {
+  handle("agent-runtime:prepare", (_event, runtime) => resultOrError(async () => {
     if (runtime === "codex") await prepareCodex();
-    else await ensure(runtime, app.getPath("home"));
+    else await ensure(runtime, homePath);
     return true;
   }));
-  ipcMain.handle("agent-runtime:login", (_event, { runtime } = {}) =>
+  handle("agent-runtime:login", (_event, { runtime } = {}) =>
     resultOrError(async () => {
-      const homePath = app.getPath("home");
       await ensure(runtime, homePath);
       return startExternalLogin(runtime, { homePath, host });
     }));
-  ipcMain.handle("agent-runtime:plugin-targets", (_event, { plugin } = {}) =>
+  handle("agent-runtime:plugin-targets", (_event, { plugin } = {}) =>
     resultOrError(() => getPluginInstallTargets({
       enabled,
-      homePath: app.getPath("home"),
+      homePath,
       host,
       plugin,
     })));
-  ipcMain.handle(
+  handle(
     "agent-runtime:plugin-install",
     (_event, { plugin, runtime } = {}) =>
       resultOrError(() => {
         if (!enabled(runtime)) throw new Error("Provider disabled");
         return installPluginForRuntime({
-          homePath: app.getPath("home"),
+          homePath,
           host,
           plugin,
           runtime: String(runtime || ""),
-          userDataPath: app.getPath("userData"),
+          userDataPath: directory,
         });
       }),
   );
 
   const externalRuns = new Map();
   const providers = createProviderUpdates({
-    homePath: app.getPath("home"), directory: app.getPath("userData"), host,
-    enabled,
+    homePath, directory, host,
     ...updates,
+    enabled: (id) => enabled(id) && (!updates.supports || updates.supports(id)),
     busy: (agent) => agent === "codex" ? updates.codexBusy() : [...externalRuns.values()].some((run) => run.runtime === agent),
   });
-  ipcMain.handle("provider:status", () => providers.status());
-  ipcMain.handle("provider:check", () => providers.check(true));
-  ipcMain.handle("provider:upgrade", (_event, agent, version) => providers.install(agent, version));
-  // No background polling. Wake once at expiry if the user is still active,
-  // otherwise defer until a window returns to the foreground.
-  let timer;
-  const checkVisible = async () => {
-    if (!BrowserWindow.getFocusedWindow()) return;
-    await providers.check().catch(() => {});
-    clearTimeout(timer);
-    timer = setTimeout(checkVisible, Math.max(60000, providers.dueIn()));
-    timer.unref();
-  };
-  let started = false;
-  preferences?.watch("community.providers", (value) => {
-    settings = value;
-    if (started) checkVisible();
-  });
-  timer = setTimeout(() => {
-    started = true;
-    app.on("browser-window-focus", checkVisible);
-    checkVisible();
-  }, 6000);
-  timer.unref();
-  app.once("before-quit", () => {
-    clearTimeout(timer);
-    app.removeListener("browser-window-focus", checkVisible);
-  });
+  handle("provider:status", () => providers.status());
+  handle("provider:check", () => providers.check(true));
+  handle("provider:upgrade", (_event, agent, version) => providers.install(agent, version));
+  // Window visibility and scheduling are owned by the native host.
   const externalPermissions = new Map();
   const settlePermission = (permissionId, result) => {
     const pending = externalPermissions.get(permissionId);
@@ -230,7 +181,7 @@ function registerAgentRuntimeHandlers({
       settlePermission(permissionId, { outcome: { outcome: "cancelled" } });
     }
   };
-  ipcMain.handle("agent-runtime:steer", (event, { runId, runtime, prompt } = {}) =>
+  handle("agent-runtime:steer", (event, { runId, runtime, prompt } = {}) =>
     resultOrError(async () => {
       const active = externalRuns.get(runId);
       if (!active?.steer || active.sender !== event.sender || active.runtime !== runtime
@@ -240,13 +191,45 @@ function registerAgentRuntimeHandlers({
       }
       return active.steer(prompt);
     }));
-  ipcMain.handle("agent-runtime:send", (event, request = {}) =>
+  const syncing = new Set();
+  handle("agent-runtime:sync-history", async (event, request = {}) => {
+    let writing = false;
+    const response = await resultOrError(async () => {
+      const { runtime, sessionId } = request;
+      if (!external().includes(runtime) || providers.isInstalling(runtime)) throw new Error("Provider unavailable");
+      const cwd = request.cwd || homePath;
+      if (!path.isAbsolute(cwd) || !(await fs.stat(cwd)).isDirectory()) throw new Error("Missing project directory");
+      const key = sessionId && runtime + ":" + sessionId;
+      if (key && (syncing.has(key) || [...externalRuns.values()].some((run) => run.target === key))) {
+        throw new Error("The receiving conversation is busy");
+      }
+      if (key) syncing.add(key);
+      try {
+        if (event.sender.isDestroyed?.() || !enabled(runtime)) throw new Error("Synchronization cancelled");
+        // Switching conversations is a local operation. Never run the CLI
+        // installer just to allocate, append or read back a transcript.
+        const binary = runtime === "kimi" ? host.resolveKimiBinary(homePath, process.env)
+          : runtime === "antigravity" ? host.resolveAntigravityBinary(homePath, process.env) : null;
+        if (runtime !== "claude" && !binary) throw new Error("Provider unavailable");
+        return await syncNativeHistory(request, {
+          homePath, cwd, env: process.env, binary, additionalDirectories: event.roots ?? [],
+          onWrite: () => { writing = true; },
+        });
+      } finally {
+        if (key) syncing.delete(key);
+      }
+    });
+    return !response.ok && !writing ? { ...response, unchanged: true } : response;
+  });
+  handle("agent-runtime:send", (event, request = {}) =>
     resultOrError(async () => {
       const runId = String(request.runId || "");
       if (!enabled(request.runtime)) throw new Error("Provider disabled");
       if (providers.isInstalling(request.runtime)) throw new Error("Agent update in progress");
       if (externalRuns.has(runId)) throw new Error("Duplicate runtime request");
-      const active = { runtime: request.runtime, sender: event.sender };
+      const target = request.sessionId && request.runtime + ":" + request.sessionId;
+      if (target && syncing.has(target)) throw new Error("The receiving conversation is busy");
+      const active = { runtime: request.runtime, sender: event.sender, target };
       externalRuns.set(runId, active);
       try {
         if (!/^[0-9a-f-]{36}$/i.test(runId)) {
@@ -258,13 +241,12 @@ function registerAgentRuntimeHandlers({
         ) {
           throw new Error("Invalid runtime prompt");
         }
-        const homePath = app.getPath("home");
         await ensure(request.runtime, homePath);
         if (active.cancelled || event.sender.isDestroyed?.() || !enabled(request.runtime)) throw new Error("Run cancelled");
         const result = await runExternalAgent(request, {
           homePath,
           host,
-          additionalDirectories,
+          additionalDirectories: () => event.roots ?? [],
           onSpawn: (child, controller) => {
             Object.assign(active, { child, controller });
             if (active.cancelled) child.kill();
@@ -337,7 +319,7 @@ function registerAgentRuntimeHandlers({
         externalRuns.delete(runId);
       }
     }));
-  ipcMain.handle("agent-runtime:permission-response", (event, {
+  handle("agent-runtime:permission-response", (event, {
     permissionId,
     optionId,
   } = {}) => {
@@ -350,7 +332,7 @@ function registerAgentRuntimeHandlers({
       : { outcome: { outcome: "cancelled" } });
     return true;
   });
-  ipcMain.handle("agent-runtime:cancel", async (event, { runId } = {}) => {
+  handle("agent-runtime:cancel", async (event, { runId } = {}) => {
     const id = String(runId || "");
     const active = externalRuns.get(id);
     if (!active || active.sender !== event.sender) return false;
@@ -366,9 +348,13 @@ function registerAgentRuntimeHandlers({
   });
   return {
     enabled,
+    async checkDue() {
+      await providers.check();
+      return providers.dueIn();
+    },
     busy: () => updates.codexBusy() || externalRuns.size > 0
       || Object.keys(registry).some(providers.isInstalling),
   };
 }
 
-module.exports = { registerAgentRuntimeHandlers, createManagedCodex, withCodexWorkspace };
+module.exports = { registerAgentRuntimeHandlers, createManagedCodex };

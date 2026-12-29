@@ -295,15 +295,20 @@ class AcpClient {
 
   // A new process must replay every imported role and byte before receiving
   // the first real prompt. Suppress these chunks in the live renderer.
-  async loadImported(sessionId, cwd, turns, additionalDirectories = []) {
+  async loadImported(sessionId, cwd, turns, additionalDirectories = [], skip = 0) {
     const saved = this.onUpdate;
     let index = 0;
     let offset = 0;
     let mismatch = false;
+    let questions = 0;
+    let previous;
     this.onUpdate = (event) => {
       if (event.sessionId !== sessionId) return;
       const { sessionUpdate, content } = event.update || {};
       if (!["user_message_chunk", "agent_message_chunk"].includes(sessionUpdate)) return;
+      if (sessionUpdate === "user_message_chunk" && previous !== sessionUpdate) questions++;
+      previous = sessionUpdate;
+      if (questions <= skip && skip) return;
       const user = index % 2 === 0;
       const expected = turns[Math.floor(index / 2)]?.[user ? "user" : "reply"];
       const text = content?.text;

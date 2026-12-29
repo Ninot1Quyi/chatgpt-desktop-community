@@ -82,15 +82,10 @@ test("outputs subagents keep legacy activity as one agent per thread", () => {
 });
 
 test("outputs subagents expose clickable expandable details in the panel", () => {
-  const source = readFileSync(
-    new URL("../modules/workspace-panels/renderer/OutputsPanel.jsx", import.meta.url),
-    "utf8",
-  );
-
-  assert.match(source, /const \[agentsOpen, setAgentsOpen\] = useState\(false\);/);
-  assert.match(source, /onClick=\{\(\) => setAgentsOpen\(\(open\) => !open\)\}/);
-  assert.match(source, /ariaExpanded=\{agentsOpen\}/);
-  assert.match(source, /\{agentsOpen && <SubagentsDetails agents=\{agents\.list\} \/>\}/);
+  const source = readFileSync(new URL("../modules/workspace-panels/native/summary.rs", import.meta.url), "utf8");
+  assert.ok(source.includes('self.expanded.contains("output-agents")'));
+  assert.ok(source.includes('command("expand", json!("output-agents"))'));
+  assert.ok(source.includes('run("openThread", json!([agent["agentThreadId"]]))'));
 });
 
 test("outputs subagent status labels stay user-facing", () => {

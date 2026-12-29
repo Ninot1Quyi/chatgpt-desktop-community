@@ -5,6 +5,7 @@ export const PANEL_ACTION_ORDER = Object.freeze([
   "files",
   "sidechat",
 ]);
+export const PLUS_MENU_ORDER = Object.freeze(["review", "files", "sidechat", "browser", "terminal"]);
 
 export const PANEL_ACTION_COMMANDS = Object.freeze({
   review: "openReviewTab",

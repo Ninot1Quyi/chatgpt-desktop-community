@@ -1,0 +1,173 @@
+gpui_platform_windows 0.3.0 (https://github.com/zed-industries/gpui, Apache-2.0).
+Modified for ChatGPT Desktop Community so idle windows can wait for frame demand.
+Keep GPU recovery, window visibility, touchpad inertia and reentrant paints live.
+
+diff --git a/src/direct_manipulation.rs b/src/direct_manipulation.rs
+index 4ad4cc7..ffff88e 100644
+--- a/src/direct_manipulation.rs
++++ b/src/direct_manipulation.rs
+@@ -105,9 +105,11 @@ impl DirectManipulationHandler {
+         }
+     }
+
+-    pub fn update(&self) {
++    pub fn update(&self) -> bool {
+         unsafe {
+             self.update_manager.Update(None).log_err();
++            matches!(self.viewport.GetStatus(),
++                Ok(DIRECTMANIPULATION_RUNNING | DIRECTMANIPULATION_INERTIA))
+         }
+     }
+
+diff --git a/src/events.rs b/src/events.rs
+index b28715e..eec5818 100644
+--- a/src/events.rs
++++ b/src/events.rs
+@@ -1367,6 +1367,7 @@ impl WindowsWindowInner {
+
+     fn handle_dm_pointer_hit_test(&self, wparam: WPARAM) -> Option<isize> {
+         self.state.direct_manipulation.on_pointer_hit_test(wparam);
++        self.state.request_vsync();
+         None
+     }
+
+@@ -1379,16 +1380,17 @@ impl WindowsWindowInner {
+             }
+             // Validate the region so a nested message pump doesn't keep
+             // re-dispatching WM_PAINT for the still-invalid region in a busy
+-            // loop until the in-progress draw unwinds. The vsync thread
+-            // re-invalidates every window on each vsync (see
+-            // `begin_vsync_thread`), so the deferred frame still gets drawn,
+-            // at most one vsync late.
++            // loop until the in-progress draw unwinds. Explicitly request
++            // another vsync so this paint cannot be lost.
++            self.state.request_vsync();
+             unsafe { ValidateRect(Some(handle), None).ok().log_err() };
+             return Some(0);
+         };
+         let mut request_frame = self.state.callbacks.request_frame.take()?;
+
+-        self.state.direct_manipulation.update();
++        if self.state.direct_manipulation.update() {
++            self.state.request_vsync();
++        }
+
+         let events = self.state.direct_manipulation.drain_events();
+         if !events.is_empty() {
+diff --git a/src/platform.rs b/src/platform.rs
+index e8cd2a7..0bdccbf 100644
+--- a/src/platform.rs
++++ b/src/platform.rs
+@@ -59,7 +59,7 @@ pub struct WindowsPlatform {
+     /// The windowing mode to start in, applied when `run` starts. Windowed when unset.
+     initial_windowing: RefCell<Option<WindowingRequest>>,
+     /// Set to stop the current `VSyncProvider` thread, which runs while windowed.
+-    vsync_stop: RefCell<Option<Arc<AtomicBool>>>,
++    vsync_stop: RefCell<Option<(Arc<AtomicBool>, std::sync::mpsc::SyncSender<()>)>>,
+     // The below members will never change throughout the entire lifecycle of the app.
+     /// Created with `headless()`: never windowed, and without a real text system.
+     headless: bool,
+@@ -455,17 +455,21 @@ impl WindowsPlatform {
+
+     /// Stops vsync and releases the graphics session. No window may be open.
+     fn detach_gpu(&self) {
+-        if let Some(stop) = self.vsync_stop.borrow_mut().take() {
++        if let Some((stop, wake)) = self.vsync_stop.borrow_mut().take() {
+             // Not joined: the thread can be sending this thread a message. It exits after its
+             // next vsync, and drops its reference to the devices then.
+             stop.store(true, Ordering::Release);
++            let _ = wake.try_send(());
+         }
+         self.inner.state.graphics.borrow_mut().take();
+     }
+
+     fn begin_vsync_thread(&self, mut device_monitor: impl FnMut() -> Result<()> + Send + 'static) {
+         let stop = Arc::new(AtomicBool::new(false));
+-        *self.vsync_stop.borrow_mut() = Some(stop.clone());
++        // One pending frame covers every window. Only this session may
++        // consume its notifications, including wakeups during a draw.
++        let (wake, demand) = std::sync::mpsc::sync_channel(1);
++        *self.vsync_stop.borrow_mut() = Some((stop.clone(), wake));
+         let validation_number = self.inner.validation_number;
+         let all_windows = Arc::downgrade(&self.raw_window_handles);
+
+@@ -474,6 +478,12 @@ impl WindowsPlatform {
+             .spawn(move || {
+                 let vsync_provider = VSyncProvider::new();
+                 loop {
++                    // DWM has no input to deliver while the scene is idle.
++                    // Keep a slow heartbeat for cloaking and device recovery.
++                    let _ = demand.recv_timeout(std::time::Duration::from_millis(250));
++                    if stop.load(Ordering::Acquire) {
++                        break;
++                    }
+                     let signal_source = vsync_provider.wait_for_vsync();
+                     let signal_at = PlatformFrameSignal::capture(gpui_scheduler::Instant::now);
+                     if stop.load(Ordering::Acquire) {
+@@ -778,6 +788,10 @@ impl Platform for WindowsPlatform {
+         options: WindowParams,
+     ) -> Result<Box<dyn PlatformWindow>> {
+         let window = WindowsWindow::new(handle, options, self.generate_creation_info()?)?;
++        if let Some((_, wake)) = self.vsync_stop.borrow().as_ref() {
++            let _ = window.state.wake_vsync.set(wake.clone());
++            let _ = wake.try_send(());
++        }
+         let handle = window.get_raw_handle();
+         self.raw_window_handles.write().push(TrackedWindow {
+             handle: handle.into(),
+@@ -1511,8 +1525,9 @@ unsafe fn power_saving_status(lparam: LPARAM) -> Option<bool> {
+
+ impl Drop for WindowsPlatform {
+     fn drop(&mut self) {
+-        if let Some(stop) = self.vsync_stop.borrow_mut().take() {
++        if let Some((stop, wake)) = self.vsync_stop.borrow_mut().take() {
+             stop.store(true, Ordering::Release);
++            let _ = wake.try_send(());
+         }
+         unsafe {
+             if let Some(notification) = self.suspend_resume_notification.borrow_mut().take() {
+diff --git a/src/window.rs b/src/window.rs
+index 24677fa..ad01e3e 100644
+--- a/src/window.rs
++++ b/src/window.rs
+@@ -58,6 +58,7 @@ pub struct WindowsWindowState {
+
+     pub callbacks: Callbacks,
+     pub frame_signal: Arc<PlatformFrameSignal>,
++    pub wake_vsync: std::cell::OnceCell<std::sync::mpsc::SyncSender<()>>,
+     pub input_handler: Cell<Option<PlatformInputHandler>>,
+     pub ime_enabled: Cell<bool>,
+     pub pending_surrogate: Cell<Option<u16>>,
+@@ -115,6 +116,12 @@ pub(crate) struct WindowsWindowInner {
+ }
+
+ impl WindowsWindowState {
++    pub(crate) fn request_vsync(&self) {
++        if let Some(wake) = self.wake_vsync.get() {
++            let _ = wake.try_send(());
++        }
++    }
++
+     fn new(
+         hwnd: HWND,
+         graphics: &GraphicsSession,
+@@ -174,6 +181,7 @@ impl WindowsWindowState {
+             min_size,
+             callbacks,
+             frame_signal: Arc::new(PlatformFrameSignal::new()),
++            wake_vsync: std::cell::OnceCell::new(),
+             input_handler: Cell::new(input_handler),
+             ime_enabled: Cell::new(true),
+             pending_surrogate: Cell::new(pending_surrogate),
+@@ -989,6 +997,11 @@ impl PlatformWindow for WindowsWindow {
+         self.state.is_fullscreen()
+     }
+
++    fn frame_waker(&self) -> Option<Rc<dyn Fn()>> {
++        let wake = self.state.wake_vsync.get()?.clone();
++        Some(Rc::new(move || { let _ = wake.try_send(()); }))
++    }
++
+     fn on_request_frame(&self, callback: Box<dyn FnMut(RequestFrameOptions)>) {
+         self.state.callbacks.request_frame.set(Some(callback));
+     }
