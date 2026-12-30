@@ -899,70 +899,113 @@ test("previewing several agents and returning to the source never prepares a for
   assert.equal(state().handoffs[root], undefined);
 });
 
-test("settling on an agent syncs without a prompt and a quick Enter joins the same operation", async () => {
-  const { boot, state, bridge, requests, transfers, sessions, root } = switchingFixture("codex");
-  const ready = Promise.withResolvers();
-  const proceed = Promise.withResolvers();
+test("selecting a model waits for Send, then Fork and Pull finish before the new message", async () => {
+  const { boot, state, bridge, requests, transfers, imports, sessions, root, saved } = switchingFixture("codex");
+  const forking = Promise.withResolvers();
+  const finishFork = Promise.withResolvers();
+  const sending = Promise.withResolvers();
+  const finishSend = Promise.withResolvers();
+  const pulling = Promise.withResolvers();
+  const finishPull = Promise.withResolvers();
   await boot(false, {
     async agentRuntimeSyncHistory(request) {
-      ready.resolve(request);
-      await proceed.promise;
+      forking.resolve(request);
+      await finishFork.promise;
       return bridge.agentRuntimeSyncHistory(request);
     },
+    async agentRuntimeSend(request) {
+      sending.resolve(request);
+      await finishSend.promise;
+      return bridge.agentRuntimeSend(request);
+    },
+    async request(method, params) {
+      if (method === "thread/inject_items") {
+        pulling.resolve(params);
+        await finishPull.promise;
+      }
+      return bridge.request(method, params);
+    },
   });
+  const chat = () => state().activeConversation();
   state().setModel("kimi", "kimi");
   state().setModel("antigravity", "antigravity");
-  const request = await ready.promise;
+  await state().sendMessage("  ");
+  await new Promise((resolve) => setTimeout(resolve, 350));
+  assert.equal(chat().handoffTarget, "antigravity");
+  assert.ok(!chat().handoffPhase && !chat().syncing && !chat().activeTurnId);
+  assert.equal(saved.has("thread.prefs." + root), false);
+  assert.deepEqual(Object.keys(sessions), [root]);
+  assert.equal(state().handoffs[root], undefined);
+
+  const first = state().sendMessage("go");
+  const request = await forking.promise;
   assert.equal(request.runtime, "antigravity");
   assert.equal(request.prompt, undefined);
   assert.equal(requests.length, 0);
-  assert.equal(state().activeConversation().handoffPhase, "fork");
-  assert.equal(state().activeConversation().activeTurnId, null);
-  const sending = state().sendMessage("go");
-  assert.equal(requests.length, 0);
-  proceed.resolve();
-  await sending;
+  assert.equal(chat().handoffPhase, "fork");
+  assert.ok(chat().activeTurnId.startsWith("local-turn:"));
+  assert.equal(chat().turns.at(-1).items[0].content[0].text, "go");
+  assert.equal(state().setModel("kimi", "kimi"), false);
+  finishFork.resolve();
+  const { runId, runtime, prompt } = await sending.promise;
+  assert.equal(prompt, "go");
+  assert.equal(chat().handoffPhase, "fork");
+  assert.equal(chat().syncing, null);
+  state().handleAgentRuntimeEvent({ runId, runtime, handoffReady: true });
+  assert.equal(chat().handoffPhase, null);
+  finishSend.resolve();
+  await first;
   assert.equal(requests.length, 1);
-  assert.equal(requests[0].prompt, "go");
   assert.equal(transfers.length, 1);
-  assert.deepEqual(Object.keys(sessions), ["native", "antigravity:abc"]);
+  assert.deepEqual(Object.keys(sessions), [root, "antigravity:abc"]);
+
   state().setModel("codex", "codex");
   await new Promise((resolve) => setTimeout(resolve, 350));
+  assert.equal(imports.length, 0);
+  assert.equal(state().handoffs[root].active, "antigravity");
+  assert.ok(!chat().syncing && !chat().handoffPhase);
+  const second = state().sendMessage("back");
+  const params = await pulling.promise;
+  assert.equal(chat().handoffPhase, "pull");
+  assert.equal(params.threadId, root);
+  assert.equal(params.items[0].content[0].text, "go");
   assert.equal(requests.length, 1);
+  finishPull.resolve();
+  await second;
+  assert.equal(imports.length, 1);
+  assert.equal(requests.length, 2);
+  assert.equal(requests[1].input[0].text, "back");
+  assert.equal(chat().handoffPhase, null);
   assert.equal(state().handoffs[root].active, "codex");
-  assert.equal(state().activeConversation().lastSync.kind, "pull");
-  assert.equal(state().activeConversation().lastSync.count, 1);
 });
 
-test("switching and reopening before typing reuses the receiver and writes no redundant history", async () => {
+test("a preview is not restored as a completed switch, and later sends reuse the receiver", async () => {
   const { boot, root, state, ids, transfers, requests, sessions, imports } = switchingFixture("codex");
-  const select = async (runtime, kind, count) => {
-    assert.ok(state().setModel(runtime, runtime));
-    for (let n = 0; n < 100 && !state().activeConversation().lastSync; n++) {
-      await new Promise((resolve) => setTimeout(resolve, 10));
-    }
-    const { lastSync } = state().activeConversation();
-    assert.equal(lastSync?.kind, kind);
-    assert.equal(lastSync?.count, count);
-    assert.equal(state().activeThreadId, root);
-    assert.equal(state().handoffs[root].active, runtime);
-    assert.equal(state().handoffs[root].hops.length, 0);
-    assert.equal(state().activeConversation().turns.length, 1);
-  };
   await boot();
-  await select("kimi", "fork", 1);
-  await boot();
-  assert.equal(state().runtime, "kimi");
-  assert.equal(state().sessionOwners[ids.kimi], root);
-  await select("codex", "pull", 0);
+  assert.ok(state().setModel("kimi", "kimi"));
+  await new Promise((resolve) => setTimeout(resolve, 350));
   await boot();
   assert.equal(state().runtime, "codex");
   assert.equal(activeCodexId(state()), root);
-  await select("kimi", "pull", 0);
-  assert.equal(transfers.length, 1);
-  assert.equal(requests.length, 0);
+  assert.equal(transfers.length, 0);
+  assert.ok(state().setModel("kimi", "kimi"));
+  await state().sendMessage("first");
+  const kimi = ids.kimi;
+  assert.ok(state().setModel("codex", "codex"));
+  await new Promise((resolve) => setTimeout(resolve, 350));
+  await boot();
+  assert.equal(state().runtime, "kimi");
+  assert.equal(state().sessionOwners[kimi], root);
   assert.equal(imports.length, 0);
-  assert.deepEqual(Object.keys(sessions), [root, ids.kimi]);
+  assert.ok(state().setModel("codex", "codex"));
+  await state().sendMessage("second");
+  assert.ok(state().setModel("kimi", "kimi"));
+  await state().sendMessage("third");
+  assert.equal(requests[2].sessionId, kimi.split(":")[1]);
+  assert.deepEqual(Array.from(transfers[1].nativeHistory, (turn) => turn.user), ["second"]);
+  assert.equal(transfers.length, 2);
+  assert.equal(imports.length, 1);
+  assert.deepEqual(Object.keys(sessions), [root, kimi]);
 });
 
 test("a newly allocated Codex ID never flashes in the sidebar during a slow import", async () => {
@@ -1019,7 +1062,7 @@ test("late CLI discovery does not change the destination, but another account bl
   assert.equal(requests.at(-1).sessionId, ids.kimi.split(":")[1]);
 });
 
-test("a local sync retries just the receipt, and a busy receiver retries without sending the draft", async () => {
+test("a busy receiver blocks the send and a lost receipt only retries the commit", async () => {
   const { boot, state, root, requests, confirmations, transfers, bridge } = switchingFixture("codex");
   const operations = [];
   let busy = true;
@@ -1039,25 +1082,65 @@ test("a local sync retries just the receipt, and a busy receiver retries without
       return bridge.agentRuntimeSyncHistory(request);
     },
   });
-  const select = async () => {
-    assert.ok(state().setModel("claude", "claude"));
-    for (let i = 0; i < 100; i++) {
-      const chat = state().activeConversation();
-      if (!chat.syncing && (chat.lastSync || chat.syncError)) return chat;
-      await new Promise((resolve) => setTimeout(resolve, 10));
-    }
-    throw new Error("Sync timed out");
-  };
-  assert.match((await select()).syncError, /busy/);
+  assert.ok(state().setModel("claude", "claude"));
+  assert.equal(await state().sendMessage("draft"), false);
+  assert.match(state().activeConversation().syncError, /busy/);
   assert.equal(state().handoffs[root], undefined);
-  busy = false;
-  assert.equal((await select()).lastSync.kind, "fork");
-  assert.deepEqual(operations.map((r) => r.action), ["begin", "cancel", "begin", "commit", "commit"]);
-  assert.equal(operations.at(-1).operation, operations.at(-2).operation);
-  assert.equal(operations.at(-1).link.revision, operations.at(-2).link.revision);
-  assert.equal(transfers.length, 1);
   assert.equal(requests.length, 0);
+  assert.equal(transfers.length, 0);
+  busy = false;
+  await state().sendMessage("draft");
+  assert.deepEqual(operations.map((r) => r.action), ["begin", "cancel", "begin", "commit", "commit", "begin", "commit"]);
+  assert.equal(operations[3].operation, operations[4].operation);
+  assert.equal(operations[3].link.revision, operations[4].link.revision);
+  assert.equal(transfers.length, 1);
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].prompt, "draft");
   assert.equal(confirmations.length, 0);
+});
+
+test("a pending Antigravity transfer is acknowledged inline and never re-sends the draft", async () => {
+  const { boot, state, root, requests, transfers, confirmations } = switchingFixture("kimi");
+  const operations = [];
+  let pending = true;
+  await boot(true, {
+    async conversationJournal(request) {
+      operations.push(request.action);
+      if (request.action === "workspace") return "stable";
+      if (request.action === "begin" && pending) return { unresolved: "earlier", kind: "fork" };
+      if (request.action === "release") {
+        assert.equal(request.operation, "earlier");
+        assert.equal(request.root, root);
+        pending = false;
+      }
+      return { saved: true };
+    },
+  });
+  state().setModel("antigravity", "antigravity");
+  await new Promise((resolve) => setTimeout(resolve, 350));
+  assert.deepEqual(operations, []);
+  assert.equal(await state().sendMessage("draft"), false);
+  const chat = () => state().activeConversation();
+  assert.equal(chat().pendingReceipt.operation, "earlier");
+  assert.equal(chat().handoffPhase, null);
+  assert.equal(chat().activeTurnId, null);
+  assert.equal(chat().turns.length, 1);
+  assert.equal(await state().sendMessage("draft"), false);
+  await state().clearPendingSync(root, "wrong");
+  await state().clearPendingSync("different", "earlier");
+  assert.deepEqual(operations, ["workspace", "begin"]);
+  assert.deepEqual(confirmations, []);
+  assert.equal(requests.length, 0);
+  assert.equal(transfers.length, 0);
+  await state().clearPendingSync(root, "earlier");
+  assert.deepEqual(operations, ["workspace", "begin", "release"]);
+  assert.equal(chat().pendingReceipt, null);
+  assert.equal(requests.length, 0);
+  assert.equal(transfers.length, 0);
+  await state().sendMessage("edited draft");
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].prompt, "edited draft");
+  assert.equal(transfers.length, 1);
 });
 
 test("failed send and queued messages do not transfer a chat to the wrong agent", async () => {

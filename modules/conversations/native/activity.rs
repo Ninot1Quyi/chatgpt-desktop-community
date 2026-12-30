@@ -51,6 +51,41 @@ impl Desktop {
       })
       .into_any_element()
   }
+  // CLI startup has no percentage. Sweep a half-width highlight over the
+  // original 5rem track, or leave a full-width gradient for reduced motion.
+  fn handoff_track(&self, cx: &Cx) -> Div {
+    let c = self.colors;
+    let track = div()
+      .relative()
+      .flex_none()
+      .w(ui_size(80.))
+      .h(ui_size(3.))
+      .rounded_full()
+      .overflow_hidden()
+      .bg(c.accent_soft);
+    let half = |from, to| {
+      div().flex_1().h_full().bg(linear_gradient(
+        90.,
+        linear_color_stop(from, 0.),
+        linear_color_stop(to, 1.),
+      ))
+    };
+    let edge = c.accent.opacity(0.);
+    let highlight =
+      row().absolute().top_0().h_full().child(half(edge, c.accent)).child(half(c.accent, edge));
+    if self.reduce_motion(cx) {
+      return track.child(highlight.left_0().w_full());
+    }
+    let sweep = Animation::new(Duration::from_millis(1200))
+      .repeat()
+      .with_easing(|t| cubic_bezier(t, [0.42, 0., 0.58, 1.]));
+    track.child(
+      highlight
+        .w(relative(0.5))
+        .with_animation("handoff-sweep", sweep, |bar, t| bar.left(relative(1.5 * t - 0.5))),
+    )
+  }
+
   pub(super) fn waiting_view(&self, cx: &Cx) -> Div {
     let c = self.colors;
     let wait = &self.state["waiting"];
@@ -66,6 +101,18 @@ impl Desktop {
       _ => self.t("Preparing context"),
     }
     .replace("{agent}", agent_name(runtime));
+    if !wait["phase"].text().is_empty() {
+      return area.child(
+        row()
+          .w_full()
+          .gap(ui_size(8.))
+          .text_color(c.sub)
+          .text_size(ui_size(14.))
+          .h(ui_size(21.))
+          .child(self.handoff_track(cx))
+          .child(div().min_w_0().truncate().child(text)),
+      );
+    }
     area.child(
       self.pulse(
         row()

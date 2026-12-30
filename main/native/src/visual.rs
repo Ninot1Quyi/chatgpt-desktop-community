@@ -342,30 +342,24 @@ impl Scene<'_> {
     self.path.push("handoff");
     self.cx.update(|_, cx| self.view.read(cx).act("openThread", json!(["build"])))?;
     self.until("initial conversation", |app| app.active() == "build" && app.turns.len() == 1).await?;
+    let mut previous = "codex";
     for (i, (runtime, phase, prompt)) in [
       ("kimi", "fork", "再检查一下缓存配置。"),
       ("codex", "pull", "按刚才的结果继续。"),
-      ("kimi", "pull", ""),
+      ("kimi", "pull", "把最新的验证结果整理一下。"),
+      ("antigravity", "fork", "确认这次构建有没有遗漏的步骤。"),
     ]
     .into_iter()
     .enumerate()
     {
-      self.cx.update(|_, cx| {
-        let app = self.view.read(cx);
-        app.act("setModel", json!([app.state["modelsByRuntime"][runtime][0]["model"], runtime]));
+      self.cx.update(|window, cx| {
+        self.view.update(cx, |app, cx| {
+          app.editor.update(cx, |editor, cx| editor.set_value(prompt, window, cx));
+          app.act("setModel", json!([app.state["modelsByRuntime"][runtime][0]["model"], runtime]));
+        });
       })?;
-      self
-        .until("local sync with no send", |app| {
-          let receipt = &app.state["chat"]["lastSync"];
-          receipt["runtime"] == runtime
-            && receipt["kind"] == phase
-            && receipt["count"] == 1
-            && app.state["historyStatus"]["busy"] == false
-            && app.state["threadAgent"] == runtime
-        })
-        .await?;
-      // Hidden windows may not receive display ticks. Draw both ends of the
-      // transition before checking that the sidebar also followed the switch.
+      self.until("model preview", |app| app.state["runtime"] == runtime).await?;
+      // Outwait the former 250ms write timer and finish the theme transition.
       self.redraw()?;
       self.wait(700).await;
       self.redraw()?;
@@ -373,21 +367,77 @@ impl Scene<'_> {
         let app = self.view.read(cx);
         let (label, opacity) = app.lighting.mark();
         ensure!(label == runtime && opacity > 0.99, "Sidebar still shows {label} for {runtime}");
-        ensure!(app.active() == "build" && app.turns.len() == i + 1, "Switch created a visible turn");
-        ensure!(app.state["chat"]["activeTurnId"].is_null(), "Sync started a turn");
+        ensure!(app.active() == "build" && app.turns.len() == i + 1, "Preview changed the conversation");
+        ensure!(app.state["threadAgent"] == previous, "Preview changed the owner");
+        ensure!(app.state["chat"]["handoffTarget"] == runtime, "Missing preview target");
+        ensure!(app.editor.read(cx).value() == prompt, "Preview lost the draft");
+        ensure!(
+          app.state["historyStatus"].is_null()
+            && app.state["chat"]["syncing"].is_null()
+            && app.state["chat"]["activeTurnId"].is_null()
+            && app.state["waiting"].is_null(),
+          "Preview started a transfer"
+        );
         Ok::<_, anyhow::Error>(())
       })??;
-      self.capture(&format!("{phase}-{runtime}"))?;
-      if !prompt.is_empty() {
+      if i == 0 || runtime == "antigravity" {
+        self.capture(&format!("preview-{runtime}"))?;
+      }
+      self.pointer(1130., 782., true)?;
+      if i == 0 {
         self
-          .cx
-          .update(|_, cx| self.view.read(cx).act("compose", json!(["thread:build", {"text":prompt}])))?;
-        self
-          .until("fixture response", |app| {
-            app.turns.len() == i + 2 && app.state["chat"]["activeTurnId"].is_null()
+          .until("unconfirmed previous transfer", |app| {
+            app.state["historyStatus"]["operation"] == "interrupted"
+              && app.state["chat"]["activeTurnId"].is_null()
           })
           .await?;
+        self.wait(150).await;
+        self.capture("unconfirmed")?;
+        self.cx.update(|_, cx| {
+          let app = self.view.read(cx);
+          ensure!(app.editor.read(cx).value() == prompt, "Failed sync lost the draft");
+          Ok::<_, anyhow::Error>(())
+        })??;
+        self.pointer(1086., 684., true)?;
+        self
+          .until("acknowledged but not sent", |app| {
+            app.state["historyStatus"].is_null()
+              && app.state["chat"]["activeTurnId"].is_null()
+              && app.turns.len() == 1
+          })
+          .await?;
+        self.cx.update(|window, cx| self.view.update(cx, |app, cx| app.send_message(window, cx)))?;
       }
+      self
+        .until("history progress", |app| {
+          app.state["waiting"]["phase"] == phase
+            && app.state["waiting"]["runtime"] == runtime
+            && app.state["chat"]["syncing"] == runtime
+            && app.turns.len() == i + 2
+        })
+        .await?;
+      self.redraw()?;
+      self.wait(510).await;
+      let first = self.pixels(&format!("{phase}-{runtime}"))?;
+      if runtime == "antigravity" && !self.cx.update(|_, cx| self.view.read(cx).reduce_motion(cx))? {
+        self.wait(240).await;
+        let next = self.pixels("fork-antigravity-next")?;
+        // The track is under the last message, left of the phase label.
+        let changed = (417..497)
+          .filter(|&x| (645..656).any(|y| sample(&first, x, y)[0].abs_diff(sample(&next, x, y)[0]) > 24))
+          .count();
+        ensure!(changed > 8, "The handoff highlight did not move");
+      }
+      self.cx.update(|_, cx| self.view.read(cx).client.finish_sample_sync())?;
+      self
+        .until("fixture response", |app| {
+          app.turns.len() == i + 2
+            && app.state["chat"]["activeTurnId"].is_null()
+            && app.state["threadAgent"] == runtime
+            && app.state["waiting"].is_null()
+        })
+        .await?;
+      previous = runtime;
     }
     Ok(())
   }

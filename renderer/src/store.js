@@ -840,8 +840,9 @@ export const useStore = createStore((set, get) => ({
   _restoreComposer(threadId, runtime) {
     get().setRuntime(runtime, { quiet: true, force: true, saveThreadPrefs: false });
     const current = get().conversations[threadId];
-    if (current?.handoffTarget && !current.activeTurnId && !current.syncing) {
-      get()._mutateConv(threadId, (conv) => ({ ...conv, handoffTarget: null, syncError: null }));
+    if ((current?.handoffTarget || current?.pendingReceipt) && !current.activeTurnId && !current.syncing) {
+      // Only dismiss the local warning. The journal still guards the next send.
+      get()._mutateConv(threadId, (conv) => ({ ...conv, handoffTarget: null, syncError: null, pendingReceipt: null }));
     }
     const prefs = stored(`thread.prefs.${threadId}`, null);
     const models = get().modelsByRuntime[runtime] || [];
@@ -1074,6 +1075,7 @@ export const useStore = createStore((set, get) => ({
       return;
     }
 
+    if (current?.pendingReceipt) return false;
     if (activeThreadId && current.activeTurnId) {
       return get().sendDuringTurn({
         id: crypto.randomUUID(), threadId: activeThreadId, runtime, text, images, mentions,
@@ -1135,8 +1137,7 @@ export const useStore = createStore((set, get) => ({
             ...conv,
             renderKey: conv.renderKey || shownId,
             runRuntime: runtime,
-            lastSync: null,
-            handoffPhase: switching ? conv.handoffPhase || "prepare" : null,
+            handoffPhase: switching ? "prepare" : null,
             ...(switching && { plan: null, diff: null, tokenUsage: null }),
             activeTurnId: localTurnId,
             turns: upsertTurn(conv.turns, optimisticTurn),
@@ -1183,7 +1184,7 @@ export const useStore = createStore((set, get) => ({
           runtime,
           sessionId,
           latestOnly: linked,
-          ...(linked && (switching || !sessionId) && { handoff: true }),
+          ...(linked && (switching || plan.kind === "fork" || !sessionId) && { handoff: true }),
           ...(runtime === "antigravity" && sessionId && {
             nativeVersion: linked ? plan.cursor.version : current.nativeVersion,
             nativeCount: linked ? plan.segment.offset + plan.segment.count : current.turns.length,
@@ -1370,6 +1371,7 @@ export const useStore = createStore((set, get) => ({
             ...conv,
             runRuntime: null,
             handoffPhase: null,
+            ...(e.pendingReceipt && { pendingReceipt: e.pendingReceipt }),
             activeTurnId: conv.activeTurnId === localTurnId ? null : conv.activeTurnId,
             turns: conv.turns.filter((t) => t.id !== localTurnId),
           };
@@ -1377,7 +1379,7 @@ export const useStore = createStore((set, get) => ({
         if (tempThreadId) delete conversations[tempThreadId];
         return { conversations, activeThreadId: tempThreadId && s.activeThreadId === tempThreadId ? null : s.activeThreadId };
       });
-      get().toast(`Send failed: ${e.message}`, "error");
+      if (!e.pendingReceipt) get().toast(`Send failed: ${e.message}`, "error");
       return false;
     } finally {
       if (plan && get().pendingCodex[threadId]?.plan === plan) {
@@ -1482,17 +1484,15 @@ export const useStore = createStore((set, get) => ({
       if (!quiet) get().toast(`${runtimeLabel(runtime)} has no available models`, "error");
       return false;
     }
-    const active = get().conversations[activeId];
-    const retry = active?.syncError && active.handoffTarget === runtime;
-    if (!force && activeId && (runtime !== get().runtime || retry)) {
+    if (!force && activeId && runtime !== get().runtime) {
       if (quiet || !canSwitchAgent(get())) return false;
       const link = get().handoffs[activeId];
       const origin = link?.origin || runtimeForThread(get().activeConversation()?.thread, activeId);
       const previous = link?.active || link?.hops.at(-1)?.runtime || origin;
+      // A model selection is a preview. Only sendMessage can start a transfer.
       get()._mutateConv(activeId, (conv) => ({
-        ...conv, handoffTarget: runtime === previous ? null : runtime, lastSync: null, syncError: null,
+        ...conv, handoffTarget: runtime === previous ? null : runtime, syncError: null, pendingReceipt: null,
       }));
-      get().scheduleHistorySync(activeId, origin, runtime);
     }
     const selections = { ...get().modelSelections };
     const selected = models.length
@@ -1525,9 +1525,7 @@ export const useStore = createStore((set, get) => ({
       get().toast(`Model "${model}" does not belong to ${runtimeLabel(runtime)}`, "error");
       return false;
     }
-    const current = get().activeConversation();
-    const retry = current?.syncError && current.handoffTarget === runtime;
-    if ((runtime !== get().runtime || retry) && !get().setRuntime(runtime, { saveThreadPrefs: false })) return false;
+    if (runtime !== get().runtime && !get().setRuntime(runtime, { saveThreadPrefs: false })) return false;
     const selections = { ...get().modelSelections, [runtime]: model };
     set({ model, modelSelections: selections, models });
     persist("composer.runtime", runtime);

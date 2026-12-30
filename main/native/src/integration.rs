@@ -852,6 +852,10 @@ fn previewing_a_model_in_an_existing_thread_keeps_its_history_and_draft() -> Res
     assert_eq!(win.state["turns"]["length"], 1);
     assert!(win.state["running"].as_array().unwrap().is_empty());
     assert_eq!(win.state["composerKey"], draft);
+    assert_eq!(win.state["threadAgent"], "codex");
+    assert!(win.state["historyStatus"].is_null());
+    assert!(win.state["chat"]["syncing"].is_null());
+    assert!(win.state["waiting"].is_null());
     assert_eq!(
       win.state["chat"]["handoffTarget"],
       if runtime == "codex" { Value::Null } else { json!(runtime) }

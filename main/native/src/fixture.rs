@@ -8,6 +8,8 @@ use std::collections::VecDeque;
 pub struct Sample {
   #[cfg(feature = "visual-tests")]
   pending_quota: Option<(u64, Value)>,
+  #[cfg(feature = "visual-tests")]
+  pub pending_sync: Option<(u64, Value)>,
   next: u32,
   turns: u64,
   reset_used: bool,
@@ -785,6 +787,14 @@ fn exchange(id: &str, prompt: &str, answer: &str) -> Value {
 }
 
 pub fn prepare(path: &std::path::Path) -> Result<()> {
+  #[cfg(feature = "visual-tests")]
+  if crate::fixture_background() && std::env::var("COMMUNITY_FIXTURE").as_deref() == Ok("handoff") {
+    // Simulate reopening the isolated profile after an interrupted transfer.
+    crate::conversations::journal::Journal::new(path).apply(
+      1,
+      &json!({"action":"begin","operation":"interrupted","root":"build","pending":{"kind":"fork","runtime":"kimi"}}),
+    )?;
+  }
   if std::env::var("COMMUNITY_FIXTURE").as_deref() == Ok("local") {
     let home = path.parent().unwrap().join(".codex");
     std::fs::create_dir_all(&home)?;

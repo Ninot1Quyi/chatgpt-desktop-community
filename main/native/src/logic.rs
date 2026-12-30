@@ -46,17 +46,6 @@ impl Logic {
           Sha256::digest(bytes).to_vec()
         }),
       )?;
-      globals.set(
-        "nativeConfirm",
-        Func::from(|message: String| {
-          rfd::MessageDialog::new()
-            .set_title(env!("PRODUCT_NAME"))
-            .set_description(message)
-            .set_buttons(rfd::MessageButtons::YesNo)
-            .show()
-            == rfd::MessageDialogResult::Yes
-        }),
-      )?;
       ctx
         .eval::<(), _>(include_str!(concat!(env!("OUT_DIR"), "/logic.js")))
         .catch(&ctx)

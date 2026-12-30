@@ -27,21 +27,17 @@ export async function reserve(api, root, revision, operation, pending) {
   if (!api.conversationJournal) return;
   const result = await api.conversationJournal({ action: "begin", operation, root, revision, pending });
   if (!result.unresolved) return;
-  const warning = result.kind
-    ? "A previous local sync may have written history. Check both sessions before clearing this receipt. A later retry could duplicate imported messages."
-    : "A previous operation has no final receipt. Check the agent history and files. Clear the pending operation without retrying it?";
-  if (window.confirm(warning)) {
-    await api.conversationJournal({ action: "release", operation: result.unresolved, root });
-  }
-  throw new Error("Previous delivery was uncertain. No message was sent.");
+  // Keep the journal intact until the user checks both histories. A modal
+  // here would block the logic thread, including updates from other chats.
+  throw Object.assign(new Error("Previous delivery was uncertain. No message was sent."), {
+    pendingReceipt: { operation: result.unresolved, kind: result.kind },
+  });
 }
 
-// One selection and a fast Enter can arrive together. Both join the same
-// file operation. A completed sync gets its own durable receipt *before*
-// turn/start or session/prompt, so a failed send cannot import history twice.
+// Only an accepted send may write history. Commit the transfer before
+// turn/start or session/prompt so a failed send cannot import history twice.
 export function createLocalSync(set, get, { api, save, validSession }) {
   const running = new Map();
-  let scheduled;
 
   function validTarget(root, runtime, id, existing) {
     const state = get();
@@ -107,14 +103,13 @@ export function createLocalSync(set, get, { api, save, validSession }) {
         const live = get();
         const conv = live.conversations[root];
         if (!conv?.loaded || live.isChatHidden(root) || live.handoffs[root] !== link
-          || (conv.turns !== current.turns && !(conv.activeTurnId?.startsWith("local-turn:")
-            && conv.runRuntime === runtime && conv.turns.length === current.turns.length + 1))
+          || !conv.activeTurnId?.startsWith("local-turn:") || conv.runRuntime !== runtime
+          || conv.turns.length !== current.turns.length + 1
           || live.providers[runtime] !== "enabled" || profileId(live, runtime) !== account) {
           throw new Error("The conversation changed during synchronization");
         }
       };
       ensureCurrent();
-      if (count) get()._mutateConv(root, (conv) => ({ ...conv, handoffPhase: plan.kind, syncCount: count }));
       await reserve(api, root, link?.revision, operation, {
         runtime, target: plan.sessionId, boundary: plan.segment.id, kind: plan.kind,
       });
@@ -142,30 +137,28 @@ export function createLocalSync(set, get, { api, save, validSession }) {
     plan.cursor.sessionId = plan.sessionId;
     // Retain only the receipt, never a second copy of the imported text.
     delete plan.history;
-    return { ...plan, transferred: count };
+    return plan;
   }
 
   function prepare(root, current, origin, runtime, model) {
-    clearTimeout(scheduled);
     const prior = running.get(root);
     if (prior) {
       if (prior.runtime !== runtime) return Promise.reject(new Error("Another agent is still syncing"));
       return prior.promise;
     }
-    const changing = current.handoffTarget === runtime || !receiver(get().handoffs[root], runtime);
+    const fork = !receiver(get().handoffs[root], runtime);
+    const changing = current.handoffTarget === runtime || fork;
     if (changing) {
       get()._mutateConv(root, (conv) => ({
-        ...conv, syncing: runtime, handoffPhase: "prepare", syncCount: null, lastSync: null, syncError: null,
+        ...conv, syncing: runtime, handoffPhase: fork ? "fork" : "pull", syncError: null,
       }));
     }
-    const run = { runtime, fork: !receiver(get().handoffs[root], runtime) };
+    const run = { runtime, fork };
     running.set(root, run);
     run.promise = sync(root, current, origin, runtime, model).then((plan) => {
       if (changing) {
-        const receipt = { runtime, kind: plan.kind, count: plan.transferred };
         get()._mutateConv(root, (conv) => ({
-          ...conv, handoffTarget: null, lastSync: conv.activeTurnId ? null : receipt,
-          plan: null, diff: null, tokenUsage: null,
+          ...conv, handoffTarget: null, plan: null, diff: null, tokenUsage: null,
         }));
         if (get().activeThreadId === root && get().runtime === runtime) get()._saveThreadPrefs();
       }
@@ -178,7 +171,9 @@ export function createLocalSync(set, get, { api, save, validSession }) {
     }).finally(() => {
       running.delete(root);
       if (changing && get().conversations[root]) {
-        get()._mutateConv(root, (conv) => ({ ...conv, syncing: null, handoffPhase: null, syncCount: null }));
+        // Keep the track through CLI startup. handoffReady, turn/started or
+        // the send's error/finish path clears the phase.
+        get()._mutateConv(root, (conv) => ({ ...conv, syncing: null }));
       }
     });
     return run.promise;
@@ -191,19 +186,15 @@ export function createLocalSync(set, get, { api, save, validSession }) {
       const pending = [...running.values()].filter((item) => item.fork && item.runtime === runtime && item.promise);
       return pending.length ? Promise.allSettled(pending.map((item) => item.promise)) : null;
     },
-    scheduleHistorySync(root, origin, runtime) {
-      clearTimeout(scheduled);
-      scheduled = setTimeout(() => {
-        const state = get();
-        const current = state.conversations[root];
-        if (state.activeThreadId !== root || state.runtime !== runtime || current?.handoffTarget !== runtime
-          || current.activeTurnId || !current.loaded || current.readOnly || state.isChatHidden(root)) return;
-        prepare(root, current, origin, runtime, state.model).catch((error) => {
-          if (get().activeThreadId === root && !get().conversations[root]?.activeTurnId) {
-            get().toast(error.message, "error");
-          }
-        });
-      }, 250);
+    async clearPendingSync(root, operation) {
+      const state = get();
+      const chat = state.conversations[root];
+      if (state.activeThreadId !== root || !operation || chat?.pendingReceipt?.operation !== operation
+        || chat.activeTurnId || chat.syncing) return;
+      await api.conversationJournal({ action: "release", root, operation });
+      if (get().conversations[root]?.pendingReceipt?.operation === operation) {
+        get()._mutateConv(root, (conv) => ({ ...conv, pendingReceipt: null, syncError: null }));
+      }
     },
     async prepareForSend(root, current, origin, runtime, model, request) {
       referencedTurn(current.turns, request);

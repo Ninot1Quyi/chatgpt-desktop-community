@@ -21,20 +21,21 @@ Windows 主窗口可按住顶部菜单与右侧窗口按钮之间的空白处拖
 
 ## 在一个对话里切换 Agent
 
-等回复和队列结束，直接在右下角选目标 Agent 的模型。停留约 250 毫秒便开始同步，快速划过中间几项不创建会话。立刻按 Enter 会等待同一次同步，完成后才发送你的新消息。切换同一 Agent 的模型无需同步。
+等回复和队列结束，在右下角选择目标 Agent 的模型。选中模型后可以继续编辑草稿、改选或切回原 Agent，这时不会创建或修改目标会话。点击发送或按 Enter 后，社区版才开始同步，并在新消息下方显示进度条。历史写入并校验成功后才会把本次输入交给目标 Agent。切换同一 Agent 的模型无需跨 Agent 同步。
 
-| 你做的操作 | 输入框上方的提示 | 本机发生的变化 |
+| 你做的操作 | 新消息下方的提示 | 本机发生的变化 |
 | --- | --- | --- |
-| 在 Codex 里工作了一轮，第一次切到 Kimi Code | [Fork](screenshots/native-fork-kimi-zh.png) | 在 Kimi 的本地格式中建立一份会话，导入已有的一轮问答。 |
-| 让 Kimi 工作了一轮，再切回 Codex | [Pull 到 Codex](screenshots/native-pull-codex-zh.png) | 在最初的 Codex 线程中补入这一轮。 |
-| 让 Codex 又完成一轮，再切到 Kimi | [Pull 到 Kimi](screenshots/native-pull-kimi-zh.png) | 复用第一次创建的 Kimi 会话，只补最近一轮。 |
-| 两边没有新增问答，再次切换 | 原会话已是最新 | 保留选择，不重复追加记录。 |
+| 在 Codex 里工作了一轮，第一次向 Kimi Code 发送消息 | [Fork](screenshots/native-fork-kimi-zh.png) | 在 Kimi 的本地格式中建立一份会话，导入已有的一轮问答。 |
+| 让 Kimi 工作了一轮，再向 Codex 发送消息 | [Pull 到 Codex](screenshots/native-pull-codex-zh.png) | 在最初的 Codex 线程中补入这一轮。 |
+| 让 Codex 又完成一轮，再向 Kimi 发送消息 | [Pull 到 Kimi](screenshots/native-pull-kimi-zh.png) | 复用第一次创建的 Kimi 会话，只补最近一轮。 |
+| 从 Kimi [选择 Antigravity](screenshots/native-preview-antigravity-zh.png)，暂不发送 | 无进度条 | 保留草稿，目标会话不变。 |
+| 第一次向 Antigravity 发送消息 | [Fork 到 Antigravity](screenshots/native-fork-antigravity-zh.png) | 按当前时间线建立 Antigravity 本地会话，完成后才发送新消息。 |
 
 图中是固定示例。社区版保留原来的项目、侧栏条目和输入框草稿。切换不生成摘要、不发送模型请求、不往下一条消息里拼提示词。实际发消息时，目标 Agent 会按自己的上下文窗口和计费规则使用本地历史。所有 Agent 看到同一份工作区文件，代码改动无需再复制。工具日志、附件内容、权限和私有推理不导入，对话中的用户文字、追加指令和最终回复按顺序同步。
 
 Claude Code 使用 JSONL 父子链，Kimi Code 使用本地 wire 记录，Antigravity CLI 使用 SQLite 事务。后两者通过本机 CLI 分配会话并回读。Codex 使用本地 app-server 的 `thread/inject_items` 写入用户和助手角色消息。由持有写锁的进程维护原线程和分页索引。社区版在同一条时间线上显示完整问答，原版 Codex 的历史界面可能不单独显示补入的气泡。
 
-工作区、可识别的账号或目标记录变化时会暂停。会话还在运行、问答缺失、单次要同步的文本超过 8 MiB 或格式不兼容时，也会停止。解决原因后点“重试”只会同步，草稿需要自己发送。如果出现写入结果不明的提示，先核对两边的历史。确认后清除待处理标记不会重发消息或撤销已写入的内容。
+工作区、可识别的账号或目标记录变化时会暂停。会话还在运行、问答缺失、单次要同步的文本超过 8 MiB 或格式不兼容时，也会停止。失败时保留草稿。如果输入框上方提示[上次操作的结果未确认](screenshots/native-sync-unconfirmed-zh.png)，请先在两边的会话里核对已有消息和文件改动，避免重复导入或重复执行。点「已核对，清除标记」只清除待处理标记，已写入的历史保持不变。确认仍需发送时，再手动发送草稿。
 
 想单独尝试另一种改法，可在已完成的回复下选择“从这里继续新对话”，或使用 `/continue`。这种手动分支才会在侧栏增加一条对话。它引用所选位置前的内容，不向父会话同步分支后续记录。普通分支共用磁盘工作区。
 

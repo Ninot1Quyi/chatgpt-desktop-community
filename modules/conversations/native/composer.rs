@@ -19,7 +19,10 @@ pub(super) fn is_image(path: &Path) -> bool {
 
 impl Desktop {
   pub fn send_message(&mut self, win: &mut Window, cx: &mut Cx) {
-    if self.modal.is_some() || self.state["chat"]["readOnly"].flag() {
+    if self.modal.is_some()
+      || self.state["chat"]["readOnly"].flag()
+      || self.state["historyStatus"]["operation"].is_string()
+    {
       return;
     }
     let input = self.editor.read(cx).value().to_string();
@@ -159,30 +162,29 @@ impl Desktop {
     }
     let status = &self.state["historyStatus"];
     if let Some(text) = status["text"].as_str() {
-      let color = if status["error"].flag() { c.danger } else { c.sub };
       area = area.child(
         row()
           .w_full()
           .px(ui_size(12.))
-          .gap(ui_size(7.))
+          .gap(ui_size(8.))
           .text_size(ui_size(12.))
-          .text_color(color)
-          .child(agent_icon(status["runtime"].text(), 14., c.sub))
-          .child(div().min_w_0().truncate().child(text.to_owned()))
-          .when(!status["busy"].flag() && !status["error"].flag(), |line| line.child(icon("Check", 13.)))
-          .when(status["error"].flag(), |line| {
+          .text_color(c.danger)
+          .child(div().flex_1().min_w_0().child(text.to_owned()))
+          .when_some(status["operation"].as_str(), |line, operation| {
             line.child(
               self
                 .button(
-                  "retry-sync",
-                  run("setModel", json!([self.state["model"], status["runtime"]])),
+                  "clear-sync-marker",
+                  run("clearPendingSync", json!([self.active(), operation])),
                   cx,
                 )
-                .h(ui_size(20.))
+                .h(ui_size(26.))
+                .px(ui_size(9.))
+                .rounded(ui_size(7.))
+                .bg(c.under)
                 .flex_none()
-                .text_size(ui_size(12.))
                 .text_color(c.fg)
-                .child(self.t("Retry")),
+                .child(self.t("Checked, clear marker")),
             )
           }),
       );
@@ -368,6 +370,14 @@ impl Desktop {
           .child(icon("X", 12.)),
       );
     }
+    let blocked = status["operation"].is_string();
+    let submit = if blocked {
+      Intent::Disabled
+    } else if busy && empty {
+      run("interrupt", json!([]))
+    } else {
+      cmd("send")
+    };
     tools = tools
       .child(space())
       .child(self.model_chip(cx))
@@ -382,11 +392,11 @@ impl Desktop {
       })
       .child(
         self
-          .solid_button("send", if busy && empty { run("interrupt", json!([])) } else { cmd("send") }, cx)
+          .solid_button("send", submit, cx)
           .size(ui_size(28.))
           .rounded_full()
           .px_0()
-          .bg(if empty && !busy { c.fg.opacity(0.48) } else { c.fg })
+          .bg(if blocked || (empty && !busy) { c.fg.opacity(0.48) } else { c.fg })
           .text_color(c.surface)
           .child(icon(if busy && empty { "IconStop" } else { "ArrowUp" }, 16.)),
       );

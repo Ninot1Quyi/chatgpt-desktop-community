@@ -87,6 +87,8 @@ pub enum Event {
   Action(u64, Value),
   #[cfg(all(feature = "visual-tests", debug_assertions))]
   SampleQuota(u64, Option<u8>),
+  #[cfg(all(feature = "visual-tests", debug_assertions))]
+  FinishSampleSync(u64),
   Line(Service, u64, Value),
   Eof(Service, u64),
   Stop,
@@ -184,6 +186,11 @@ impl Client {
   pub fn sample_quota(&self, remaining: Option<u8>) {
     assert!(self.backend.sample_data);
     let _ = self.backend.bus.send(Event::SampleQuota(self.id, remaining));
+  }
+  #[cfg(all(feature = "visual-tests", debug_assertions))]
+  pub fn finish_sample_sync(&self) {
+    assert!(self.backend.sample_data);
+    let _ = self.backend.bus.send(Event::FinishSampleSync(self.id));
   }
   pub fn call(&self, action: &str, args: Value, reply: &str) {
     let _ =
@@ -526,6 +533,13 @@ impl Host {
               self.sample.quota_step(owner, remaining, &mut self.outgoing);
             }
           }
+          #[cfg(all(feature = "visual-tests", debug_assertions))]
+          Event::FinishSampleSync(owner) => {
+            let (window, response) =
+              self.sample.pending_sync.take().expect("Missing sample history reply");
+            assert_eq!(window, owner);
+            self.outgoing.push_back((window, response));
+          }
           Event::Line(service, generation, value) => {
             if self.processes.get(&service).is_some_and(|p| p.generation == generation) {
               self.line(service, value);
@@ -649,6 +663,16 @@ impl Host {
     if self.fixture
       && let Some(value) = self.sample.invoke(channel, args, &mut self.outgoing, owner)?
     {
+      // Pause only fixture replies until the progress track has been captured.
+      #[cfg(feature = "visual-tests")]
+      if (channel == "agent-runtime:sync-history" || arg["method"] == "thread/inject_items")
+        && crate::fixture_background()
+        && std::env::var("COMMUNITY_FIXTURE").as_deref() == Ok("handoff")
+      {
+        assert!(self.sample.pending_sync.is_none());
+        self.sample.pending_sync = Some((owner, json!({"id":msg["id"],"data":value})));
+        return Ok(None);
+      }
       return Ok(Some(value));
     }
     let data = match channel {

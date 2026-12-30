@@ -88,7 +88,6 @@ Object.assign(globalThis, {
       },
     },
   },
-  confirm: nativeConfirm,
   TextEncoder: class {
     encode(text) {
       const bytes = unescape(encodeURIComponent(text));

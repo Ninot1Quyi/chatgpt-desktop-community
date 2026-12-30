@@ -23,7 +23,6 @@ test("the native transport distinguishes explicit null, omitted params and empty
     module,
     nativeSend: (text) => sent.push(JSON.parse(text)),
     nativePrefs: () => "{}",
-    nativeConfirm: () => false,
     nativeUUID: () => "test",
   });
   const { rpc, receive, createUsage } = module.exports;
