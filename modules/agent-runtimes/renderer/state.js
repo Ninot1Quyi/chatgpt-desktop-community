@@ -23,11 +23,71 @@ export function normalizeProviders(value) {
 
 export function runtimeConnected(s, runtime) {
   if (s.providers && s.providers[runtime] !== "enabled") return false;
+  // Saved credentials can outlive an app-managed executable.
+  if (["missing", "configured", "invalid"].includes(s.cliStatus?.[runtime]?.source)) return false;
   if (runtime === "codex") return !s.requiresOpenaiAuth || !!s.account;
   return !!s.externalAuth?.[runtime]?.loggedIn;
 }
 
-export function createProviderSlice(set, get, { stored, persist, key, translate, historyRuntime, readAccount }) {
+function createCliActions(set, get, api) {
+  let revision = 0;
+  let changing = false;
+  async function refreshCliStatus() {
+    const request = ++revision;
+    try {
+      const { activity, ...cliStatus } = await api.agentCliStatus();
+      if (request !== revision) return;
+      set({ cliStatus, cliActivity: activity || null });
+      get().selectAvailableProvider();
+    } catch {
+      if (request !== revision) return;
+      set({ cliStatus: Object.fromEntries(RUNTIME_IDS.map((id) => [id, { source: "unavailable" }])) });
+    }
+  }
+  function applyCliProgress({ runtime, detail, done, success }) {
+    if (!RUNTIME_IDS.includes(runtime)) return;
+    ++revision;
+    if (!done) {
+      set((s) => ({ cliActivity: { runtime, detail }, cliErrors: { ...s.cliErrors, [runtime]: null } }));
+      return;
+    }
+    set({ cliActivity: null });
+    refreshCliStatus();
+    if (success && runtime !== "codex") {
+      get().clearExternalAccount(runtime);
+      get().refreshExternalAuth();
+      get().refreshRuntimeCatalog(true);
+    }
+  }
+  async function changeCli(runtime, action) {
+    const state = get();
+    const entry = state.cliStatus[runtime];
+    if (changing || state.cliActivity || !RUNTIME_IDS.includes(runtime) || state.providers[runtime] !== "enabled") return;
+    if (!(action === "install" && entry?.source === "missing") && !(action === "remove" && entry?.managed)) return;
+    changing = true;
+    applyCliProgress({ runtime, detail: { step: action === "remove" ? "remove" : "check" } });
+    try {
+      if (action === "install") await api.agentRuntimePrepare(runtime);
+      else await api.agentRuntimeUninstall(runtime);
+    } catch (error) {
+      // Native errors can contain paths, command output or signed download URLs.
+      const message = String(error?.message || "");
+      const kind = /running tasks|in progress|busy/i.test(message) ? "busy"
+        : /digest|checksum|invalid .*release|unexpected .*version/i.test(message) ? "verify" : action;
+      set((s) => ({ cliErrors: { ...s.cliErrors, [runtime]: kind } }));
+    } finally {
+      changing = false;
+      // Early rejections can occur before the host has announced an operation.
+      if (get().cliActivity?.runtime === runtime) {
+        set({ cliActivity: null });
+        await refreshCliStatus();
+      }
+    }
+  }
+  return { cliStatus: {}, cliActivity: null, cliErrors: {}, refreshCliStatus, applyCliProgress, changeCli };
+}
+
+export function createProviderSlice(set, get, { api, stored, persist, key, translate, historyRuntime, readAccount }) {
   const requests = new Map();
   function clearAccount(state, patch, id) {
     requests.delete(id);
@@ -38,6 +98,37 @@ export function createProviderSlice(set, get, { stored, persist, key, translate,
     }
   }
 
+  async function loadAccount(runtime, refresh, request) {
+    const keepLast = runtime === "antigravity";
+    while (requests.get(runtime) === request) {
+      let account = null;
+      let error = null;
+      try {
+        account = await readAccount(runtime, refresh);
+        if (keepLast && !Array.isArray(account?.groups)) throw new Error("Usage data unavailable");
+      } catch (cause) {
+        account = null;
+        error = String(cause?.message || cause);
+      }
+      // Sign-out, removal or a newer request invalidates even a successful reply.
+      if (requests.get(runtime) !== request) return;
+      // A turn finished during this read. Do not publish a superseded result
+      // or briefly drop the loading flag between consecutive CLI calls.
+      if (request.recheckWhen?.()) {
+        request.recheckWhen = null;
+        continue;
+      }
+      requests.delete(runtime);
+      if (keepLast && account) account = { ...account, checkedAt: Date.now() };
+      set((state) => ({
+        ...(keepLast && error !== null ? {} : { externalAccounts: { ...state.externalAccounts, [runtime]: account } }),
+        externalAccountErrors: { ...state.externalAccountErrors, [runtime]: error },
+        externalAccountLoading: { ...state.externalAccountLoading, [runtime]: false },
+      }));
+      return account;
+    }
+  }
+
   function usesProvider(id, agent) {
     const state = get();
     return state.handoffs[id]?.sessions[agent] || state.conversations[id]?.runRuntime === agent
@@ -45,6 +136,7 @@ export function createProviderSlice(set, get, { stored, persist, key, translate,
   }
 
   return {
+    ...createCliActions(set, get, api),
     providers: normalizeProviders(stored(key, null)),
 
     applyExternalAuth(status) {
@@ -52,36 +144,42 @@ export function createProviderSlice(set, get, { stored, persist, key, translate,
       const patch = { externalAuth: {}, externalAuthChecked: true };
       for (const id of EXTERNAL_RUNTIME_IDS) {
         const auth = state.providers[id] === "enabled" ? status?.[id] || null : null;
+        // The separate login probe can time out while agy usage is still
+        // running. Only a confirmed sign-out or missing CLI clears that session.
+        if (id === "antigravity" && (status == null || (auth?.failed && !auth.missing))
+          && runtimeConnected(state, id)) {
+          patch.externalAuth[id] = state.externalAuth[id];
+          continue;
+        }
         patch.externalAuth[id] = auth;
         if (!auth?.loggedIn) clearAccount(state, patch, id);
       }
       set(patch);
     },
 
-    async refreshExternalAccount(runtime, { refresh = false } = {}) {
+    async refreshExternalAccount(runtime, { refresh = false, recheckWhen } = {}) {
       if (get().providers[runtime] !== "enabled") return;
-      // A slow response from an earlier refresh or a signed-out session must never replace newer data.
+      // Only share a running CLI process. A completed reading is for display
+      // while the next one runs, never a substitute for checking on open.
+      if (runtime === "antigravity" && requests.has(runtime)) {
+        const request = requests.get(runtime);
+        if (typeof recheckWhen === "function") request.recheckWhen = recheckWhen;
+        return request.pending;
+      }
       const request = {};
       requests.set(runtime, request);
       set((state) => ({
         externalAccountLoading: { ...state.externalAccountLoading, [runtime]: true },
         externalAccountErrors: { ...state.externalAccountErrors, [runtime]: null },
       }));
-      let account = null;
-      let error = null;
-      try {
-        account = await readAccount(runtime, refresh);
-      } catch (cause) {
-        error = String(cause?.message || cause);
-      }
-      if (requests.get(runtime) !== request) return;
-      requests.delete(runtime);
-      set((state) => ({
-        externalAccounts: { ...state.externalAccounts, [runtime]: account },
-        externalAccountErrors: { ...state.externalAccountErrors, [runtime]: error },
-        externalAccountLoading: { ...state.externalAccountLoading, [runtime]: false },
-      }));
-      return account;
+      request.pending = loadAccount(runtime, refresh, request);
+      return request.pending;
+    },
+
+    clearExternalAccount(id) {
+      const patch = {};
+      clearAccount(get(), patch, id);
+      set(patch);
     },
 
     selectAvailableProvider() {
@@ -134,6 +232,7 @@ export function createProviderSlice(set, get, { stored, persist, key, translate,
       set(patch);
       get().selectAvailableProvider();
       if (status === "enabled") {
+        if (api) get().refreshCliStatus();
         if (id === "codex") get().loadCodexProvider();
         else {
           get().refreshHistory(id);

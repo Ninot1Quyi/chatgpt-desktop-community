@@ -60,7 +60,12 @@ test("Account uses the same local settings navigation as the other sections", ()
   assert.doesNotMatch(desktop, /chatgpt\.com\/#settings/);
   assert.doesNotMatch(settings, /key == "account"/);
   assert.ok(rust("modules/settings/native/sections.rs").includes('"account" => return self.account_section(cx)'));
-  assert.ok(account.includes('command("connect", json!(id))'));
+  const cli = rust("modules/settings/native/cli.rs");
+  assert.ok(account.includes("self.cli_row(id, cx)"));
+  assert.ok(cli.includes("self.cli_login_button(id, cx)"));
+  assert.ok(cli.includes('command("connect", json!(id))'));
+  assert.ok(cli.includes('command("install-cli", json!(id))'));
+  assert.ok(cli.includes('command("ask-remove-cli", json!(id))'));
   assert.ok(account.includes('run("api", json!(["restartAppServer"]))'));
 });
 

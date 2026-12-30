@@ -3,7 +3,7 @@ const path = require("node:path");
 const { execFile } = require("node:child_process");
 const { promisify } = require("node:util");
 const { binaryVersion } = require("./managed-codex.cjs");
-const { downloadRuntime } = require("./runtime-download.cjs");
+const { downloadRuntime, checksum } = require("./runtime-download.cjs");
 
 const execute = promisify(execFile);
 const CLAUDE = "https://storage.googleapis.com/claude-code-dist-86c565f3-f756-42ad-8dfa-d59b1c096819/claude-code-releases";
@@ -43,34 +43,82 @@ async function releaseFor(agent, host, fetchImpl) {
   if (manifest.version !== version || (claude ? entry?.binary : entry?.filename) !== expected
     || !/^[a-f0-9]{64}$/i.test(entry?.checksum)) throw new Error("Invalid agent release");
   const downloadUrl = claude ? root + "/" + key + "/" + file : root + "/" + expected;
-  return { version, downloadUrl, sha256: entry.checksum.toLowerCase(), size: entry.size };
+  const asset = { version, downloadUrl, sha256: entry.checksum.toLowerCase(), size: entry.size };
+  const compressed = "kimi-code-" + key + ".zst";
+  if (agent === "kimi" && entry.zstd?.file === compressed && /^[a-f0-9]{64}$/i.test(entry.zstd.sha256)) {
+    asset.compressed = { downloadUrl: root + "/" + compressed, sha256: entry.zstd.sha256.toLowerCase() };
+  }
+  return asset;
 }
 
-// Discovery is always offline. Only explicit prepare, login and run requests
-// may fetch a binary. Keep all files outside the provider's own directories.
-function createLocalRuntimes({ directory, platformHost, fetchImpl, probe = binaryVersion }) {
+// Discovery, login and removal never download anything. Only an explicit
+// prepare request can populate the application's private runtime directory.
+function createLocalRuntimes({ directory, platformHost, fetchImpl, unpackZstd, probe = binaryVersion, progress = () => {} }) {
   const host = { ...platformHost };
   const pending = new Map();
-  const destination = (agent) => path.join(directory, "agent-runtimes", agent, host.runtimeFiles[agent]);
+  function validate(agent) {
+    if (typeof agent !== "string" || !Object.hasOwn(resolvers, agent)) throw new Error("Unknown agent");
+  }
+  // Never use the resolved system binary as an uninstall target. In particular
+  // do not follow symlinks or junctions substituted for either parent directory.
+  function managed(agent) {
+    validate(agent);
+    const base = path.join(directory, "agent-runtimes");
+    const root = path.join(base, agent);
+    for (const dir of [base, root]) {
+      const stat = fs.lstatSync(dir, { throwIfNoEntry: false });
+      if (stat && !stat.isDirectory()) throw new Error("Invalid CLI directory");
+    }
+    const file = path.join(root, host.runtimeFiles[agent]);
+    const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+    if (stat && (!stat.isFile() || stat.nlink !== 1)) throw new Error("Invalid CLI file");
+    return { file, installed: !!stat };
+  }
+  function status(agent, home, env = process.env) {
+    validate(agent);
+    const local = platformHost[resolvers[agent]](home, env);
+    const configured = env[agent.toUpperCase() + "_CLI_PATH"];
+    try {
+      const { installed, file } = managed(agent);
+      if (local) return { source: "external", managed: installed && !configured && local !== file };
+      if (installed) return { source: "managed", managed: true };
+      return { source: configured ? "configured" : "missing", managed: false };
+    } catch {
+      return { source: local ? "external" : "invalid", managed: false };
+    }
+  }
   for (const [agent, resolve] of Object.entries(resolvers)) {
     host[resolve] = (home, env) => {
       const local = platformHost[resolve](home, env);
       if (local || !host.runtimeFiles) return local;
-      const file = destination(agent);
-      return fs.lstatSync(file, { throwIfNoEntry: false })?.isFile() ? file : null;
+      try {
+        const { file, installed } = managed(agent);
+        return installed ? file : null;
+      } catch {
+        return null;
+      }
     };
   }
 
   async function install(agent, resolve) {
+    const { file } = managed(agent);
+    const report = (detail) => progress(agent, detail);
+    report({ step: "check" });
     const asset = await releaseFor(agent, host, fetchImpl);
-    const file = destination(agent);
     const root = path.dirname(file);
     await fs.promises.mkdir(root, { recursive: true });
-    const payload = await downloadRuntime({ root, asset, fetchImpl, progress: () => {} });
+    managed(agent);
+    const compressed = unpackZstd && asset.compressed;
+    const payload = await downloadRuntime({ root, asset: compressed || asset, fetchImpl, progress: report });
     const work = await fs.promises.mkdtemp(path.join(root, ".stage-"));
     const staged = path.join(work, path.basename(file));
     try {
-      if (asset.archiveMember) {
+      if (compressed) {
+        report({ step: "extract" });
+        await unpackZstd(payload, staged);
+        if (await checksum(staged, "sha256") !== asset.sha256) throw new Error("DIGEST_MISMATCH");
+      } else if (asset.archiveMember) {
+        report({ step: "extract" });
         await execute(host.tarBinary, ["-xzf", payload, "-C", work, asset.archiveMember], {
           timeout: 90000, windowsHide: true,
         });
@@ -80,19 +128,21 @@ function createLocalRuntimes({ directory, platformHost, fetchImpl, probe = binar
       }
       if (!(await fs.promises.lstat(staged)).isFile()) throw new Error("Invalid agent executable");
       await fs.promises.chmod(staged, 0o755);
+      report({ step: "probe" });
       if (await probe(staged, 30000) !== asset.version) throw new Error("Unexpected agent version");
       const existing = resolve();
       if (existing) return existing;
+      managed(agent);
       await fs.promises.rename(staged, file);
       return file;
     } finally {
-      if (asset.archiveMember) await fs.promises.unlink(payload).catch(() => {});
+      if (asset.archiveMember || compressed) await fs.promises.unlink(payload).catch(() => {});
       await fs.promises.rm(work, { recursive: true, force: true }).catch(() => {});
     }
   }
 
   function ensure(agent, home, env = process.env) {
-    if (!Object.hasOwn(resolvers, agent)) throw new Error("Unknown agent");
+    validate(agent);
     const resolve = () => host[resolvers[agent]](home, env);
     const local = resolve();
     if (local) return Promise.resolve(local);
@@ -103,7 +153,22 @@ function createLocalRuntimes({ directory, platformHost, fetchImpl, probe = binar
     return pending.get(agent);
   }
 
-  return { host, ensure };
+  function requireInstalled(agent, home, env = process.env) {
+    validate(agent);
+    if (pending.has(agent)) throw new Error("CLI installation in progress");
+    if (!host[resolvers[agent]](home, env)) throw new Error("Install the CLI in Providers first.");
+  }
+
+  function uninstall(agent, home, env = process.env) {
+    validate(agent);
+    if (pending.has(agent)) throw new Error("CLI installation in progress");
+    if (!status(agent, home, env).managed) throw new Error("No app-managed CLI");
+    // One fixed file only. Leave the provider's own settings, credentials,
+    // history and any externally installed executable untouched.
+    fs.unlinkSync(managed(agent).file);
+  }
+
+  return { host, ensure, status, requireInstalled, uninstall };
 }
 
 module.exports = { createLocalRuntimes, releaseFor };

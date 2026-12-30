@@ -78,6 +78,7 @@ pub struct Desktop {
   pub profile_window: Option<std::rc::Rc<crate::agent_runtimes::ProfileWindow>>,
   pub local_avatar: Option<ImageSource>,
   pub choosing_avatar: bool,
+  pub confirm_cli: Option<String>,
   pub notice: String,
   pub scroll: ListState,
   pub find: crate::conversations::Find,
@@ -199,6 +200,12 @@ impl Desktop {
     })
     .detach();
     cx.observe_window_activation(window, |app, window, cx| {
+      // Offscreen tests drive visibility explicitly. A late focus event
+      // from the OS must not override the scenario's foreground state.
+      #[cfg(all(feature = "visual-tests", debug_assertions))]
+      if crate::visual::enabled() {
+        return;
+      }
       let active = window.is_window_active();
       if !active && app.surface == Surface::Hotkey && !app.pinned {
         app.surface.hide(window, cx);
@@ -261,6 +268,7 @@ impl Desktop {
       profile_window: None,
       local_avatar: None,
       choosing_avatar: false,
+      confirm_cli: None,
       notice: String::new(),
       scroll,
       find: crate::conversations::Find::new(window, cx),
@@ -717,6 +725,11 @@ impl Desktop {
     self.search_open = false;
   }
   pub fn trigger(&mut self, action: Intent, pos: Point<Pixels>, window: &mut Window, cx: &mut Cx) {
+    if self.confirm_cli.is_some()
+      && !matches!(action, Intent::Disabled | Intent::Command("remove-cli", _))
+    {
+      self.confirm_cli = None;
+    }
     let previous = self.popup.take();
     if previous.as_ref().is_some_and(|p| p.name == "cwd") {
       self.editor.update(cx, |s, cx| s.focus(window, cx));
@@ -732,6 +745,9 @@ impl Desktop {
         if previous.is_none_or(|p| p.name != name || p.value != value) {
           if name == "model" {
             self.compose.picker.reset();
+          }
+          if name == "profile" {
+            self.act("prepareUsage", json!([]));
           }
           if name == "plus" {
             self.client.call("additions", json!([]), "additions");

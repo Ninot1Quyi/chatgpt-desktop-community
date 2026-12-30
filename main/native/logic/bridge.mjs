@@ -115,8 +115,19 @@ globalThis.codexBridge = Object.freeze({
     if (r && r.ok === false) throw new Error(r.error);
     return r?.result;
   },
-  agentRuntimePrepare: async (runtime) => {
-    const r = await host.invoke("agent-runtime:prepare", runtime);
+  agentCliStatus: async () => {
+    const r = await host.invoke("agent-runtime:cli-status");
+    if (!r?.ok) throw new Error(r?.error || "CLI detection failed");
+    return r.result;
+  },
+  onAgentCliProgress: subscribe("agent-runtime:cli-progress"),
+  agentRuntimeUninstall: async (runtime) => {
+    const r = await host.invoke("agent-runtime:uninstall", runtime);
+    if (!r?.ok) throw new Error(r?.error || "CLI removal failed");
+    return r.result;
+  },
+  agentRuntimePrepare: async (runtime, existingOnly = false) => {
+    const r = await host.invoke("agent-runtime:prepare", runtime, existingOnly);
     if (r && r.ok === false) throw new Error(r.error);
     return r?.result;
   },

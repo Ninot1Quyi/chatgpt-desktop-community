@@ -1412,6 +1412,208 @@ test("provider usage drops failed, signed-out, disabled and superseded account r
   assert.equal(state().externalAccountLoading.kimi, false);
 });
 
+test("Antigravity rechecks on every reopen, joins overlapping reads and keeps the last successful timestamp", async () => {
+  const replies = [];
+  const store = createStore(null, {
+    agentRuntimeAccount: (runtime, refresh) => {
+      const pending = Promise.withResolvers();
+      replies.push({ runtime, refresh, ...pending });
+      return pending.promise;
+    },
+  });
+  const get = store.getState;
+  store.setState({ providers: { ...get().providers, antigravity: "enabled" } });
+  const read = (refresh = false) => get().refreshExternalAccount("antigravity", { refresh });
+  const account = () => get().externalAccounts.antigravity;
+  const sample = { groups: [{ buckets: [{ name: "example", remaining: 41 }] }] };
+  const first = read();
+  const again = read();
+  assert.equal(replies.length, 1);
+  assert.equal(replies[0].runtime, "antigravity");
+  assert.equal(get().externalAccountLoading.antigravity, true);
+  replies[0].resolve(sample);
+  assert.equal(await first, await again);
+  const before = account();
+  assert.ok(before.checkedAt > 0);
+  const reopened = read();
+  const overlapping = read();
+  assert.equal(replies.length, 2);
+  assert.equal(replies[1].refresh, false);
+  assert.equal(account(), before);
+  assert.equal(get().externalAccountLoading.antigravity, true);
+  replies[1].resolve({ groups: [{ buckets: [{ name: "example", remaining: 38 }] }] });
+  assert.equal(await reopened, await overlapping);
+  const last = account();
+  assert.equal(last.groups[0].buckets[0].remaining, 38);
+  assert.equal(get().externalAccountLoading.antigravity, false);
+  const forced = read(true);
+  assert.equal(replies[2].refresh, true);
+  assert.equal(account(), last);
+  assert.equal(get().externalAccountLoading.antigravity, true);
+  replies[2].reject(new Error("offline"));
+  await forced;
+  assert.equal(account(), last);
+  assert.equal(get().externalAccountLoading.antigravity, false);
+  assert.equal(get().externalAccountErrors.antigravity, "offline");
+  const retry = read();
+  replies[3].resolve({ groups: [] });
+  await retry;
+  assert.deepEqual(account().groups, []);
+  const afterEmpty = read();
+  replies[4].resolve(sample);
+  await afterEmpty;
+  const beforeLogout = read();
+  assert.equal(replies.length, 6);
+  get().applyExternalAuth({});
+  replies[5].resolve(sample);
+  await beforeLogout;
+  assert.equal(account(), null);
+  assert.equal(get().externalAccountLoading.antigravity, false);
+});
+
+test("Antigravity keeps the displayed reading across slow automatic rechecks and inconclusive login probes", async () => {
+  const replies = [];
+  const store = createStore(null, {
+    agentRuntimeAccount: () => {
+      const pending = Promise.withResolvers();
+      replies.push(pending);
+      return pending.promise;
+    },
+  });
+  const get = store.getState;
+  const runtime = "antigravity";
+  const reading = (remaining) => ({ groups: [{ name: "models", buckets: [
+    { name: "example", remaining, reset: "2030-01-01T05:00:00Z" },
+    { name: "empty", remaining: 0 },
+  ] }] });
+  store.setState({ providers: { ...get().providers, antigravity: "enabled" } });
+  get().applyExternalAuth({ antigravity: { loggedIn: true } });
+  const first = get().refreshExternalAccount(runtime);
+  replies[0].resolve(reading(72));
+  const previous = await first;
+  const frames = [];
+  const stop = store.subscribe((s) => frames.push({
+    reading: s.externalAccounts[runtime], loading: s.externalAccountLoading[runtime],
+    connected: s.externalAuth[runtime]?.loggedIn,
+  }));
+  const afterTurn = () => get().refreshExternalAccount(runtime, { recheckWhen: () => true });
+  const pending = afterTurn();
+  get().applyExternalAuth(null);
+  get().applyExternalAuth({ antigravity: { loggedIn: false, failed: true } });
+  const joined = afterTurn();
+  afterTurn();
+  assert.equal(replies.length, 2);
+  replies[1].resolve({ groups: [] });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(replies.length, 3);
+  assert.equal(get().externalAccounts[runtime], previous);
+  get().applyExternalAuth({ antigravity: { loggedIn: true } });
+  replies[2].resolve(reading(64));
+  assert.equal(await pending, await joined);
+  stop();
+  assert.ok(frames.length >= 4);
+  assert.ok(frames.slice(0, -1).every((f) => f.reading === previous && f.loading && f.connected));
+  assert.equal(frames.at(-1).reading.groups[0].buckets[0].remaining, 64);
+  assert.equal(frames.at(-1).loading, false);
+  const last = get().externalAccounts[runtime];
+  const malformed = afterTurn();
+  replies[3].resolve(null);
+  await malformed;
+  assert.equal(get().externalAccounts[runtime], last);
+  assert.ok(get().externalAccountErrors[runtime]);
+  get().applyExternalAuth({ antigravity: { loggedIn: false, failed: false } });
+  assert.equal(get().externalAccounts[runtime], null);
+});
+
+test("Antigravity invalidates old quota replies on account switch and CLI changes", async () => {
+  const old = Promise.withResolvers();
+  const store = createStore(null, {
+    agentRuntimeAccount: () => old.promise,
+    agentRuntimeLogin: async () => {},
+  });
+  const get = store.getState;
+  store.setState({
+    providers: { ...get().providers, antigravity: "enabled" },
+    refreshExternalAuth() {}, refreshRuntimeCatalog() {},
+  });
+  const pending = get().refreshExternalAccount("antigravity");
+  await get().startExternalLogin("antigravity");
+  const current = { groups: [{ buckets: [{ remaining: 17 }] }], checkedAt: Date.now() };
+  store.setState({ externalAccounts: { antigravity: current } });
+  old.resolve({ groups: [] });
+  await pending;
+  assert.equal(get().externalAccounts.antigravity, current);
+  get().applyCliProgress({ runtime: "antigravity", done: true, success: true });
+  assert.equal(get().externalAccounts.antigravity, null);
+});
+
+test("CLI controls coalesce installs, ignore stale discovery and keep login separate", async () => {
+  const downloads = Promise.withResolvers();
+  const stale = Promise.withResolvers();
+  const calls = [];
+  let first = true;
+  let kimi = { source: "missing", managed: false };
+  const { useStore, runtimeConnected } = createRenderer(null, {
+    agentCliStatus: async () => {
+      if (first) { first = false; return stale.promise; }
+      return { kimi, claude: { source: "external", managed: false } };
+    },
+    agentRuntimePrepare: async (id) => {
+      calls.push("prepare-" + id);
+      await downloads.promise;
+      kimi = { source: "managed", managed: true };
+    },
+    agentRuntimeUninstall: async (id) => {
+      calls.push("remove-" + id);
+      kimi = { source: "missing", managed: false };
+    },
+    agentRuntimeLogin: async (id) => calls.push("login-" + id),
+  });
+  const get = useStore.getState;
+  useStore.setState({ externalAuth: { kimi: { loggedIn: true } }, refreshRuntimeCatalog() {} });
+  const reading = get().refreshCliStatus();
+  await get().refreshCliStatus();
+  assert.equal(runtimeConnected(get(), "kimi"), false);
+  await get().changeCli("claude", "remove");
+  const install = get().changeCli("kimi", "install");
+  get().applyCliProgress({ runtime: "kimi", detail: { step: "download", received: 32, total: 64 } });
+  await get().changeCli("kimi", "install");
+  stale.resolve({ kimi: { source: "external" } });
+  await reading;
+  assert.equal(get().cliActivity.detail.received, 32);
+  assert.equal(get().cliStatus.kimi.source, "missing");
+  downloads.resolve();
+  await install;
+  assert.equal(get().cliActivity, null);
+  assert.equal(get().cliStatus.kimi.source, "managed");
+  assert.equal(runtimeConnected(get(), "kimi"), true);
+  assert.deepEqual(calls, ["prepare-kimi"]);
+  await get().startExternalLogin("kimi");
+  await get().changeCli("kimi", "remove");
+  assert.equal(runtimeConnected(get(), "kimi"), false);
+  assert.equal(get().externalAuth.kimi.loggedIn, true);
+  assert.deepEqual(calls, ["prepare-kimi", "login-kimi", "remove-kimi"]);
+});
+
+test("failed CLI installation permits retry without exposing the download URL", async () => {
+  let attempts = 0;
+  const store = createStore(null, {
+    agentCliStatus: async () => ({ codex: { source: attempts < 2 ? "missing" : "managed", managed: attempts >= 2 } }),
+    agentRuntimePrepare: async () => {
+      if (++attempts === 1) throw new Error("DIGEST_MISMATCH https://example.invalid/signed");
+    },
+  });
+  const get = store.getState;
+  await get().refreshCliStatus();
+  await get().changeCli("codex", "install");
+  assert.equal(get().cliErrors.codex, "verify");
+  assert.equal(get().cliActivity, null);
+  await get().changeCli("codex", "install");
+  assert.equal(get().cliErrors.codex, null);
+  assert.equal(get().cliStatus.codex.source, "managed");
+  assert.equal(attempts, 2);
+});
+
 test("provider changes persist, block late history and catalog replies, and never remove native chats", async () => {
   const saved = new Map();
   const storage = {

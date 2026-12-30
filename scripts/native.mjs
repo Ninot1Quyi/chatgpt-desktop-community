@@ -73,7 +73,7 @@ export async function runNative({ action, target, repoRoot, product, version, st
       : "x86_64-pc-windows-msvc";
     const args = ["build", "--locked", "--manifest-path", "main/native/Cargo.toml", ...additions.args];
     if (visual) {
-      if (!env.COMMUNITY_BACKGROUND || !["gallery", "archive", "lighting", "lighting-dark", "markdown", "chrome", "updates", "updates-dark", "handoff"].includes(env.COMMUNITY_FIXTURE)) {
+      if (!env.COMMUNITY_BACKGROUND || !["gallery", "archive", "lighting", "lighting-dark", "markdown", "activity", "chrome", "updates", "updates-dark", "handoff", "cli", "cli-dark"].includes(env.COMMUNITY_FIXTURE)) {
         throw new Error("Native visual checks require an isolated background fixture");
       }
       args.push("--features", "visual-tests");

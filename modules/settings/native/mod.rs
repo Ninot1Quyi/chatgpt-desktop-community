@@ -3,6 +3,7 @@ use crate::{desktop::*, projects_navigation::Entry};
 mod account;
 mod appearance;
 mod billing;
+mod cli;
 mod configuration;
 mod history;
 pub use history::History;
@@ -54,7 +55,10 @@ impl Desktop {
         });
       }
       "hooks" => self.expanded.retain(|id| !id.starts_with("hook-")),
-      "general" => self.api(json!(["providerStatus"]), "provider-status"),
+      "general" | "account" => {
+        self.act("refreshCliStatus", json!([]));
+        self.api(json!(["providerStatus"]), "provider-status");
+      }
       _ => {}
     }
     cx.notify();
@@ -73,6 +77,19 @@ impl Desktop {
       "choose-avatar" => self.choose_avatar(win, cx),
       "provider" => self.show_provider(v.text(), win, cx),
       "refresh-provider" => self.refresh_provider(v.text(), true),
+      "install-cli" => self.act("changeCli", json!([v, "install"])),
+      "ask-remove-cli" => self.confirm_cli = Some(v.text().to_owned()),
+      "cancel-remove-cli" => self.confirm_cli = None,
+      "remove-cli" => {
+        if self.confirm_cli.take().as_deref() == v.as_str() && v.is_string() {
+          if self.upgrade_blocked(cx) {
+            self.notice =
+              self.tr("Wait for running tasks to finish before uninstalling.", "请等任务结束后再卸载。");
+          } else {
+            self.act("changeCli", json!([v, "remove"]));
+          }
+        }
+      }
       "connect-profile" => self.open_profile(win, cx),
       "cancel-profile" => self.profile_window = None,
       "archive-tab" => self.archive_tab(v.text(), win, cx),

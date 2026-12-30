@@ -22,7 +22,7 @@ async function check() {
   run(process.execPath, ["scripts/target.mjs", "dev", "--target=" + target.id],
     { COMMUNITY_FIXTURE: "gallery" });
   const binary = path.join(base + "-build", "debug", "chatgpt-desktop-community.exe");
-  for (const fixture of ["chrome", "archive", "markdown", "updates", "updates-dark", "handoff", "lighting", "lighting-dark"]) {
+  for (const fixture of ["chrome", "archive", "markdown", "activity", "updates", "updates-dark", "handoff", "lighting", "lighting-dark", "cli", "cli-dark"]) {
     run(binary, [], { COMMUNITY_FIXTURE: fixture });
   }
   const rows = ["light", "dark"].flatMap((mode) =>

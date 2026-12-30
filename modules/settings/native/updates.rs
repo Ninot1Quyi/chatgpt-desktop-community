@@ -21,6 +21,8 @@ fn pending_updates<'a>(
 impl Desktop {
   pub fn upgrade_blocked(&self, cx: &Cx) -> bool {
     self.voice.running
+      || matches!(self.state["loginStatus"].text(), "starting" | "waiting" | "completing")
+      || self.state["preparingAgents"].as_object().is_some_and(|entries| entries.values().any(Data::flag))
       || !self.state["running"].list().is_empty()
       || !self.state["queue"].list().is_empty()
       || !self.state["approvals"].list().is_empty()
@@ -28,7 +30,8 @@ impl Desktop {
   }
   pub(super) fn updates_busy(&self) -> bool {
     let desktop = &self.state["updateStatus"];
-    matches!(desktop["status"].text(), "downloading" | "installing")
+    !self.state["cliActivity"].is_null()
+      || matches!(desktop["status"].text(), "downloading" | "installing")
       || desktop["checking"].flag()
       || self
         .data("provider-status")
@@ -112,6 +115,9 @@ impl Desktop {
     let mut current = "";
     let mut next = None;
     if status == "enabled" {
+      if self.confirm_cli.as_deref() == Some(id) && self.state["cliStatus"][id]["managed"].flag() {
+        return self.cli_row(id, cx).px(ui_size(16.)).py(ui_size(12.));
+      }
       current = info["current"].text();
       if matches!(phase, "available" | "failed" | "installing") {
         next = info["latest"].as_str();
@@ -143,7 +149,19 @@ impl Desktop {
       if phase == "installing" && !self.reduce_motion(cx) {
         controls = controls.child(Spinner::new().with_size(px(14.)).color(c.muted));
       }
+      let missing = matches!(
+        self.state["cliStatus"][id]["source"].text(),
+        "missing" | "configured" | "unavailable" | "invalid"
+      );
+      if missing || self.cli_busy(id) || self.state["cliErrors"][id].is_string() {
+        current = "";
+        next = None;
+        detail = self.cli_detail(id);
+      } else if !in_list && detail.is_empty() {
+        detail = self.cli_detail(id);
+      }
       if !blocked
+        && !missing
         && !info["custom"].flag()
         && matches!(phase, "available" | "failed")
         && info["latest"].is_string()
@@ -155,6 +173,14 @@ impl Desktop {
             .text_color(c.accent)
             .child(self.t(if phase == "failed" { "Retry" } else { "Update" })),
         );
+      }
+      if (!in_list || missing || self.cli_busy(id))
+        && let Some(button) = self.cli_button(id, cx)
+      {
+        controls = controls.child(button);
+      }
+      if !in_list && !self.state["connected"].list().contains(&json!(id)) {
+        controls = controls.child(self.cli_login_button(id, cx));
       }
     }
     if !in_list {

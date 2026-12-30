@@ -3,6 +3,8 @@ const { createHash } = require("node:crypto");
 const path = require("node:path");
 const { pipeline } = require("node:stream/promises");
 
+const MAX_BYTES = 1024 * 1024 * 1024;
+
 function failure(code) {
   return Object.assign(new Error(code), { code });
 }
@@ -16,7 +18,9 @@ async function checksum(file, algorithm) {
 // The digest identifies immutable bytes, including across release changes. A
 // partial file is never extracted or executed until the entire digest matches.
 async function downloadRuntime({ root, asset, fetchImpl, progress, idleMs = 60000 }) {
-  const { size, downloadUrl } = asset;
+  const { downloadUrl } = asset;
+  let { size } = asset;
+  if (size != null && (!Number.isSafeInteger(size) || size <= 0 || size > MAX_BYTES)) throw failure("BAD_LENGTH");
   const algorithm = asset.sha512 ? "sha512" : "sha256";
   const digest = asset[algorithm];
   const pattern = asset.sha512 ? /^[0-9a-f]{128}$/ : /^[0-9a-f]{64}$/;
@@ -27,6 +31,15 @@ async function downloadRuntime({ root, asset, fetchImpl, progress, idleMs = 6000
   });
   if (stat && (!stat.isFile() || stat.nlink !== 1)) throw failure("INVALID_CACHE");
   let offset = stat?.size || 0;
+  // Kimi and Antigravity manifests can omit the size. Ask only on retry,
+  // and still validate Content-Range and the digest of the whole file.
+  if (offset && !size) {
+    const head = await fetchImpl(downloadUrl, {
+      method: "HEAD", signal: AbortSignal.timeout(10000), cache: "no-store",
+    }).catch(() => null);
+    const length = head?.ok && Number(head.headers.get("content-length"));
+    if (Number.isSafeInteger(length) && length > 0 && length <= MAX_BYTES) size = length;
+  }
   if (offset && (!size || offset > size)) {
     await fs.promises.unlink(file);
     offset = 0;
@@ -61,7 +74,7 @@ async function downloadRuntime({ root, asset, fetchImpl, progress, idleMs = 6000
         for await (const chunk of chunks) {
           timer.refresh();
           received += chunk.length;
-          if (total && received > total) throw failure("BAD_LENGTH");
+          if (received > MAX_BYTES || (total && received > total)) throw failure("BAD_LENGTH");
           if (Date.now() - lastUpdate >= 400) {
             progress({ step: "download", received, total });
             lastUpdate = Date.now();
@@ -86,4 +99,4 @@ async function downloadRuntime({ root, asset, fetchImpl, progress, idleMs = 6000
   return file;
 }
 
-module.exports = { downloadRuntime };
+module.exports = { downloadRuntime, checksum };

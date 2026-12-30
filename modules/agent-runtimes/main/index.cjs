@@ -421,11 +421,12 @@ async function getKimiAccount({
   });
 }
 
-async function getAntigravityAuth(homePath, env, host) {
+async function getAntigravityAuth(homePath, env, host, onLogin) {
   const binary = host.resolveAntigravityBinary(homePath, env);
   if (!binary) return { loggedIn: false, missing: true };
   try {
-    await execFileUtf8(binary, ["login", "--status"], { env, timeout: 12000 });
+    const { stdout } = await execFileUtf8(binary, ["login", "--status"], { env, timeout: 12000 });
+    onLogin?.(stdout.trim());
     return { loggedIn: true };
   } catch (error) {
     return { loggedIn: false, failed: error.code !== 1 };
@@ -443,13 +444,14 @@ async function getExternalAuthStatus({
   homePath,
   env = process.env,
   host,
+  onAntigravityLogin,
   providers = ["claude", "kimi"],
 } = {}) {
   const [claude, kimi, antigravity] = await Promise.all([
     providers.includes("claude") ? getClaudeAuth(homePath, env, host) : null,
     !providers.includes("kimi") ? null : requireHost(host).resolveKimiBinary(homePath, env)
       ? getKimiAuth(homePath, env) : { loggedIn: false, missing: true },
-    providers.includes("antigravity") ? getAntigravityAuth(homePath, env, host) : null,
+    providers.includes("antigravity") ? getAntigravityAuth(homePath, env, host, onAntigravityLogin) : null,
   ]);
   return { claude, kimi, ...(antigravity && { antigravity }) };
 }

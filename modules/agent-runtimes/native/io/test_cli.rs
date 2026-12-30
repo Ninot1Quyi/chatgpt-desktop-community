@@ -47,6 +47,7 @@ fn respond(id: &str, result: &str) {
 fn acp() {
   let mut pending = String::new();
   let gravity = std::env::var("GRAVITY_FIXTURE").ok();
+  let quota = std::env::var_os("QUOTA_FIXTURE").map(std::path::PathBuf::from);
   let kimi = std::env::var_os("KIMI_FIXTURE").map(std::path::PathBuf::from);
   const FRESH: &str = "session_22222222-2222-2222-2222-222222222222";
   let update = |kind: &str, text: &str| {
@@ -60,7 +61,24 @@ fn acp() {
       continue;
     };
     let id = raw.split([',', '}']).next().unwrap();
-    if line.contains("initialize") {
+    if let Some(home) = &quota {
+      if line.contains("initialize") {
+        // A second connection in this test would fail this exclusive create.
+        std::fs::File::create_new(home.join("connection")).unwrap();
+        respond(id, r#"{"agentCapabilities":{"_meta":{"antigravity":{"tier":true}}}}"#);
+      } else if line.contains("session/new") {
+        respond(id, &format!(r#"{{"sessionId":"{FRESH}"}}"#));
+        println!(
+          r#"{{"method":"session/update","params":{{"sessionId":"{FRESH}","update":{{"sessionUpdate":"available_commands_update","availableCommands":[{{"name":"usage","description":"Show session token usage and account quota"}}]}}}}}}"#
+        );
+      } else {
+        assert!(line.contains("session/prompt") && line.contains(FRESH) && line.contains("\"/usage\""));
+        let percent = std::fs::read_to_string(home.join("percent")).unwrap();
+        update("agent_message_chunk", r"### Session\n- Context: 1 / 2 tokens (50%)\n\n### Quota\n");
+        update("agent_message_chunk", &format!(r"- **Gemini**\n  - Weekly: {percent}%\n"));
+        respond(id, r#"{"stopReason":"end_turn"}"#);
+      }
+    } else if line.contains("initialize") {
       respond(id, r#"{"agentCapabilities":{"loadSession":true}}"#);
     } else if line.contains("session/new")
       && let Some(root) = &kimi

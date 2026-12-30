@@ -5,15 +5,14 @@ mod profile;
 pub mod versions;
 use crate::{
   host::{Bus, Event},
-  locator, preferences,
+  locator,
 };
 use anyhow::{Context, Result, ensure};
 pub use profile::ProfileWindow;
 use serde_json::{Value, json};
 use std::{
-  fs,
   io::{BufRead, BufReader, BufWriter, Write},
-  path::{Path, PathBuf},
+  path::Path,
   process::{Child, ChildStdin, Command, Stdio},
   sync::mpsc,
   thread,
@@ -136,35 +135,6 @@ impl Drop for Process {
       let _ = child.wait();
     }
   }
-}
-
-pub fn managed_binary(root: &Path, original: &Path) -> Option<PathBuf> {
-  if std::env::var_os("CODEX_CLI_PATH").is_some() {
-    return None;
-  }
-  let base = root.join("codex-runtime").join(locator::KEY);
-  let pointer = preferences::read(&base.join("active.json")).ok()?;
-  if pointer["automatic"] == true && original != Path::new("codex") {
-    return None;
-  }
-  let version = pointer["version"].as_str()?;
-  let parts = version.split('.').collect::<Vec<_>>();
-  if parts.len() != 3
-    || !parts.iter().all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
-  {
-    return None;
-  }
-  let dir = base.join(version);
-  let manifest = preferences::read(&dir.join("codex-package.json")).ok()?;
-  let binary = dir.join(locator::ENTRY);
-  if manifest["target"] != locator::TRIPLE
-    || manifest["version"] != version
-    || manifest["entrypoint"] != locator::ENTRY
-    || !fs::symlink_metadata(&binary).ok()?.is_file()
-  {
-    return None;
-  }
-  Some(binary)
 }
 
 pub fn filter_page(page: &mut Value, home: &Path, archived: bool) {

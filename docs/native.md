@@ -48,16 +48,22 @@ Claude Code 使用 JSONL 父子链，Kimi Code 使用本地 wire 记录，Antigr
 
 标有「演示模式 · 模拟数据」的窗口使用临时目录。Atlas 的对话、登录状态、方案、额度、重置次数和工具结果都是示例。比如 Gemini 的 72% 固定在 `main/native/src/fixture.rs`，点击演示窗口的刷新键也不会查询个人账号。正式构建会排除这个模块。
 
-想看真实用量，请从便携版打开「供应商」，切换到已启用、已登录的账号，并点击刷新。额度按各自的服务返回值显示。
+在安装版或便携版中打开「供应商」，切换到已启用、已登录的账号，点击刷新即可查询真实用量。
 
 | 供应商 | 正常模式中的来源 |
 | --- | --- |
 | Codex | app-server 的 `account/rateLimits/read` 和用量通知，按各窗口的已用百分比推算剩余量。 |
 | Kimi Code | 已配置的 Kimi Code 服务的 `/usages`，用同一时间窗口的剩余额度与上限计算比例。 |
-| Antigravity | `agy usage --json` 返回的模型分组与 `remaining_fraction`。 |
+| Antigravity | [官方 ACP 内置命令 `/usage`](https://antigravity.google/docs/cli/commands/usage/) 返回的账户额度。旧版 CLI 或无法识别的响应会改用 `agy usage --json` 的模型分组与 `remaining_fraction`。 |
 | Claude Code | 当前连接只检查 CLI 登录状态，尚无额度来源，显示用量不可用。 |
 
-服务未报告数值时，窗口省略该进度条或显示「—」「用量数据不可用」。有效的 0% 和 100% 仍然显示。刷新失败、退出登录或停用供应商会清除相应的旧额度，迟到的结果不会覆盖较新的刷新。
+服务未报告数值时，窗口省略该进度条或显示「—」「用量数据不可用」。有效的 0% 和 100% 仍然显示。退出登录或停用供应商会清除相应的旧额度，迟到的结果不会覆盖较新的刷新。
+
+打开账户菜单或供应商面板时，应用会为已连接的 Antigravity 提前启动一个独立的 ACP 进程。建立连接可能需要几秒。预备阶段不查额度，只有 CLI 声明支持内置额度命令时才会调用 `/usage`。该命令不运行模型，使用应用目录下的空工作目录，无需打开用户项目或对话。读取时只解析账户额度部分，忽略当前会话的上下文占用，重置时间显示到分钟。查看 Antigravity 标签时保持连接，停止查看后空闲约 10 秒内释放。
+
+每次打开或切回 Antigravity 标签都会查询。首次没有读数时显示查询提示。再次刷新时，上次的百分比、进度条、重置时间和查询时间留在原位，直到新结果返回后一起更新。刷新失败会保留上次读数并标明失败。切换账号、确认退出登录或卸载 CLI 会清除读数。
+
+社区版内的 Antigravity 任务完成后，正在查看额度的窗口会重新查询。同一时间只运行一次查询。任务在查询中途完成时，等当前查询结束后再补查一次，期间保持上次结果。关闭面板、切走标签或窗口失去焦点会取消尚未开始的补查。回到仍显示该标签的窗口会重新查询。
 
 ## 账户和插件
 
@@ -86,7 +92,7 @@ try {
 }
 ```
 
-`lighting-dark` 切换到深色场景，`build` 打开 Atlas 示例对话，`long` 打开长会话，`approval` 展示审批。示例入口只在开发构建中可用。真实对话使用自己的 CLI 和账号。若找不到 Codex，原生版会尝试下载、校验并准备对应平台的运行时。可用 `CODEX_CLI_PATH` 临时指定本机的可执行文件。
+`lighting-dark` 切换到深色场景，`build` 打开 Atlas 示例对话，`long` 打开长会话，`approval` 展示审批。`cli` 和 `cli-dark` 可预览首次安装、登录与卸载确认。示例入口只在开发构建中可用。真实对话使用自己的 CLI 和账号。若找不到 Codex，可在登录页或「设置 → 账户」点击「安装」，也可用 `CODEX_CLI_PATH` 临时指定本机的可执行文件。
 
 ```sh
 npm run build -- --target=win32-x64
@@ -97,7 +103,9 @@ node _analysis/bundle-selection-check.mjs --target=win32-x64
 npm run verify:package -- --target=win32-x64
 ```
 
-Windows 主程序在 `release/win32-x64/app/chatgpt-desktop-community.exe`。安装包、ZIP、`latest.yml` 和 `-rust.sha256` 校验文件位于 `release/win32-x64/`。解压 ZIP 后可直接运行目录中的 EXE。安装版写入 `%LOCALAPPDATA%\Programs\ChatGPT Desktop Community Native`，默认创建与产品同名的快捷方式。若已有同名快捷方式指向其他程序，新快捷方式会带 `(Rust)` 后缀。应用只接受对应平台且有原生版校验文件的发布。便携版需手动更换文件。
+Windows 主程序在 `release/win32-x64/app/chatgpt-desktop-community.exe`。安装包、ZIP、`latest.yml` 和 `-rust.sha256` 校验文件位于 `release/win32-x64/`。解压 ZIP 后可直接运行目录中的 EXE。安装版写入 `%LOCALAPPDATA%\Programs\ChatGPT Desktop Community Native`，默认创建与产品同名的快捷方式。若已有同名快捷方式指向其他程序，新快捷方式会带 `(Rust)` 后缀。应用只接受对应平台且有原生版校验文件的发布。
+
+便携版手动检查更新，下载完成后点击「重启并更新」。安装器等待原进程退出，仅在原目录替换 `chatgpt-desktop-community.exe`，不改注册表或快捷方式。旧文件保存在同目录下的 `chatgpt-desktop-community.exe.before-<目标版本>.bak`，重名时加序号。启动失败时安装器会尝试还原。要手动回退，请先完全退出应用，把当前 EXE 改名保存，再把备份改回 `chatgpt-desktop-community.exe` 并启动。此操作不改配置、凭据或历史格式。若原目录只读或主程序已改名，请另行解压 ZIP。旧版便携程序如已另装安装版，请先完全退出旧窗口，再从开始菜单启动安装版。
 
 若主程序正在运行，用 `npm run package -- --target=win32-x64 --staged` 将新构建单独放进 `release/win32-x64/staged/`。运行 `node _analysis/bundle-selection-check.mjs --target=win32-x64 --profile=staged` 和 `npm run verify:package -- --target=win32-x64 --staged` 校验这份构建。切换前保存草稿，等任务结束、完整退出旧版后再打开新版。[迁移和回退说明](rust-migration.md)包含从迁移前的 Git 提交或本机快照恢复旧代码的步骤。
 

@@ -1,6 +1,6 @@
 // Optional CLI integrations run on a separate Rust worker. Only bundled
 // provider code can call this context's host functions.
-const { listen, write } = require("@modules/agent-runtimes/native-io");
+const { listen, write, unpackZstd } = require("@modules/agent-runtimes/native-io");
 const os = require("node:os");
 const { EventEmitter } = require("node:events");
 const { registerAgentRuntimeHandlers, createManagedCodex } = require("@modules/agent-runtimes");
@@ -52,7 +52,7 @@ function init({ directory, binary }) {
   });
   managed.choose(binary);
   const runtimes = registerAgentRuntimeHandlers({
-    homePath: home, directory, host, downloadFetch: fetch,
+    homePath: home, directory, host, downloadFetch: fetch, unpackZstd,
     handle: (name, fn) => handlers.set(name, fn),
     providerSettings: () => settings,
     prepareCodex: () => managed.ensure(binary),
@@ -62,6 +62,7 @@ function init({ directory, binary }) {
       managed, fetchImpl: fetch, codexBusy: () => busy,
       codexBinary: () => managed.selected || binary,
       publish: (data) => broadcast("provider:changed", data),
+      cliProgress: (runtime, detail) => broadcast("agent-runtime:cli-progress", { runtime, detail }),
     },
   });
   handlers.set("provider:check-due", runtimes.checkDue);

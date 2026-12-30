@@ -115,10 +115,6 @@ impl Desktop {
         );
       }
       "profile" => {
-        add("Camera", self.avatar_action(), cmd("choose-avatar"), false);
-        if self.local_avatar.is_some() {
-          add("Trash2", "Remove avatar", run("setLocalAvatar", json!([null])), false);
-        }
         add("IconUsage", "Codex usage remaining", command("settings", json!("usage")), false);
         if s["updateStatus"]["manualDownload"].flag() {
           add("IconRefresh", "Updates", set(json!({"updatesOpen":true})), false);

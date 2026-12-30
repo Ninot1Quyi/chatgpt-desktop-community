@@ -166,6 +166,99 @@ pub fn probe(binary: &Path) -> Result<String> {
   Ok(version.to_owned())
 }
 
+// A system CLI (including a binary found via PATH) is never a deletion
+// target. Derive every path from the application root and the build target.
+fn runtime_dir(root: &Path) -> Result<PathBuf> {
+  let base = root.join("codex-runtime");
+  let dir = base.join(locator::KEY);
+  for path in [&base, &dir] {
+    match fs::symlink_metadata(path) {
+      Ok(meta) => ensure!(meta.is_dir(), "Invalid CLI directory"),
+      Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+      Err(e) => return Err(e.into()),
+    }
+  }
+  Ok(dir)
+}
+
+fn package_binary(base: &Path, version: &str) -> Option<PathBuf> {
+  let parsed = semver::Version::parse(version).ok()?;
+  if !parsed.pre.is_empty() || !parsed.build.is_empty() {
+    return None;
+  }
+  let dir = base.join(version);
+  let info = dir.join("codex-package.json");
+  let binary = dir.join(locator::ENTRY);
+  if !dir.symlink_metadata().ok()?.is_dir()
+    || !info.symlink_metadata().ok()?.is_file()
+    || !binary.parent()?.symlink_metadata().ok()?.is_dir()
+    || !binary.symlink_metadata().ok()?.is_file()
+  {
+    return None;
+  }
+  let manifest = preferences::read(&info).ok()?;
+  (manifest["target"] == locator::TRIPLE
+    && manifest["version"] == version
+    && manifest["entrypoint"] == locator::ENTRY)
+    .then_some(binary)
+}
+
+fn active(base: &Path) -> Option<(PathBuf, bool)> {
+  let path = base.join("active.json");
+  if !path.symlink_metadata().ok()?.is_file() {
+    return None;
+  }
+  let pointer = preferences::read(&path).ok()?;
+  Some((package_binary(base, pointer["version"].as_str()?)?, pointer["automatic"] == true))
+}
+
+pub fn selected(root: &Path, original: &Path) -> Option<PathBuf> {
+  if std::env::var_os("CODEX_CLI_PATH").is_some() {
+    return None;
+  }
+  let (binary, automatic) = active(&runtime_dir(root).ok()?)?;
+  (!automatic || !original.is_file()).then_some(binary)
+}
+
+pub fn status(root: &Path, binary: &Path) -> Value {
+  let configured = std::env::var_os("CODEX_CLI_PATH").is_some();
+  let base = runtime_dir(root);
+  let managed = !configured && base.as_ref().is_ok_and(|dir| active(dir).is_some());
+  let source = if binary.is_absolute() && binary.is_file() {
+    if managed && base.as_ref().is_ok_and(|dir| binary.starts_with(dir)) { "managed" } else { "external" }
+  } else if configured {
+    "configured"
+  } else if managed {
+    "managed"
+  } else if base.is_err() {
+    "invalid"
+  } else {
+    "missing"
+  };
+  json!({"source":source, "managed":managed})
+}
+
+pub fn uninstall(root: &Path) -> Result<()> {
+  let base = runtime_dir(root)?;
+  let (binary, _) = active(&base).context("No app-managed CLI")?;
+  // A manual upgrade can leave earlier versions alongside the active one.
+  // Validate each package separately. Leave unrecognized entries untouched.
+  for entry in fs::read_dir(&base)? {
+    let entry = entry?;
+    if let Some(name) = entry.file_name().to_str()
+      && let Some(previous) = package_binary(&base, name)
+      && previous != binary
+    {
+      fs::remove_dir_all(entry.path())?;
+    }
+  }
+  let dir = binary.parent().and_then(Path::parent).context("Invalid CLI directory")?;
+  ensure!(dir.parent() == Some(&base), "Invalid CLI directory");
+  fs::remove_dir_all(dir)?;
+  fs::remove_file(base.join("active.json"))?;
+  Ok(())
+}
+
 fn publish(root: &Path, staged: &Path, version: &str, automatic: bool) -> Result<PathBuf> {
   let dest = root.join(version);
   let pointer = root.join("active.json");
@@ -186,7 +279,7 @@ pub fn stage(
   mut notify: impl FnMut(Value),
 ) -> Result<PathBuf> {
   ensure!(std::env::var_os("CODEX_CLI_PATH").is_none(), "Check CODEX_CLI_PATH or install Codex locally");
-  let root = root.join("codex-runtime").join(locator::KEY);
+  let root = runtime_dir(root)?;
   fs::create_dir_all(&root)?;
   let temp = tempfile::Builder::new().prefix(".stage-").tempdir_in(&root)?;
   let package = temp.path().join("package");
@@ -203,10 +296,10 @@ pub fn stage(
   publish(&root, &package, &release.version, automatic)
 }
 
-pub fn install_missing(root: &Path) -> Result<PathBuf> {
+pub fn install_missing(root: &Path, notify: impl FnMut(Value)) -> Result<PathBuf> {
   ensure!(std::env::var_os("CODEX_CLI_PATH").is_none(), "Check CODEX_CLI_PATH or install Codex locally");
   let release = latest().map_err(|_| anyhow::anyhow!("Codex release unavailable"))?;
-  stage(root, &release, true, |_| {}).map_err(|_| {
+  stage(root, &release, true, notify).map_err(|_| {
     anyhow::anyhow!("Could not prepare Codex. Check your connection or install Codex locally.")
   })
 }
@@ -275,6 +368,64 @@ mod tests {
       preferences::read(&root.join("active.json"))?,
       json!({"version":"1.2.3","automatic":true})
     );
+    Ok(())
+  }
+
+  #[test]
+  fn remove_only_verified_packages_for_this_target() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let base = runtime_dir(root.path())?;
+    let unrelated = base.join("7.8.9");
+    fs::create_dir_all(&unrelated)?;
+    fs::write(unrelated.join("notes"), "keep")?;
+    let history = root.path().join("sessions.jsonl");
+    fs::write(&history, "keep")?;
+    let external = root.path().join("codex-local");
+    fs::write(&external, "system")?;
+    for version in ["1.2.2", "1.2.3"] {
+      let dir = base.join(version);
+      fs::create_dir_all(dir.join("bin"))?;
+      fs::write(dir.join(locator::ENTRY), "inert")?;
+      preferences::write(
+        &dir.join("codex-package.json"),
+        &json!({"version":version,"target":locator::TRIPLE,"entrypoint":locator::ENTRY}),
+      )?;
+    }
+    let pointer = base.join("active.json");
+    for invalid in ["..", "../1.2.3", "7.8.9", "1.2.3-rc.1"] {
+      preferences::write(&pointer, &json!({"version":invalid}))?;
+      assert!(uninstall(root.path()).is_err());
+      assert!(base.join("1.2.3").join(locator::ENTRY).is_file());
+    }
+    preferences::write(&pointer, &json!({"version":"1.2.3","automatic":true}))?;
+    assert!(selected(root.path(), &external).is_none());
+    uninstall(root.path())?;
+    assert!(!pointer.exists());
+    assert!(!base.join("1.2.2").exists());
+    assert!(!base.join("1.2.3").exists());
+    assert_eq!(fs::read_to_string(&history)?, "keep");
+    assert_eq!(fs::read_to_string(&external)?, "system");
+    assert_eq!(fs::read_to_string(unrelated.join("notes"))?, "keep");
+    assert!(uninstall(root.path()).is_err());
+    Ok(())
+  }
+
+  #[test]
+  #[ignore = "downloads, verifies and removes the official Codex package in a disposable profile"]
+  fn official_cli_roundtrip_codex() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut step = String::new();
+    let binary = install_missing(root.path(), |detail| {
+      if let Some(next) = detail["step"].as_str().filter(|s| *s != step) {
+        step = next.to_owned();
+        eprintln!("codex {step}");
+      }
+    })?;
+    assert_eq!(status(root.path(), &binary)["source"], "managed");
+    assert_eq!(selected(root.path(), Path::new("codex")).as_ref(), Some(&binary));
+    uninstall(root.path())?;
+    assert!(!binary.exists());
+    assert_eq!(status(root.path(), &binary)["source"], "missing");
     Ok(())
   }
 

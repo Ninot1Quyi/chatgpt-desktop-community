@@ -24,7 +24,7 @@ impl Desktop {
   pub fn login_view(&self, cx: &Cx) -> Div {
     let c = self.colors;
     let s = &self.state;
-    let mut content = column().w(ui_size(400.)).items_center().text_size(ui_size(13.));
+    let mut content = column().w(ui_size(460.)).max_w_full().items_center().text_size(ui_size(13.));
     if !self.ready() {
       if s["status"] == "crashed" {
         content = content
@@ -113,86 +113,25 @@ impl Desktop {
             .child(env!("PRODUCT_NAME")),
         )
         .child(div().mt(ui_size(8.)).max_w(ui_size(340.)).text_color(c.muted).text_center().child(
-          self.t(if active.is_empty() {
-            "Enable a provider to start chatting."
+          if active.is_empty() {
+            self.t("Enable a provider to start chatting.")
           } else {
-            "Sign in with any provider below to use its account and models."
-          }),
+            self.tr(
+              "Install a CLI or log in with one you already have.",
+              "首次使用请先安装 CLI，已安装可直接登录。",
+            )
+          },
         ));
       let mut list = column().w_full().mt(ui_size(24.)).gap(ui_size(8.));
       for id in active {
-        let codex = id == "codex";
-        let status = if codex {
-          s["loginStatus"].text()
-        } else if s["preparingAgents"][id].flag() {
-          "starting"
-        } else {
-          "idle"
-        };
-        let text = match status {
-          "starting" => "Starting…",
-          "waiting" => "In browser…",
-          "completing" => "Finishing…",
-          _ => "Connect",
-        };
-        let action = if codex {
-          run("startChatgptLogin", json!([]))
-        } else {
-          run("startExternalLogin", json!([id]))
-        };
-        let control = row()
-          .flex_none()
-          .px(ui_size(12.))
-          .h(ui_size(28.))
-          .text_size(ui_size(12.))
-          .font_weight(FontWeight::MEDIUM)
-          .rounded(ui_size(8.))
-          .bg(c.fg)
-          .text_color(c.surface)
-          .child(self.t(text));
-        let mut vendor = row()
-          .w_full()
-          .gap(ui_size(12.))
+        let vendor = self
+          .cli_row(id, cx)
           .px(ui_size(16.))
           .py(ui_size(12.))
           .rounded(ui_size(12.))
           .border_1()
           .border_color(c.light)
-          .bg(c.under)
-          .child(row().size(ui_size(24.)).justify_center().child(agent_icon(id, 20., c.sub)))
-          .child(
-            column()
-              .min_w_0()
-              .flex_1()
-              .child(div().font_weight(FontWeight::MEDIUM).child(agent_name(id)))
-              .child(
-                div().text_color(c.muted).line_height(ui_size(16.)).text_size(ui_size(11.)).child(
-                  self
-                    .t(if codex {
-                      "Sign in with your ChatGPT account"
-                    } else {
-                      "Sign in via the {provider} CLI (opens a window)"
-                    })
-                    .replace("{provider}", agent_name(id)),
-                ),
-              ),
-          );
-        if text == "Connect" {
-          vendor =
-            vendor.child(self.solid_button(format!("connect-{id}"), action, cx).px_0().child(control));
-        } else {
-          vendor = vendor.child(control.opacity(0.60));
-        }
-        if codex && status == "waiting" {
-          vendor = vendor.child(
-            self
-              .button("cancel-login", run("cancelChatgptLogin", json!([])), cx)
-              .px_0()
-              .text_color(c.muted)
-              .text_size(ui_size(12.))
-              .child(self.t("Cancel")),
-          );
-        }
+          .bg(c.under);
         list = list.child(vendor);
       }
       content = content

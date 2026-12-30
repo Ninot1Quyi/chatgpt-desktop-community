@@ -149,7 +149,7 @@ export const useStore = createStore((set, get) => ({
   loginId: null,
   ...createAgentRuntimeState(),
   ...createProviderSlice(set, get, {
-    stored, persist, key: PREF_KEYS.providers, translate, historyRuntime, readAccount: api.agentRuntimeAccount,
+    api, stored, persist, key: PREF_KEYS.providers, translate, historyRuntime, readAccount: api.agentRuntimeAccount,
   }),
   ...createProjectsNavigationState(set, get, api),
   ...createConversationState(stored),
@@ -269,7 +269,7 @@ export const useStore = createStore((set, get) => ({
       set({
         status: offline ? "ready" : status,
         codexOffline: offline,
-        ...(offline && { accountChecked: true, requiresOpenaiAuth: true, account: null, _booted: false }),
+        ...(offline && { accountChecked: true, requiresOpenaiAuth: true, account: null, profile: null, _booted: false }),
         codexHome,
         binary,
         binaryCandidates: binaryCandidates || [],
@@ -279,6 +279,7 @@ export const useStore = createStore((set, get) => ({
       else if (status === "ready") get().bootstrap();
     };
     api.onStatus(applyStatus);
+    api.onAgentCliProgress(get().applyCliProgress);
     api.onNotification(({ method, params }) => get().handleNotification(method, params));
     api.onServerRequest((req) => get().handleServerRequest(req));
     api.onAgentRuntimeEvent?.((event) => get().handleAgentRuntimeEvent(event));
@@ -339,6 +340,7 @@ export const useStore = createStore((set, get) => ({
     api.onGsChanged(() => api.gsRead().then(applyGlobalState).catch(() => {}));
     const appInfo = await api.getAppInfo();
     set({ appInfo, cwd: get().cwd || appInfo.home });
+    get().refreshCliStatus();
     for (const id of EXTERNAL_RUNTIME_IDS) {
       if (get().providers[id] === "enabled") get().refreshHistory(id);
     }
@@ -391,7 +393,7 @@ export const useStore = createStore((set, get) => ({
       // before it can leave the account-check screen. Explicit sign-in
       // completion still requests a forced refresh below.
       if (get().codexOffline) {
-        await api.agentRuntimePrepare("codex");
+        await api.agentRuntimePrepare("codex", true);
         return; // The ready notification bootstraps the newly started server.
       }
       const account = await get().refreshAccountAndModels(false);
@@ -506,6 +508,7 @@ export const useStore = createStore((set, get) => ({
 
   async startExternalLogin(runtime) {
     if (get().preparingAgents?.[runtime]) return;
+    if (runtime === "antigravity") get().clearExternalAccount(runtime);
     set((s) => ({ preparingAgents: { ...s.preparingAgents, [runtime]: true } }));
     api.reportDiagnostic("runtime_login_started", { runtime });
     try {

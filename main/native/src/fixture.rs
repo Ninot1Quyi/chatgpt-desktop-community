@@ -6,6 +6,8 @@ use std::collections::VecDeque;
 
 #[derive(Default)]
 pub struct Sample {
+  #[cfg(feature = "visual-tests")]
+  pending_quota: Option<(u64, Value)>,
   next: u32,
   turns: u64,
   reset_used: bool,
@@ -15,6 +17,7 @@ pub struct Sample {
   demo_installed: bool,
   demo_kimi: bool,
   update_staged: bool,
+  cli_installed: bool,
   skill_disabled: bool,
   goals: std::collections::HashMap<String, Value>,
   sessions: std::collections::HashMap<String, Value>,
@@ -23,6 +26,38 @@ pub struct Sample {
 }
 
 impl Sample {
+  // Hold an automatic refresh until GPUI has captured the pending frame.
+  // This exercises the real store and dialog without racing a fixed delay.
+  #[cfg(feature = "visual-tests")]
+  pub fn quota_step(&mut self, owner: u64, remaining: Option<u8>, outgoing: &mut VecDeque<(u64, Value)>) {
+    if let Some(percent) = remaining {
+      let (window, id) = self.pending_quota.take().expect("No pending usage check");
+      assert!(window == owner && id.is_number());
+      outgoing.push_back((owner, json!({"id":id,"data":Self::quota(percent)})));
+    } else {
+      self.pending_quota = Some((owner, Value::Null));
+      outgoing.push_back((owner, json!({"channel":"agent-runtime:usage-changed","data":"antigravity"})));
+    }
+  }
+
+  #[cfg(feature = "visual-tests")]
+  pub fn hold_quota(&mut self, owner: u64, msg: &Value) -> bool {
+    if let Some((window, id)) = &mut self.pending_quota
+      && *window == owner
+      && msg["channel"] == "agent-runtime:account"
+      && msg["args"][0]["runtime"] == "antigravity"
+    {
+      assert!(id.is_null(), "Overlapping usage requests");
+      *id = msg["id"].clone();
+      return true;
+    }
+    false
+  }
+
+  fn quota(percent: u8) -> Value {
+    json!({"ok":true,"result":{"groups":[{"name":"Antigravity","buckets":[{"name":"Gemini","remaining":percent}]}]}})
+  }
+
   pub fn invoke(
     &mut self,
     channel: &str,
@@ -34,7 +69,8 @@ impl Sample {
     let atlas = "D:/Atlas";
     let notes = "D:/Field Notes";
     let at = chrono::Utc::now().timestamp();
-    let signed_out = std::env::var("COMMUNITY_FIXTURE").as_deref() == Ok("login");
+    let setup = matches!(std::env::var("COMMUNITY_FIXTURE").as_deref(), Ok("cli" | "cli-dark"));
+    let signed_out = setup || std::env::var("COMMUNITY_FIXTURE").as_deref() == Ok("login");
     if channel == "appserver:get-status" && crate::fixture_background() {
       return Ok(Some(
         json!({"status":"ready","binary":"D:/Tools/codex.exe","codexHome":"D:/Atlas/.codex"}),
@@ -112,6 +148,26 @@ impl Sample {
       | "shell:show-item"
       | "diagnostics:open-logs" => json!(true),
       "dialog:pick-directory" => Value::Null,
+      "agent-runtime:cli-status" => {
+        let external = json!({"source":"external","managed":false});
+        let managed = json!({"source":"managed","managed":true});
+        let missing = json!({"source":"missing","managed":false});
+        json!({"ok":true,"result":{
+          "codex":if !setup {&external} else if self.cli_installed {&managed} else {&missing},
+          "kimi":managed,"claude":external,"antigravity":if setup {&missing} else {&managed}
+        }})
+      }
+      "agent-runtime:prepare" | "agent-runtime:uninstall" if setup && request == "codex" => {
+        self.cli_installed = channel == "agent-runtime:prepare";
+        outgoing.push_back((
+          owner,
+          json!({"channel":"agent-runtime:cli-progress","data":{
+            "runtime":"codex","done":true,"success":true
+          }}),
+        ));
+        json!({"ok":true,"result":true})
+      }
+      "agent-runtime:usage-prepare" => json!({"ok":true,"result":true}),
       "agent-runtime:auth-status" if signed_out => json!({"ok":true,"result":{}}),
       "native:agents" => json!([{"name":"build-audit","desc":"检查构建配置"}]),
       "agent-runtime:plugin-targets" => json!({"ok":true,"result":{"targets":[
@@ -141,7 +197,7 @@ impl Sample {
         if request["refresh"] == true && (cfg!(test) || crate::fixture_background()) {
           return Ok(Some(json!({"ok":true,"result":{"groups":[]}})));
         }
-        json!({"ok":true,"result":{"groups":[{"name":"Antigravity","buckets":[{"name":"Gemini","remaining":72}]}]}})
+        Self::quota(72)
       }
       "agent-runtime:account" => json!({"ok":true,"result":{}}),
       "agent-runtime:auth-status" => {
@@ -374,7 +430,8 @@ impl Sample {
                 {"type":"userMessage","content":[{"type":"text","text":"<in-app-browser-context>fixture only</in-app-browser-context>## My request for Codex:\n请检查缓存键，修复后跑一遍构建。"}]},
                 {"type":"reasoning","summary":["must stay out of the visible turn"]},
                 {"type":"commandExecution","command":"rg --files","status":"completed","aggregatedOutput":"scripts/build.mjs\ndocs/build.md"},
-                {"type":"commandExecution","command":"cat scripts/build.mjs","status":"completed","aggregatedOutput":"const cacheKey = branch;"},
+                {"type":"commandExecution","command":"pwsh -Command \"$scratch = Join-Path $env:TEMP 'atlas-build-cache'\r\n  $script = Join-Path 'scripts' 'build.mjs'\r\n  Get-Content $script\"","status":"completed","aggregatedOutput":"const cacheKey = branch;"},
+                {"type":"commandExecution","command":"$scratch = Join-Path $env:TEMP 'atlas-build-cache'\n$lock = 'package-lock.json'\nGet-FileHash $lock","status":"completed","aggregatedOutput":"SHA256  39bca7ad"},
                 {"type":"agentMessage","phase":"commentary","text":"缓存键只包含分支名，锁文件变化后仍可能使用旧缓存。我会把锁文件摘要加入缓存键。"},
                 {"type":"fileChange","status":"completed","changes":[
                   {"path":"scripts/build.mjs","diff":"-const cacheKey = branch;\n+const cacheKey = [branch, lockHash].join('-');"},
@@ -743,6 +800,8 @@ pub fn prepare(path: &std::path::Path) -> Result<()> {
     matches!(
       v.as_str(),
       "lighting"
+        | "cli"
+        | "cli-dark"
         | "lighting-dark"
         | "markdown"
         | "markdown-dark"
@@ -752,7 +811,8 @@ pub fn prepare(path: &std::path::Path) -> Result<()> {
     )
   });
   let english =
-    std::env::var("COMMUNITY_FIXTURE").as_deref() == Ok("updates") && crate::fixture_background();
+    matches!(std::env::var("COMMUNITY_FIXTURE").as_deref(), Ok("updates" | "activity" | "cli-dark"))
+      && crate::fixture_background();
   let dark = std::env::var("COMMUNITY_FIXTURE").is_ok_and(|v| v.ends_with("-dark"));
   crate::preferences::write(
     &path.join("chat-visibility.json"),

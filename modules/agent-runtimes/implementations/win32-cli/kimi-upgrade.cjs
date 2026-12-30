@@ -22,12 +22,6 @@ async function upgradeKimi(binary, { directory, version, fetchImpl, progress, pr
   const root = path.join(directory, "kimi-runtime");
   await fs.mkdir(root, { recursive: true });
   const asset = { downloadUrl: base + "/" + entry.filename, sha256: entry.checksum.toLowerCase() };
-  // The manifest has no byte count. Only request one when resuming a partial file.
-  const partial = path.join(root, "download-" + asset.sha256 + ".part");
-  if (await fs.lstat(partial).catch(() => null)) {
-    const head = await fetchImpl(asset.downloadUrl, { method: "HEAD", signal: AbortSignal.timeout(10000) }).catch(() => null);
-    if (head?.ok) asset.size = Number(head.headers.get("content-length")) || undefined;
-  }
   const file = await downloadRuntime({ root, asset, fetchImpl, progress });
   progress({ step: "save" });
   const work = await fs.mkdtemp(path.join(path.dirname(binary), ".community-update-"));

@@ -16,7 +16,7 @@ function sections(data) {
   })).filter((section) => section.windows.length > 0);
 }
 
-export function createUsage(store, api) {
+export function createUsage(store, api, prepareConnection) {
   let owner, stop, reminder, shown, previous, timer;
   let details, polling, previousDetails, previousKimi;
   function dismiss() {
@@ -85,7 +85,10 @@ export function createUsage(store, api) {
       && !state.ui.settingsOpen && !RUNTIME_IDS.some((id) => runtimeConnected(state, id));
     const refresh = (shown || signingIn) && hasExternalProvider(state.providers);
     if (refresh && !polling) {
-      polling = pollWhileVisible(() => store.getState().refreshExternalAuth().catch(() => {}), 4000);
+      polling = pollWhileVisible(() => {
+        if (viewingAntigravity()) prepare();
+        return store.getState().refreshExternalAuth().catch(() => {});
+      }, 4000);
     } else if (!refresh && polling) {
       polling();
       polling = undefined;
@@ -133,5 +136,29 @@ export function createUsage(store, api) {
       if (details === pending) details = { ...pending, busy: false };
     }
   }
-  return { sync, dismiss, refresh, consume, provider(open) { shown = open; } };
+  function viewingAntigravity() {
+    return shown === "antigravity" && !document.hidden && runtimeConnected(store.getState(), "antigravity");
+  }
+  // Only the connection warms up. A quota read still starts on every open
+  // and after each turn, including when the account menu was already open.
+  function prepare() {
+    if (!document.hidden && runtimeConnected(store.getState(), "antigravity")) {
+      prepareConnection().catch(() => {});
+    }
+  }
+  function provider(id) {
+    shown = id;
+    if (id && id !== "antigravity") prepare();
+  }
+  function afterTurn(runtime) {
+    if (runtime !== "antigravity") return;
+    const state = store.getState();
+    if (state.externalAccountLoading[runtime] || viewingAntigravity()) {
+      state.refreshExternalAccount(runtime, { recheckWhen: viewingAntigravity });
+    }
+  }
+  function resume() {
+    if (viewingAntigravity()) store.getState().refreshExternalAccount("antigravity");
+  }
+  return { sync, dismiss, refresh, consume, afterTurn, resume, prepare, provider };
 }

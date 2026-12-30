@@ -1,6 +1,23 @@
 use super::*;
 use std::{path::Component, time::Duration};
 
+// GPUI's truncate() prevents wrapping, but still lays out explicit line breaks.
+// Flatten just the heading so details and Copy keep the original script.
+fn activity_label(text: &str) -> String {
+  let mut line = String::with_capacity(text.len());
+  for part in text.split(['\r', '\n', '\t', '\x0b', '\x0c', '\u{85}', '\u{2028}', '\u{2029}']) {
+    let part = part.trim();
+    if part.is_empty() {
+      continue;
+    }
+    if !line.is_empty() {
+      line.push(' ');
+    }
+    line.push_str(part);
+  }
+  line
+}
+
 fn timestamp(value: &Value) -> Option<String> {
   let n = value.as_f64().or_else(|| value.text().parse::<f64>().ok())?;
   if !n.is_finite() || n <= 0. {
@@ -150,7 +167,7 @@ impl Desktop {
       .line_height(ui_size(21.))
       .text_color(c.fg)
       .child(icon(row_data["icon"].text(), 16.))
-      .child(label(row_data["label"].text().to_owned()))
+      .child(label(activity_label(row_data["label"].text())))
       .when(row_data["failed"].flag(), |s| {
         s.child(div().text_color(c.danger).text_size(ui_size(12.)).child(self.t("Failed")))
       });
@@ -554,7 +571,16 @@ impl Desktop {
 
 #[cfg(test)]
 mod tests {
-  use super::{Value, changed_path, json, timestamp};
+  use super::{Value, activity_label, changed_path, json, timestamp};
+
+  #[test]
+  fn activity_headings_fit_one_line_without_rewriting_quoted_spaces() {
+    let script = "Ran $dir = 'a  b'\r\n  \r\n\tGet-Item $dir\n";
+    assert_eq!(activity_label(script), "Ran $dir = 'a  b' Get-Item $dir");
+    assert_eq!(activity_label("正在运行 a\rb\u{85}c\u{2028}d\u{2029}e"), "正在运行 a b c d e");
+    assert_eq!(activity_label("Ran 3 commands"), "Ran 3 commands");
+  }
+
   #[test]
   fn file_cards_and_times() {
     let path = std::env::temp_dir();

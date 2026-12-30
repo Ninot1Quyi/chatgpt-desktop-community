@@ -1,4 +1,5 @@
 use super::*;
+use gpui_component::{Sizable, spinner::Spinner};
 
 impl Desktop {
   pub fn provider_dialog(&self, id: &str, cx: &Cx) -> Stateful<Div> {
@@ -34,46 +35,10 @@ impl Desktop {
     let connected = s["connected"].list().contains(&json!(id));
     let account = &s["externalAccounts"][id];
     let loading = s["externalAccountLoading"][id].flag();
+    let groups = account["groups"].list();
+    let error = s["externalAccountErrors"][id].as_str();
     if !connected {
-      let pending = id == "codex"
-        && matches!(s["loginStatus"].text(), "starting" | "waiting" | "completing")
-        || s["preparingAgents"][id].flag();
-      let msg = self.t("Not signed in to {provider}").replace("{provider}", agent_name(id));
-      content = content.child(
-        column()
-          .flex_none()
-          .items_center()
-          .gap(ui_size(12.))
-          .py(ui_size(32.))
-          .child(
-            row()
-              .justify_center()
-              .size(ui_size(48.))
-              .rounded(ui_size(16.))
-              .bg(c.under)
-              .child(agent_icon(id, 24., c.fg)),
-          )
-          .child(div().text_color(c.muted).child(msg))
-          .when(!pending, |d| {
-            d.child(
-              self
-                .solid_button("login-provider", command("connect", json!(id)), cx)
-                .px(ui_size(16.))
-                .rounded_full()
-                .bg(c.fg)
-                .text_color(c.surface)
-                .child(self.t("Log in")),
-            )
-          })
-          .when(pending, |d| d.child(self.t("Signing in…")))
-          .when(id == "codex" && s["loginStatus"] == "waiting", |d| {
-            d.child(
-              self
-                .button("cancel-login", run("cancelChatgptLogin", json!([])), cx)
-                .child(self.t("Cancel")),
-            )
-          }),
-      );
+      content = content.child(self.cli_row(id, cx).py(ui_size(8.)));
     } else {
       let detail = s["externalAuth"][id]["detail"].text();
       let (name, line) = match id {
@@ -127,6 +92,14 @@ impl Desktop {
               .child(label(line).text_color(c.muted)),
           )
           .when(id == "codex", |d| d.child(s["planLabel"].text().to_owned()))
+          .when(loading && id == "antigravity", |d| {
+            let slot = row().flex_none().size(ui_size(28.)).justify_center().text_color(c.muted);
+            d.child(if self.reduce_motion(cx) {
+              slot.child(icon("RefreshCw", 16.))
+            } else {
+              slot.child(Spinner::new().with_size(px(15.)).color(c.muted))
+            })
+          })
           .when(!loading, |d| {
             d.child(self.tool(
               "refresh-provider",
@@ -148,10 +121,24 @@ impl Desktop {
         );
       } else if id == "kimi" {
         content = content.child(self.kimi_limits(cx));
-      } else if loading {
-        content = content.child(self.t("Checking account…"));
-      } else if !account["groups"].list().is_empty() {
-        for group in account["groups"].list() {
+      } else if !groups.is_empty() {
+        // Keep the last completed rows mounted during a refresh. Only the
+        // fixed-size indicator and the timestamp line change state.
+        if let Some(checked) =
+          account["checkedAt"].as_i64().and_then(chrono::DateTime::from_timestamp_millis)
+        {
+          let local = checked.with_timezone(&chrono::Local);
+          let today = local.date_naive() == chrono::Local::now().date_naive();
+          let time = local.format(if today { "%H:%M:%S" } else { "%-m/%-d %H:%M" });
+          let mut line = format!("{} {time}", self.tr("Last checked", "上次查询"));
+          if loading {
+            line.push_str(&self.tr(" · Refreshing…", " · 正在刷新…"));
+          } else if error.is_some() {
+            line.push_str(&self.tr(" · Refresh failed", " · 刷新失败"));
+          }
+          content = content.child(div().text_size(ui_size(11.)).text_color(c.muted).child(line));
+        }
+        for group in groups {
           let mut items = column()
             .flex_none()
             .gap(ui_size(8.))
@@ -165,12 +152,16 @@ impl Desktop {
           }
           content = content.child(items);
         }
+      } else if loading && account.is_null() {
+        content = content.child(self.t("Checking account…"));
       } else {
         let message =
           self.t("Usage data is not available for {provider}.").replace("{provider}", agent_name(id));
         content = content.child(div().text_color(c.muted).child(message));
       }
-      if let Some(error) = s["externalAccountErrors"][id].as_str() {
+      if let Some(error) = error
+        && (id != "antigravity" || groups.is_empty())
+      {
         content = content.child(div().text_color(c.danger).child(error.to_owned()));
       }
     }
@@ -187,7 +178,7 @@ impl Desktop {
     header = header.child(space()).child(self.tool("close-provider", "X", cmd("dismiss"), cx));
     let mut body = column()
       .id("provider-dialog")
-      .w(ui_size(if agents.len() > 3 { 524. } else { 420. }))
+      .w(ui_size(if agents.len() > 3 { 524. } else { 460. }))
       .max_w(relative(0.94))
       .max_h(relative(0.85))
       .bg(c.raised)
@@ -200,17 +191,27 @@ impl Desktop {
       .child(header)
       .child(tabs)
       .child(content);
-    if id != "antigravity" {
+    let source = s["cliStatus"][id]["source"].text();
+    if connected
+      && (self.confirm_cli.as_deref() == Some(id) || s["cliErrors"][id].is_string() || self.cli_busy(id))
+    {
+      body = body.child(self.cli_row(id, cx).pt(ui_size(10.)).border_t_1().border_color(c.light));
+    } else if matches!(source, "external" | "managed") && (connected || id != "antigravity") {
       let info = &self.data("provider-status")[id];
-      let install = !info["custom"].flag()
+      let install = !self.updates_busy()
+        && !info["custom"].flag()
         && matches!(info["phase"].text(), "available" | "failed")
         && info["latest"].is_string();
-      let version = info["current"].as_str().unwrap_or("—");
+      let version = info["current"].text();
+      let origin = if source == "managed" {
+        self.tr("App CLI", "应用内 CLI")
+      } else {
+        self.tr("System CLI", "系统 CLI")
+      };
       let status = match info["phase"].text() {
         "installing" => "Updating…",
         "current" => "You're up to date",
         "restart" => "Restart the app to use the new version",
-        "missing" => "CLI not found",
         "available" if info["custom"].flag() => "Custom CLI · Update manually",
         "failed" => "Update failed. Check again to retry.",
         _ => "",
@@ -224,7 +225,7 @@ impl Desktop {
           .border_color(c.light)
           .text_color(c.muted)
           .text_size(ui_size(11.))
-          .child(format!("{} CLI  {version}", agent_name(id)))
+          .child(format!("{origin}  {version}"))
           .child(space())
           .child(label(self.t(status)))
           .when(install, |d| {
@@ -235,8 +236,11 @@ impl Desktop {
                 .child(format!("{} {}", self.t("Update"), info["latest"].text())),
             )
           })
-          .when(!install, |d| {
+          .when(!install && id != "antigravity", |d| {
             d.child(self.tool("check-providers", "RefreshCw", cmd("check-providers"), cx))
+          })
+          .when(connected, |d| {
+            d.when_some(self.cli_button(id, cx), |d, button| d.child(button.text_color(c.fg)))
           }),
       );
     }

@@ -28,6 +28,7 @@ const keys = [
   "status", "codexHome", "codexOffline", "backendError", "binary", "binaryCandidates", "appInfo",
   "account", "accountChecked", "externalAuthChecked", "externalAuth", "externalAccounts", "externalProfileLoading", "profile",
   "externalAccountLoading", "externalAccountErrors", "localAvatar",
+  "cliStatus", "cliActivity", "cliErrors",
   "loginStatus", "loginError", "loginId", "preparingAgents", "updateStatus", "ui", "runtime", "providers", "runtimeOrder",
   "models", "modelsByRuntime", "runtimeCatalog", "model", "effort", "mode", "planMode", "permission",
   "serviceTier", "activeThreadId", "cwd", "draftProjectId", "draftAt", "composerPrefill",
@@ -38,7 +39,8 @@ const keys = [
 const composer = createComposer(store, api, host, post);
 const outputs = createOutputs(api.rpc, post);
 const panelActions = createPanelActions(api.rpc, post);
-const usage = createUsage(store, api);
+const usage = createUsage(store, api, () => host.invoke("agent-runtime:usage-prepare"));
+host.on("agent-runtime:usage-changed", usage.afterTurn);
 const navigation = createNavigation(store, api);
 const profile = createProfile(api);
 const settings = createSettings(store, api);
@@ -71,7 +73,7 @@ function watchProviderUpdates() {
     }
   }
   store.subscribe((state, prev) => {
-    if (state.providers !== prev.providers) {
+    if (state.providers !== prev.providers || (prev.cliActivity && !state.cliActivity)) {
       due = 0;
       schedule();
     }
@@ -166,7 +168,7 @@ function snapshot() {
   if (tree || state.cwd !== previous.cwd || state.draftProjectId !== previous.draftProjectId) {
     patch.draftProject = selectDraftProject(state)?.id || null;
   }
-  if (state.providers !== previous.providers || state.externalAuth !== previous.externalAuth ||
+  if (state.providers !== previous.providers || state.cliStatus !== previous.cliStatus || state.externalAuth !== previous.externalAuth ||
       state.account !== previous.account || state.requiresOpenaiAuth !== previous.requiresOpenaiAuth) {
     patch.connected = RUNTIME_IDS.filter((id) => runtimeConnected(state, id));
   }
@@ -282,6 +284,7 @@ async function call(name, args) {
     case "draft": return composer.save(...args);
     case "dismissUsage": return usage.dismiss();
     case "getUsage": return usage.refresh();
+    case "prepareUsage": return usage.prepare();
     case "navReload": return navigation.reload();
     case "navReview": return navigation.review(args[0]);
     case "openSites": return navigation.sites(args[0]);
@@ -390,7 +393,7 @@ async function call(name, args) {
     case "reloadWindow": {
       // Reload data sources in place. The native window owns unsaved buffers,
       // terminal handles and subscriptions that must survive a refresh.
-      const sources = [s.refreshRuntimeCatalog(true), s.refreshExternalAuth()];
+      const sources = [s.refreshCliStatus(), s.refreshRuntimeCatalog(true), s.refreshExternalAuth()];
       if (!s.codexOffline && s.status === "ready") sources.push(s.refreshAccountAndModels(false));
       await Promise.allSettled(sources);
       return call("refresh", []);
@@ -409,9 +412,11 @@ async function call(name, args) {
       return persist(args[0], args[1]);
     case "prefillConsumed": return store.setState({ composerPrefill: null });
     case "visibility": {
-      if (document.hidden && !args[0]) settings.history("reload");
+      const resumed = document.hidden && !args[0];
+      if (resumed) settings.history("reload");
       document.hidden = args[0];
       receive({ channel: "document:visibilitychange" });
+      if (resumed) usage.resume();
       return;
     }
     case "terminalControl": {

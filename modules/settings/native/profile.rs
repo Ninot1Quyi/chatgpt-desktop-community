@@ -28,7 +28,7 @@ fn duration(value: &Value) -> String {
 }
 
 impl Desktop {
-  pub fn avatar_action(&self) -> &'static str {
+  fn avatar_action(&self) -> &'static str {
     if self.local_avatar.is_some() { "Change avatar" } else { "Upload avatar" }
   }
 

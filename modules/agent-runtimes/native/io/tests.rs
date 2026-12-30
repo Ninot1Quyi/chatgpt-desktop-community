@@ -12,6 +12,12 @@ struct ProviderTest {
 }
 impl ProviderTest {
   fn new(prepare: impl FnOnce(&Path, &mut HashMap<String, String>) -> Result<()>) -> Result<Self> {
+    Self::with_network(false, prepare)
+  }
+  fn with_network(
+    live: bool,
+    prepare: impl FnOnce(&Path, &mut HashMap<String, String>) -> Result<()>,
+  ) -> Result<Self> {
     let root = tempfile::tempdir()?;
     let home = root.path().join("测试工作区");
     for dir in [".codex", "profile", "repo", "bin"] {
@@ -27,7 +33,7 @@ impl ProviderTest {
     }
     prepare(&home, &mut vars)?;
     let (tx, rx) = mpsc::channel();
-    let local_http = Some(vars.remove("TEST_PORT").and_then(|v| v.parse().ok()).unwrap_or(0));
+    let local_http = (!live).then(|| vars.remove("TEST_PORT").and_then(|v| v.parse().ok()).unwrap_or(0));
     let env =
       Environment { home: home.clone(), temp: root.path().into(), cwd: home.clone(), vars, local_http };
     let worker = Providers::with_environment(&tx, 101, env)?;
@@ -119,6 +125,46 @@ fn fake_cli(home: &Path, vars: &mut HashMap<String, String>) -> Result<()> {
     json!({"type":"turn.prompt","input":[{"type":"text","text":"Kimi 问题"}]}),
     json!({"type":"context.append_message","message":{"role":"assistant","content":[{"type":"text","text":"Kimi 回答"}]}}),
   ].map(|v|v.to_string()).join("\n"))?;
+  Ok(())
+}
+
+#[test]
+fn prepared_antigravity_connection_reads_fresh_quota_without_starting_a_second_cli() -> Result<()> {
+  let mut w = ProviderTest::new(|home, vars| {
+    fake_cli(home, vars)?;
+    vars.insert("QUOTA_FIXTURE".into(), home.to_string_lossy().into_owned());
+    Ok(())
+  })?;
+  assert_eq!(w.run("agent-runtime:usage-prepare", json!([]))?, true);
+  for remaining in [67, 25, 0, 100] {
+    fs::write(w.home.join("percent"), remaining.to_string())?;
+    let result = w.run("agent-runtime:account", json!([{"runtime":"antigravity"}]))?;
+    assert_eq!(
+      result["groups"],
+      json!([{"name":"Gemini","buckets":[{"name":"Weekly","remaining":remaining}]}])
+    );
+  }
+  Ok(())
+}
+
+#[test]
+#[ignore = "read-only quota timing with an explicitly selected, signed-in Antigravity CLI"]
+fn live_antigravity_quota_timing() -> Result<()> {
+  let binary = std::env::var("ANTIGRAVITY_CLI_PATH")?;
+  let mut w = ProviderTest::with_network(true, |_, vars| {
+    *vars = Environment::system()?.vars;
+    vars.insert("ANTIGRAVITY_CLI_PATH".into(), binary);
+    Ok(())
+  })?;
+  let start = Instant::now();
+  ensure!(w.run("agent-runtime:usage-prepare", json!([]))? == true, "No ACP quota support");
+  eprintln!("Antigravity connection prepared in {} ms", start.elapsed().as_millis());
+  for _ in 0..5 {
+    let start = Instant::now();
+    let value = w.run("agent-runtime:account", json!([{"runtime":"antigravity"}]))?;
+    ensure!(value["groups"][0]["buckets"][0]["remaining"].is_number(), "Missing quota");
+    eprintln!("Antigravity quota received in {} ms", start.elapsed().as_millis());
+  }
   Ok(())
 }
 
@@ -424,13 +470,83 @@ fn verified_cli_download_rejects_corruption_before_installing() -> Result<()> {
     bad[0] ^= 1;
     endpoint(vars, vec![b"1.2.3".to_vec(), manifest.clone(), bad, b"1.2.3".to_vec(), manifest, payload])
   })?;
+  let status = |w: &mut ProviderTest| w.run("agent-runtime:cli-status", json!([]));
+  assert_eq!(status(&mut w)?["kimi"]["source"], "missing");
+  let id = w.send("agent-runtime:login", json!([{"runtime":"kimi"}]))?;
+  let reply = w.read_until(|m| m["id"] == id)?;
+  assert_eq!(reply["data"]["error"], "Install the CLI in Providers first.");
   let id = w.send("agent-runtime:prepare", json!(["kimi"]))?;
   let msg = w.read_until(|m| m["id"] == id)?;
   ensure!(msg["data"]["error"] == "DIGEST_MISMATCH", "{msg}");
   let installed =
     w.home.join(format!("profile/agent-runtimes/kimi/kimi{}", std::env::consts::EXE_SUFFIX));
   assert!(!installed.exists());
-  assert_eq!(w.run("agent-runtime:prepare", json!(["kimi"]))?, true);
+  let id = w.send("agent-runtime:prepare", json!(["kimi"]))?;
+  for step in ["check", "download", "verify", "probe"] {
+    w.read_until(|m| {
+      m["channel"] == "agent-runtime:cli-progress"
+        && m["data"]["runtime"] == "kimi"
+        && m["data"]["detail"]["step"] == step
+    })?;
+  }
+  assert_eq!(w.reply(id)?, true);
   assert!(installed.is_file());
+  assert_eq!(status(&mut w)?["kimi"], json!({"source":"managed","managed":true}));
+  let data = w.home.join(".kimi-code");
+  fs::create_dir_all(&data)?;
+  fs::write(data.join("session.jsonl"), "keep")?;
+  assert_eq!(w.run("agent-runtime:uninstall", json!(["kimi"]))?, true);
+  assert!(!installed.exists());
+  assert_eq!(status(&mut w)?["kimi"]["source"], "missing");
+  assert_eq!(fs::read_to_string(data.join("session.jsonl"))?, "keep");
   Ok(())
+}
+
+fn check_official_cli(agent: &str) -> Result<()> {
+  let mut w = ProviderTest::with_network(true, |home, vars| {
+    for name in ["TEMP", "TMP", "APPDATA", "LOCALAPPDATA"] {
+      vars.insert(name.into(), home.to_string_lossy().into_owned());
+    }
+    Ok(())
+  })?;
+  let status = |w: &mut ProviderTest| w.run("agent-runtime:cli-status", json!([]));
+  ensure!(status(&mut w)?[agent]["source"] == "missing", "Expected a clean profile");
+  let id = w.send("agent-runtime:prepare", json!([agent]))?;
+  let mut step = String::new();
+  loop {
+    let Event::Line(Service::Providers, 101, msg) = w.rx.recv_timeout(Duration::from_secs(100))? else {
+      bail!("Worker stopped during {agent} installation")
+    };
+    if msg["id"] == id {
+      ensure!(msg["data"]["ok"] == true, "{agent} failed at {step}: {}", msg["data"]["error"]);
+      break;
+    }
+    if let Some(next) = msg["data"]["detail"]["step"].as_str().filter(|s| *s != step) {
+      step = next.to_owned();
+      eprintln!("{agent} {step}");
+    }
+  }
+  assert_eq!(status(&mut w)?[agent]["source"], "managed");
+  assert_eq!(w.run("agent-runtime:uninstall", json!([agent]))?, true);
+  assert_eq!(status(&mut w)?[agent]["source"], "missing");
+  eprintln!("{agent} removed");
+  Ok(())
+}
+
+#[test]
+#[ignore = "downloads and removes the official Kimi CLI in a disposable profile"]
+fn official_cli_roundtrip_kimi() -> Result<()> {
+  check_official_cli("kimi")
+}
+
+#[test]
+#[ignore = "downloads and removes the official Claude CLI in a disposable profile"]
+fn official_cli_roundtrip_claude() -> Result<()> {
+  check_official_cli("claude")
+}
+
+#[test]
+#[ignore = "downloads and removes the official Antigravity CLI in a disposable profile"]
+fn official_cli_roundtrip_antigravity() -> Result<()> {
+  check_official_cli("antigravity")
 }

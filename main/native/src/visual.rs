@@ -101,6 +101,69 @@ impl Scene<'_> {
     self.capture(&format!("settings-{id}"))
   }
 
+  async fn cli(&mut self, dark: bool) -> Result<()> {
+    self.path.push(if dark { "cli-dark" } else { "cli" });
+    self
+      .until("CLI discovery", |app| {
+        app.state["cliStatus"]["codex"]["source"] == "missing" && app.state["connected"].list().is_empty()
+      })
+      .await?;
+    self.capture("sign-in")?;
+    let action = |scene: &mut Self, name| {
+      scene.cx.update(|window, cx| {
+        scene
+          .view
+          .update(cx, |app, cx| app.trigger(command(name, json!("codex")), Point::default(), window, cx));
+      })
+    };
+    // Hit the actual controls, including the initially disabled login button.
+    self.pointer(820., 345., true)?;
+    self.wait(100).await;
+    ensure!(
+      self.cx.update(|_, cx| self.view.read(cx).state["loginStatus"] == "idle")?,
+      "Login started before installation"
+    );
+    self.pointer(750., 345., true)?;
+    self
+      .until("install without login", |app| {
+        app.state["cliStatus"]["codex"]["managed"].flag() && app.state["loginStatus"] == "idle"
+      })
+      .await?;
+    self.redraw()?;
+    self.wait(200).await;
+    self.capture("installed")?;
+    self.pointer(820., 345., true)?;
+    self.until("separate sign-in", |app| app.state["loginStatus"] == "waiting").await?;
+    self.redraw()?;
+    self.pointer(820., 345., true)?;
+    self.until("cancel sign-in", |app| app.state["loginStatus"] == "idle").await?;
+    self.redraw()?;
+    self.pointer(750., 345., true)?;
+    self.until("ask to uninstall", |app| app.confirm_cli.as_deref() == Some("codex")).await?;
+    self.redraw()?;
+    self.wait(200).await;
+    self.capture("confirm")?;
+    self.pointer(if dark { 746. } else { 780. }, 345., true)?;
+    self
+      .until("cancel uninstall", |app| {
+        app.confirm_cli.is_none() && app.state["cliStatus"]["codex"]["managed"].flag()
+      })
+      .await?;
+    self.pointer(750., 345., true)?;
+    self.pointer(830., 345., true)?;
+    self
+      .until("remove without login", |app| {
+        app.state["cliStatus"]["codex"]["source"] == "missing" && app.state["loginStatus"] == "idle"
+      })
+      .await?;
+    self.settings("account").await?;
+    self.settings("general").await?;
+    action(self, "provider")?;
+    self.redraw()?;
+    self.wait(230).await;
+    self.capture("provider")
+  }
+
   async fn gallery(&mut self) -> Result<()> {
     self.path.push("gallery");
     crate::shell::check_window_chrome(self.cx, false).await?;
@@ -167,6 +230,33 @@ impl Scene<'_> {
       self.settings(section).await?;
     }
     Ok(())
+  }
+
+  async fn activity(&mut self) -> Result<()> {
+    self.until("command history", |app| app.active() == "activity" && !app.turns.is_empty()).await?;
+    self.pointer(477., 201., true)?;
+    self.pointer(367., 234., false)?;
+    self.wait(300).await;
+    check_command_rows(&self.pixels("commands")?)?;
+    for (index, y) in [227., 254., 281.].into_iter().enumerate() {
+      let key = format!("activity:item-0-1-{index}");
+      self.pointer(485., y, true)?;
+      self.until("command details", |app| app.expanded.contains(&key)).await?;
+      if index == 1 {
+        self.wait(300).await;
+        self.capture("command-detail")?;
+      }
+      self.pointer(485., y, true)?;
+      self.until("close command details", |app| !app.expanded.contains(&key)).await?;
+    }
+    self.pointer(367., 234., false)?;
+    self.cx.update(|window, cx| {
+      self.view.read(cx).act("ui", json!([{"language":"zh-CN"}]));
+      window.resize(size(px(720.), px(820.)));
+    })?;
+    self.until("Chinese command history", |app| app.zh).await?;
+    self.wait(300).await;
+    check_command_rows(&self.pixels("commands-narrow")?)
   }
 
   async fn updates(&mut self, dark: bool) -> Result<()> {
@@ -370,6 +460,9 @@ impl Scene<'_> {
   }
 
   async fn provider_dialog(&mut self, mode: &str) -> Result<()> {
+    // The capture window stays offscreen. Model a foreground panel in its
+    // isolated store so task-completion refreshes use the live visibility path.
+    self.cx.update(|_, cx| self.view.read(cx).act("visibility", json!([false])))?;
     for id in ["codex", "kimi", "claude", "antigravity"] {
       self.cx.update(|window, cx| {
         self.view.update(cx, |app, cx| {
@@ -396,6 +489,26 @@ impl Scene<'_> {
       self.wait(125).await;
       self.capture(&format!("{mode}-provider-{id}"))?;
     }
+    // Returning immediately must query again, even when the quota value
+    // is unchanged. A completed response only supplies the previous reading.
+    let checked = self.cx.update(|_, cx| {
+      self.view.read(cx).state["externalAccounts"]["antigravity"]["checkedAt"].as_i64()
+    })?;
+    let Some(checked) = checked else { bail!("Missing quota timestamp") };
+    self.cx.update(|window, cx| {
+      self.view.update(cx, |app, cx| {
+        for id in ["codex", "antigravity"] {
+          app.trigger(command("provider", json!(id)), Point::default(), window, cx);
+        }
+      })
+    })?;
+    self
+      .until("new quota on tab return", |app| {
+        app.state["externalAccounts"]["antigravity"]["checkedAt"].as_i64().is_some_and(|t| t > checked)
+          && app.state["externalAccountLoading"]["antigravity"] == false
+      })
+      .await?;
+    self.check_quota_refresh(mode).await?;
     self.cx.update(|window, cx| {
       self.view.update(cx, |app, cx| {
         app.trigger(command("refresh-provider", json!("antigravity")), Point::default(), window, cx);
@@ -407,6 +520,39 @@ impl Scene<'_> {
       })
       .await?;
     self.capture(&format!("{mode}-provider-empty"))?;
+    Ok(())
+  }
+
+  async fn check_quota_refresh(&mut self, mode: &str) -> Result<()> {
+    let before = self.pixels(&format!("{mode}-quota-before"))?;
+    let previous = self.cx.update(|_, cx| {
+      let app = self.view.read(cx);
+      app.client.sample_quota(None);
+      app.state["externalAccounts"]["antigravity"].clone()
+    })?;
+    self
+      .until("pending automatic quota", |app| app.state["externalAccountLoading"]["antigravity"] == true)
+      .await?;
+    self.wait(150).await;
+    let pending = self.pixels(&format!("{mode}-quota-refreshing"))?;
+    // Compare both text rows and the progress bar, excluding the status line.
+    let identical =
+      (440..508).all(|y| (398..882).all(|x| sample(&before, x, y) == sample(&pending, x, y)));
+    ensure!(identical, "Quota moved or changed during a refresh");
+    self.cx.update(|_, cx| {
+      let app = self.view.read(cx);
+      ensure!(app.state["externalAccounts"]["antigravity"] == previous, "Lost previous usage");
+      app.client.sample_quota(Some(64));
+      Ok::<_, anyhow::Error>(())
+    })??;
+    self
+      .until("replacement quota", |app| {
+        app.state["externalAccountLoading"]["antigravity"] == false
+          && app.state["externalAccounts"]["antigravity"]["groups"][0]["buckets"][0]["remaining"] == 64
+      })
+      .await?;
+    let after = self.pixels(&format!("{mode}-quota-after"))?;
+    ensure!(sample(&pending, 730, 499) != sample(&after, 730, 499), "Quota bar failed to update");
     Ok(())
   }
 
@@ -473,6 +619,16 @@ fn landscape_visible(img: &RgbaImage, x: u32, y: u32) -> bool {
   red > 200 && red.saturating_sub(blue) > 60
 }
 
+fn check_command_rows(img: &RgbaImage) -> Result<()> {
+  // Each 22px heading has a 5px gap. Hard newlines used to paint across those gaps.
+  let ink = |y| (500..1100).any(|x| sample(img, x, y)[1] < 210);
+  for y in [227, 254, 281] {
+    ensure!((y - 5..y + 6).any(ink), "Missing command at y={y}");
+    ensure!(!(y + 11..y + 17).any(ink), "Command text overlaps the gap below y={y}");
+  }
+  Ok(())
+}
+
 fn check_update_icons(img: &RgbaImage) -> Result<()> {
   // Stay inside each tile. Its outline and the adjacent label must not mask a missing glyph.
   for (name, cy) in [("desktop", 335), ("Codex", 397), ("Kimi", 459), ("Claude", 521)] {
@@ -531,11 +687,13 @@ async fn run(view: Entity<Desktop>, cx: &mut AsyncWindowContext) -> Result<()> {
       crate::shell::check_window_chrome(scene.cx, true).await
     }
     "gallery" => scene.gallery().await,
+    "cli" | "cli-dark" => scene.cli(fixture.ends_with("-dark")).await,
     "handoff" => scene.handoff().await,
     "updates" | "updates-dark" => scene.updates(fixture.ends_with("-dark")).await,
     "archive" => scene.settings("archived").await,
     "lighting" | "lighting-dark" => scene.motion(fixture.ends_with("-dark")).await,
     "markdown" => scene.capture("markdown"),
+    "activity" => scene.activity().await,
     _ => bail!("Unsupported visual scenario"),
   }
 }

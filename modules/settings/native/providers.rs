@@ -32,9 +32,10 @@ impl Desktop {
       return;
     };
     if !self.modal.as_ref().is_some_and(|(k, _)| k == "provider") {
-      self.act("providerOpen", json!([true]));
+      self.act("refreshCliStatus", json!([]));
       self.api(json!(["providerStatus"]), "provider-status");
     }
+    self.act("providerOpen", json!([id]));
     self.refresh_provider(&id, false);
     self.modal = Some(("provider".into(), json!(id)));
     self.focus.focus(win, cx);

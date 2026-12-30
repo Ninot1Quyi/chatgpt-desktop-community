@@ -52,4 +52,8 @@ const modules = {
   "node:util": { promisify: child.promisify },
   "extract-zip": files.extractZip,
 };
-module.exports = { listen, modules, write: (data) => nativePost(JSON.stringify(data)) };
+module.exports = {
+  listen, modules,
+  unpackZstd: (source, destination) => invoke("fs.zstd", [source, destination]),
+  write: (data) => nativePost(JSON.stringify(data)),
+};

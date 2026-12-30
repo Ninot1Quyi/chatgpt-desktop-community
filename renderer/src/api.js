@@ -47,7 +47,10 @@ export const agentRuntimeAccount = (runtime, refresh = false) => b.agentRuntimeA
 export const agentRuntimeProfileLogin = (runtime) => b.agentRuntimeProfileLogin(runtime);
 export const agentRuntimeProfileLogout = (runtime) => b.agentRuntimeProfileLogout(runtime);
 export const agentRuntimeLogin = (runtime) => b.agentRuntimeLogin(runtime);
-export const agentRuntimePrepare = (runtime) => b.agentRuntimePrepare(runtime);
+export const agentCliStatus = () => b.agentCliStatus();
+export const onAgentCliProgress = (cb) => b.onAgentCliProgress(cb);
+export const agentRuntimeUninstall = (runtime) => b.agentRuntimeUninstall(runtime);
+export const agentRuntimePrepare = (runtime, existingOnly = false) => b.agentRuntimePrepare(runtime, existingOnly);
 export const agentRuntimePluginTargets = (plugin) => b.agentRuntimePluginTargets(plugin);
 export const agentRuntimePluginInstall = (runtime, plugin) => b.agentRuntimePluginInstall(runtime, plugin);
 export const watchRolloutActivity = (file, cb) => b.watchRolloutActivity(file, cb);

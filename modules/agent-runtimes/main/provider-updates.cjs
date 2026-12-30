@@ -157,6 +157,10 @@ function createProviderUpdates({
 
   return {
     check, install, status,
+    invalidate(agent) {
+      delete snapshot[agent];
+      nextCheck = 0;
+    },
     dueIn: () => agents.some(enabled) ? Math.max(0, nextCheck - now()) : DAY,
     isInstalling: (agent) => installing === agent,
   };

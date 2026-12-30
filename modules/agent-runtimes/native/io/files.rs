@@ -208,6 +208,23 @@ fn unpack(file: &Path, dest: &Path) -> Result<()> {
   Ok(())
 }
 
+// Kimi publishes both compressed and executable SHA-256 digests. The worker
+// verifies them on either side of this bounded, single-file decompression.
+fn unpack_zstd(source: &Path, destination: &Path) -> Result<()> {
+  const LIMIT: u64 = 1024 * 1024 * 1024;
+  let file = File::open(source)?;
+  ensure!(
+    file.metadata()?.is_file() && agent_host::file_identity(&file)?.links == 1,
+    "Invalid local download"
+  );
+  let decoder = ruzstd::decoding::StreamingDecoder::new(BufReader::new(file))?;
+  let mut out = open(destination, "wx", Some(0o600))?;
+  let size = io::copy(&mut decoder.take(LIMIT + 1), &mut out)?;
+  ensure!((1..=LIMIT).contains(&size), "Unexpected CLI size");
+  out.sync_all()?;
+  Ok(())
+}
+
 fn digest(infile: &Path, algorithm: &str) -> Result<Value> {
   use sha2::{Digest, Sha256, Sha512};
   let mut file = File::open(infile)?;
@@ -367,6 +384,7 @@ impl Files {
         }
       }
       "fs.unzip" => unpack(&path, &dest()?)?,
+      "fs.zstd" => unpack_zstd(&path, &dest()?)?,
       "fs.digest" => return digest(&path, text(&a[1])?),
       "fs.watch" => {
         let key = id(&a[1])?;

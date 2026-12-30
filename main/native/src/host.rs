@@ -49,18 +49,44 @@ fn editor_url_keeps_project_path_separate_from_query_and_fragment() -> Result<()
   Ok(())
 }
 
+#[cfg(test)]
+#[test]
+fn cli_removal_and_updates_respect_activity_in_other_windows() -> Result<()> {
+  let dir = tempfile::tempdir()?;
+  let prefs = Preferences::open(dir.path().join("profile"), dir.path().join("home"))?;
+  let mut host = Host::new(mpsc::channel().0, prefs, "light", false);
+  host.busy.insert(2);
+  for runtime in ["codex", "claude", "kimi", "antigravity"] {
+    let msg = json!({"channel":"agent-runtime:uninstall","args":[runtime]});
+    let err = host.provider(1, &msg).unwrap_err();
+    assert_eq!(err.to_string(), "Wait for running tasks to finish");
+  }
+  host.busy.clear();
+  host.cli_progress("kimi", json!({"step":"download"}));
+  assert!(host.update_blocked());
+  let install = json!({"channel":"agent-runtime:prepare","args":["codex"]});
+  assert_eq!(host.provider(1, &install).unwrap_err().to_string(), "CLI installation in progress");
+  host.cli_finished(false);
+  assert!(!host.update_blocked());
+  assert!(host.processes.is_empty());
+  Ok(())
+}
+
 type Updates = async_channel::Sender<Value>;
 pub enum Event {
   Connect(u64, Updates, &'static str),
   Disconnect(u64),
   ProjectsChanged,
   Activated,
+  Preparing(Value),
   Prepared(Result<PathBuf>),
   CodexVersion(runtimes::versions::Change),
   Update(updater::Update),
   Busy(u64, bool),
   Profile(u64, Value),
   Action(u64, Value),
+  #[cfg(all(feature = "visual-tests", debug_assertions))]
+  SampleQuota(u64, Option<u8>),
   Line(Service, u64, Value),
   Eof(Service, u64),
   Stop,
@@ -154,6 +180,11 @@ impl Client {
   pub fn action(&self, action: &str, args: Value) {
     self.call(action, args, "");
   }
+  #[cfg(all(feature = "visual-tests", debug_assertions))]
+  pub fn sample_quota(&self, remaining: Option<u8>) {
+    assert!(self.backend.sample_data);
+    let _ = self.backend.bus.send(Event::SampleQuota(self.id, remaining));
+  }
   pub fn call(&self, action: &str, args: Value, reply: &str) {
     let _ =
       self.backend.bus.send(Event::Action(self.id, json!({"action":action,"args":args,"reply":reply})));
@@ -199,6 +230,7 @@ struct Host {
   kimi_profile: Value,
   profile_login: HashMap<u64, Value>,
   provider_status: Value,
+  cli_activity: Value,
   processes: HashMap<Service, Process>,
   status: Value,
   info: Value,
@@ -219,7 +251,8 @@ impl Host {
     let paths = locator::candidates(&prefs.home, &resources);
     let original =
       paths.iter().find(|path| path.is_file()).cloned().unwrap_or_else(|| PathBuf::from("codex"));
-    let selected = runtimes::managed_binary(&prefs.root, &original).unwrap_or_else(|| original.clone());
+    let selected =
+      runtimes::managed::selected(&prefs.root, &original).unwrap_or_else(|| original.clone());
     let codex_home =
       env::var_os("CODEX_HOME").map(PathBuf::from).unwrap_or_else(|| prefs.home.join(".codex"));
     #[cfg(debug_assertions)]
@@ -258,6 +291,7 @@ impl Host {
       kimi_profile: Value::Null,
       profile_login: HashMap::new(),
       provider_status: json!({}),
+      cli_activity: Value::Null,
       busy: HashSet::new(),
       updater: updater::Updater::new(fixture),
       processes: HashMap::new(),
@@ -317,32 +351,58 @@ impl Host {
     self.resolve_prepares(Some(error));
   }
 
+  fn resolve_codex(&mut self) {
+    self.original = self.status["binaryCandidates"]
+      .as_array()
+      .and_then(|paths| {
+        paths.iter().filter_map(Value::as_str).map(PathBuf::from).find(|p| p.is_absolute() && p.is_file())
+      })
+      .unwrap_or_else(|| PathBuf::from("codex"));
+    self.status["binary"] = json!(
+      runtimes::managed::selected(&self.prefs.root, &self.original)
+        .unwrap_or_else(|| self.original.clone())
+    );
+  }
+
   fn prepare_codex(&mut self, owner: u64, msg: &Value) -> Result<Option<Value>> {
     ensure!(self.codex_enabled(), "Codex is disabled");
-    self.awaiting_codex.push((owner, msg.clone()));
     if self.preparing || self.processes.contains_key(&Service::Codex) {
+      self.awaiting_codex.push((owner, msg.clone()));
       return Ok(None);
     }
-    if let Some(path) = self.status["binaryCandidates"].as_array().and_then(|paths| {
-      paths.iter().filter_map(Value::as_str).map(PathBuf::from).find(|p| p.is_absolute() && p.is_file())
-    }) {
-      self.original = path.clone();
-      self.status["binary"] = json!(path);
+    self.resolve_codex();
+    let installed = self.status["binary"]
+      .as_str()
+      .is_some_and(|p| Path::new(p).is_absolute() && Path::new(p).is_file());
+    if !installed {
+      ensure!(msg["channel"] != "rpc:request", "Install the CLI in Providers first.");
+      if msg["args"][1] == true {
+        // Re-enabling a provider is discovery only, even after an uninstall.
+        return Ok(Some(json!({"ok":true,"result":false})));
+      }
     }
-    if self.status["binary"].as_str().is_some_and(|p| Path::new(p).is_file()) {
+    self.awaiting_codex.push((owner, msg.clone()));
+    if installed {
       self.start_codex();
     } else {
       self.preparing = true;
+      self.cli_progress("codex", json!({"step":"check"}));
       let root = self.prefs.root.clone();
       let bus = self.bus.clone();
       thread::spawn(move || {
-        let _ = bus.send(Event::Prepared(runtimes::managed::install_missing(&root)));
+        let result = runtimes::managed::install_missing(&root, |detail| {
+          let _ = bus.send(Event::Preparing(detail));
+        });
+        let _ = bus.send(Event::Prepared(result));
       });
     }
     Ok(None)
   }
 
   fn resolve_prepares(&mut self, error: Option<&str>) {
+    if self.cli_activity["runtime"] == "codex" && !self.preparing {
+      self.cli_finished(error.is_none());
+    }
     for (owner, msg) in std::mem::take(&mut self.awaiting_codex) {
       if !self.sessions.contains_key(&owner) {
         continue;
@@ -397,6 +457,7 @@ impl Host {
             self.flush();
             return;
           }
+          Event::Preparing(detail) => self.cli_progress("codex", detail),
           Event::Prepared(result) => {
             self.preparing = false;
             match result {
@@ -459,6 +520,12 @@ impl Host {
             }
           }
           Event::Action(id, message) => self.dispatch(id, &message),
+          #[cfg(all(feature = "visual-tests", debug_assertions))]
+          Event::SampleQuota(owner, remaining) => {
+            if self.fixture {
+              self.sample.quota_step(owner, remaining, &mut self.outgoing);
+            }
+          }
           Event::Line(service, generation, value) => {
             if self.processes.get(&service).is_some_and(|p| p.generation == generation) {
               self.line(service, value);
@@ -574,6 +641,10 @@ impl Host {
     let channel = msg["channel"].as_str().context("Missing channel")?;
     let args = &msg["args"];
     let arg = &args[0];
+    #[cfg(all(feature = "visual-tests", debug_assertions))]
+    if self.fixture && self.sample.hold_quota(owner, msg) {
+      return Ok(None);
+    }
     #[cfg(debug_assertions)]
     if self.fixture
       && let Some(value) = self.sample.invoke(channel, args, &mut self.outgoing, owner)?
@@ -810,6 +881,7 @@ impl Host {
 
   fn update_blocked(&self) -> bool {
     self.preparing
+      || !self.cli_activity.is_null()
       || self.journal.in_progress()
       || !self.running.is_empty()
       || !self.busy.is_empty()
@@ -820,6 +892,8 @@ impl Host {
           r.method.as_str(),
           "agent-runtime:send"
             | "agent-runtime:sync-history"
+            | "agent-runtime:login"
+            | "account/login/start"
             | "thread/inject_items"
             | "provider:upgrade"
             | "command/exec"
@@ -861,14 +935,102 @@ impl Host {
     );
   }
 
+  fn codex_cli(&self) -> Value {
+    let path = Path::new(self.status["binary"].as_str().unwrap_or_default());
+    runtimes::managed::status(&self.prefs.root, path)
+  }
+
+  fn cli_progress(&mut self, runtime: &str, detail: Value) {
+    self.cli_activity = json!({"runtime":runtime,"detail":detail});
+    self.broadcast("agent-runtime:cli-progress", &self.cli_activity.clone());
+  }
+
+  fn cli_finished(&mut self, success: bool) {
+    let activity = self.cli_activity.take();
+    if let Some(runtime) = activity["runtime"].as_str() {
+      if success && runtime != "antigravity" {
+        self.provider_status[runtime] = json!({});
+        self.broadcast("provider:changed", &self.provider_status.clone());
+      }
+      self.broadcast(
+        "agent-runtime:cli-progress",
+        &json!({"runtime":runtime,"done":true,"success":success}),
+      );
+    }
+  }
+
+  fn uninstall_codex(&mut self) -> Result<Option<Value>> {
+    let status = self.codex_cli();
+    ensure!(status["managed"] == true, "No app-managed CLI");
+    let running_managed = status["source"] == "managed";
+    if running_managed {
+      // Drop waits for the child to release the executable on Windows.
+      // An intentional stop must not trigger the crash/retry path.
+      self.stop_service(Service::Codex);
+      self.retry = None;
+      self.profile = Value::Null;
+      self.models.clear();
+      self.marketplace = Default::default();
+    }
+    let result = runtimes::managed::uninstall(&self.prefs.root);
+    if running_managed {
+      self.resolve_codex();
+      self.offline("Codex not installed");
+      if self.status["binary"] != "codex" {
+        self.start_codex();
+      }
+    }
+    self.cli_activity = json!({"runtime":"codex"});
+    self.cli_finished(result.is_ok());
+    result.context("Could not remove the app-managed CLI")?;
+    Ok(Some(json!({"ok":true,"result":true})))
+  }
+
   fn provider(&mut self, owner: u64, msg: &Value) -> Result<Option<Value>> {
     ensure!(!self.fixture, "No external tools are started in preview mode");
     let channel = msg["channel"].as_str().unwrap();
     if channel == "provider:status" {
       return Ok(Some(self.provider_status.clone()));
     }
+    let mutation = matches!(channel, "agent-runtime:prepare" | "agent-runtime:uninstall");
+    if mutation {
+      let runtime = msg["args"][0].as_str().context("Unknown agent")?;
+      ensure!(matches!(runtime, "codex" | "claude" | "kimi" | "antigravity"), "Unknown agent");
+      let removal = channel == "agent-runtime:uninstall";
+      let activating = runtime == "codex" && !removal && msg["args"][1] == true;
+      if !activating {
+        ensure!(
+          self.cli_activity.is_null()
+            && self.provider_status[runtime]["phase"] != "installing"
+            && !matches!(self.updater.state["status"].as_str(), Some("installing" | "downloading"))
+            && !self.requests.values().any(|r| r.method == "provider:upgrade"),
+          "CLI installation in progress"
+        );
+        if removal {
+          ensure!(!self.update_blocked(), "Wait for running tasks to finish");
+        }
+      }
+      if runtime == "codex" {
+        if removal {
+          return self.uninstall_codex();
+        }
+        if self.status["status"] == "ready" && self.codex_enabled() {
+          return Ok(Some(json!({"ok":true,"result":true})));
+        }
+        return self.prepare_codex(owner, msg);
+      }
+    }
+    if matches!(channel, "agent-runtime:send" | "agent-runtime:sync-history" | "agent-runtime:login")
+      && self.cli_activity["runtime"].is_string()
+      && self.cli_activity["runtime"] == msg["args"][0]["runtime"]
+    {
+      bail!("CLI installation in progress");
+    }
     if matches!(channel, "provider:check" | "provider:check-due") {
       let manual = channel == "provider:check";
+      if !self.cli_activity.is_null() {
+        return Ok(Some(if manual { self.provider_status.clone() } else { json!(60_000) }));
+      }
       if cfg!(debug_assertions) && env::var("COMMUNITY_FIXTURE").as_deref() == Ok("local") && !manual {
         return Ok(Some(json!(86_400_000)));
       }
@@ -913,12 +1075,6 @@ impl Host {
     }
     let login =
       if channel == "agent-runtime:profile-login" { self.profile_login.remove(&owner) } else { None };
-    if channel == "agent-runtime:prepare" && msg["args"][0] == "codex" {
-      if self.status["status"] == "ready" && self.codex_enabled() {
-        return Ok(Some(json!({"ok":true,"result":true})));
-      }
-      return self.prepare_codex(owner, msg);
-    }
     // Use the same fresh project index for Codex, external agents and local
     // transcript imports. The worker never accepts grants from a message body.
     let roots = if matches!(channel, "agent-runtime:send" | "agent-runtime:sync-history") {
@@ -958,6 +1114,10 @@ impl Host {
       "webProfile":profile, "login":login,
       "roots":roots, "settings":{"community.providers":self.prefs.values["community.providers"]}
     }}))?;
+    if mutation {
+      let step = if channel == "agent-runtime:uninstall" { "remove" } else { "check" };
+      self.cli_progress(msg["args"][0].as_str().unwrap(), json!({"step":step}));
+    }
     self.requests.insert(
       id,
       Pending {
@@ -1037,6 +1197,12 @@ impl Host {
         if let Some(owner) = msg["owner"].as_u64() {
           self.outgoing.push_back((owner, json!({"channel":channel,"data":msg["data"]})));
         }
+      } else if channel == "agent-runtime:cli-progress" {
+        if let Some(runtime) = msg["data"]["runtime"].as_str()
+          && self.cli_activity["runtime"] == runtime
+        {
+          self.cli_progress(runtime, msg["data"]["detail"].clone());
+        }
       } else if matches!(channel, "provider:changed" | "gs:changed") {
         if channel == "provider:changed" {
           for id in ["claude", "kimi"] {
@@ -1058,6 +1224,9 @@ impl Host {
       return;
     }
     let request = self.requests.remove(&id).unwrap();
+    if matches!(request.method.as_str(), "agent-runtime:prepare" | "agent-runtime:uninstall") {
+      self.cli_finished(msg["data"]["ok"] == true);
+    }
     let data = if !msg["error"].is_null() {
       let error = msg["error"]["message"]
         .as_str()
@@ -1065,6 +1234,15 @@ impl Host {
         .unwrap_or("Application request failed");
       json!({"id":request.id,"error":error})
     } else if service == Service::Providers {
+      if request.method == "agent-runtime:send" && msg["data"]["result"]["runtime"] == "antigravity" {
+        // Only the window displaying this quota should query the CLI. Do not
+        // forward the conversation or the reply to other windows.
+        self.broadcast("agent-runtime:usage-changed", &json!("antigravity"));
+      }
+      if request.method == "agent-runtime:cli-status" && msg["data"]["ok"] == true {
+        msg["data"]["result"]["codex"] = self.codex_cli();
+        msg["data"]["result"]["activity"] = self.cli_activity.clone();
+      }
       if request.method == "provider:check" {
         msg["data"] = self.provider_status.clone();
       }
@@ -1112,7 +1290,7 @@ impl Host {
     }
   }
 
-  fn exited(&mut self, service: Service) {
+  fn stop_service(&mut self, service: Service) {
     self.processes.remove(&service);
     self.requests.retain(|_, p| {
       if p.service != service {
@@ -1121,6 +1299,13 @@ impl Host {
       self.outgoing.push_back((p.owner, json!({"id":p.id,"error":"Runtime disconnected"})));
       false
     });
+  }
+
+  fn exited(&mut self, service: Service) {
+    self.stop_service(service);
+    if service == Service::Providers && self.cli_activity["runtime"] != "codex" {
+      self.cli_finished(false);
+    }
     if service == Service::Codex {
       self.marketplace = Default::default();
       self.profile = Value::Null;

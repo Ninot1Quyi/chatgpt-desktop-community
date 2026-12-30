@@ -1,5 +1,6 @@
 const crypto = require("node:crypto");
 const { listAntigravitySessions, readAntigravitySession } = require("./antigravity.cjs");
+const { createAntigravityUsage } = require("./antigravity-usage.cjs");
 const registry = require("../providers.json");
 const { createManagedCodex } = require("./managed-codex.cjs");
 const { createProviderUpdates } = require("./provider-updates.cjs");
@@ -45,11 +46,12 @@ function registerAgentRuntimeHandlers({
   providerSettings = () => null,
   prepareCodex,
   downloadFetch,
+  unpackZstd,
   webProfile,
   updates,
 }) {
-  const { host, ensure } = createLocalRuntimes({
-    directory, platformHost, fetchImpl: downloadFetch,
+  const { host, ensure, status, uninstall, requireInstalled } = createLocalRuntimes({
+    directory, platformHost, fetchImpl: downloadFetch, unpackZstd, progress: updates?.cliProgress,
   });
   const enabled = (id) => {
     const value = providerSettings()?.[id];
@@ -57,6 +59,11 @@ function registerAgentRuntimeHandlers({
       ? value === "enabled" : registry[id].enabledByDefault === true);
   };
   const external = () => Object.keys(registry).filter((id) => id !== "codex" && enabled(id));
+  const usage = createAntigravityUsage({
+    directory,
+    resolveBinary: () => host.resolveAntigravityBinary(homePath, process.env),
+    readJson: () => getAntigravityAccount(homePath, host),
+  });
 
   handle("claude-history:list", () => resultOrError(async () => {
     const configDir = getClaudeConfigDir(homePath);
@@ -92,15 +99,25 @@ function registerAgentRuntimeHandlers({
       homePath,
       host,
     })));
-  handle("agent-runtime:auth-status", (_event, check) => resultOrError(() =>
-    getExternalAuthStatus({
+  handle("agent-runtime:auth-status", (_event, check) => resultOrError(async () => {
+    const status = await getExternalAuthStatus({
       providers: check && Object.hasOwn(registry, check) ? [check] : external(),
       homePath,
       host,
-    })));
+      onAntigravityLogin: usage.login,
+    });
+    const auth = status.antigravity;
+    if (!enabled("antigravity") || (auth && !auth.loggedIn && !auth.failed)) await usage.reset();
+    return status;
+  }));
+  handle("agent-runtime:usage-prepare", () => resultOrError(() =>
+    enabled("antigravity") && !providers.isInstalling("antigravity") && usage.prepare()));
   handle("agent-runtime:account", (event, { runtime, refresh } = {}) =>
     resultOrError(() => {
-      if (runtime === "antigravity" && enabled(runtime)) return getAntigravityAccount(homePath, host);
+      if (runtime === "antigravity" && enabled(runtime)) {
+        if (providers.isInstalling(runtime)) throw new Error("Agent update in progress");
+        return usage.read();
+      }
       if (runtime !== "kimi") throw new Error(`Account details are not available for "${runtime || "unknown"}"`);
       return getKimiAccount({
         homePath,
@@ -123,14 +140,34 @@ function registerAgentRuntimeHandlers({
       }
       return webProfile.disconnected();
     }));
+  handle("agent-runtime:cli-status", () => resultOrError(() =>
+    Object.fromEntries(external().map((id) => [id, status(id, homePath)]))));
   handle("agent-runtime:prepare", (_event, runtime) => resultOrError(async () => {
+    if (!enabled(runtime)) throw new Error("Provider disabled");
     if (runtime === "codex") await prepareCodex();
-    else await ensure(runtime, homePath);
+    else {
+      if (providers.isInstalling(runtime)) throw new Error("Agent update in progress");
+      if (runtime === "antigravity") await usage.reset();
+      await ensure(runtime, homePath);
+      providers.invalidate(runtime);
+    }
+    return true;
+  }));
+  handle("agent-runtime:uninstall", (_event, runtime) => resultOrError(async () => {
+    if (!enabled(runtime) || runtime === "codex") throw new Error("Provider unavailable");
+    if (externalRuns.size || syncing.size || providers.isInstalling(runtime) || updates?.codexBusy?.()) {
+      throw new Error("Wait for running tasks to finish");
+    }
+    if (runtime === "antigravity") await usage.reset();
+    uninstall(runtime, homePath);
+    providers.invalidate(runtime);
     return true;
   }));
   handle("agent-runtime:login", (_event, { runtime } = {}) =>
     resultOrError(async () => {
-      await ensure(runtime, homePath);
+      if (!enabled(runtime)) throw new Error("Provider disabled");
+      requireInstalled(runtime, homePath);
+      if (runtime === "antigravity") await usage.reset();
       return startExternalLogin(runtime, { homePath, host });
     }));
   handle("agent-runtime:plugin-targets", (_event, { plugin } = {}) =>
@@ -164,7 +201,10 @@ function registerAgentRuntimeHandlers({
   });
   handle("provider:status", () => providers.status());
   handle("provider:check", () => providers.check(true));
-  handle("provider:upgrade", (_event, agent, version) => providers.install(agent, version));
+  handle("provider:upgrade", async (_event, agent, version) => {
+    if (agent === "antigravity") await usage.reset();
+    return providers.install(agent, version);
+  });
   // Window visibility and scheduling are owned by the native host.
   const externalPermissions = new Map();
   const settlePermission = (permissionId, result) => {
@@ -241,7 +281,7 @@ function registerAgentRuntimeHandlers({
         ) {
           throw new Error("Invalid runtime prompt");
         }
-        await ensure(request.runtime, homePath);
+        requireInstalled(request.runtime, homePath);
         if (active.cancelled || event.sender.isDestroyed?.() || !enabled(request.runtime)) throw new Error("Run cancelled");
         const result = await runExternalAgent(request, {
           homePath,

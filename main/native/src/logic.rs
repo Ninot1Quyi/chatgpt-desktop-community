@@ -99,6 +99,73 @@ mod tests {
   use serde_json::json;
 
   #[test]
+  fn profile_menu_prepares_only_connected_visible_antigravity_without_reading_quota() -> Result<()> {
+    let mut logic = Logic::new(&json!({"community.providers":{"antigravity":"enabled"}}))?;
+    let prepare = |logic: &mut Logic| -> Result<usize> {
+      logic.dispatch(&json!({"action":"prepareUsage"}))?;
+      let messages = logic.collect()?;
+      assert!(!messages.iter().any(|m| m["channel"] == "agent-runtime:account"));
+      Ok(messages.iter().filter(|m| m["channel"] == "agent-runtime:usage-prepare").count())
+    };
+    assert_eq!(prepare(&mut logic)?, 0);
+    logic.dispatch(&json!({"action":"applyExternalAuth","args":[{"antigravity":{"loggedIn":true}}]}))?;
+    assert_eq!(prepare(&mut logic)?, 1);
+    logic.dispatch(&json!({"action":"visibility","args":[true]}))?;
+    assert_eq!(prepare(&mut logic)?, 0);
+    Ok(())
+  }
+
+  #[test]
+  fn antigravity_turns_only_refresh_the_visible_quota_and_coalesce_followups() -> Result<()> {
+    let mut logic = Logic::new(&json!({"community.providers":{"antigravity":"enabled"}}))?;
+    let changed = json!({"channel":"agent-runtime:usage-changed","data":"antigravity"});
+    let panel = |id: &str| json!({"action":"providerOpen","args":[id]});
+    let read = |logic: &mut Logic| -> Result<Vec<Value>> {
+      Ok(
+        logic
+          .collect()?
+          .into_iter()
+          .filter(|m| m["channel"] == "agent-runtime:account")
+          .map(|m| m["id"].clone())
+          .collect(),
+      )
+    };
+    let reply = |id: &Value| json!({"id":id,"data":{"ok":true,"result":{"groups":[]}}});
+    logic.dispatch(&json!({"action":"applyExternalAuth","args":[{"antigravity":{"loggedIn":true}}]}))?;
+    logic.dispatch(&changed)?;
+    assert!(read(&mut logic)?.is_empty());
+    logic.dispatch(&panel("antigravity"))?;
+    logic.dispatch(&json!({"channel":"agent-runtime:usage-changed","data":"kimi"}))?;
+    assert!(read(&mut logic)?.is_empty());
+    logic.dispatch(&changed)?;
+    let first = read(&mut logic)?;
+    assert_eq!(first.len(), 1);
+    logic.dispatch(&changed)?;
+    logic.dispatch(&changed)?;
+    assert!(read(&mut logic)?.is_empty());
+    logic.dispatch(&reply(&first[0]))?;
+    let followup = read(&mut logic)?;
+    assert_eq!(followup.len(), 1);
+    logic.dispatch(&changed)?;
+    logic.dispatch(&panel("codex"))?;
+    logic.dispatch(&reply(&followup[0]))?;
+    assert!(read(&mut logic)?.is_empty());
+    logic.dispatch(&panel("antigravity"))?;
+    logic.dispatch(&json!({"action":"visibility","args":[true]}))?;
+    logic.dispatch(&changed)?;
+    assert!(read(&mut logic)?.is_empty());
+    logic.dispatch(&json!({"action":"visibility","args":[false]}))?;
+    let resumed = read(&mut logic)?;
+    assert_eq!(resumed.len(), 1);
+    logic.dispatch(&changed)?;
+    logic.dispatch(&json!({"action":"applyExternalAuth","args":[{}]}))?;
+    logic.dispatch(&reply(&resumed[0]))?;
+    logic.dispatch(&changed)?;
+    assert!(read(&mut logic)?.is_empty());
+    Ok(())
+  }
+
+  #[test]
   fn loads_real_store_and_round_trips_a_host_request() -> Result<()> {
     let mut logic = Logic::new(&json!({"ui.theme":"dark","ui.language":"zh-CN"}))?;
     logic.dispatch(&json!({"action":"init"}))?;

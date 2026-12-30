@@ -298,7 +298,7 @@ fn profile_and_provider_switches_reuse_snapshots_and_bound_usage_resets() -> Res
   }
   win.action("ui", json!([{"settingsOpen":false}]));
   win.until("profile closed", |s| s["profileReport"].is_null() && s["tokenChart"].is_null())?;
-  win.action("providerOpen", json!([true]));
+  win.action("providerOpen", json!(["kimi"]));
   win.action("refreshExternalAccount", json!(["kimi",{"refresh":true}]));
   win.until("kimi limits", |s| s["kimiUsage"]["windows"][1]["remaining"] == 81)?;
   assert_eq!(win.state["runtime"], "codex");
@@ -490,7 +490,9 @@ fn visible_activity_and_branch_keep_the_original_turn_reference() -> Result<()> 
   win.until("activity", |s| s["activeThreadId"] == "activity" && s["chat"]["loaded"] == true)?;
   let turn = &win.state["turns"]["changed"][0][1];
   assert_eq!(turn["items"][0]["text"], "请检查缓存键，修复后跑一遍构建。");
-  assert_eq!(turn["items"][1]["entries"].as_array().unwrap().len(), 2);
+  let entries = turn["items"][1]["entries"].as_array().unwrap();
+  assert_eq!(entries.len(), 3);
+  assert!(entries[1]["command"].as_str().unwrap().contains("\r\n  Get-Content $script"));
   assert_eq!(turn["changes"][0]["added"], 1);
   assert!(!turn.to_string().contains("must stay out"));
   assert!(!turn.to_string().contains("fixture only"));
