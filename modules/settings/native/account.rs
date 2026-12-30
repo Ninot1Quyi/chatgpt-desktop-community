@@ -75,7 +75,10 @@ impl Desktop {
           .card("Backend")
           .child(info("CLI path", s["binary"].as_str().unwrap_or("—")))
           .child(info("Codex home", s["codexHome"].as_str().unwrap_or("—")))
-          .child(info("Client", &format!("ChatGPT Desktop Community v{}", env!("PRODUCT_VERSION"))))
+          .child(info(
+            "Client",
+            &format!("ChatGPT Desktop Community {}", updates::desktop_version(env!("PRODUCT_VERSION"))),
+          ))
           .child(self.tile(
             "Restart backend",
             "Restart the local Codex app-server.",

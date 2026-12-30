@@ -1,6 +1,11 @@
 use super::*;
 use gpui_component::{Sizable, spinner::Spinner};
 
+// Format desktop labels only. The installer compares the original SemVer.
+pub(super) fn desktop_version(version: &str) -> String {
+  format!("v{}", version.replacen("-beta.", " Beta ", 1))
+}
+
 fn pending_updates<'a>(
   status: &Value,
   agents: impl Iterator<Item = &'a str>,
@@ -209,8 +214,8 @@ impl Desktop {
     }
     let item = self.update_item(
       "desktop",
-      env!("PRODUCT_VERSION"),
-      desktop["version"].as_str(),
+      &desktop_version(env!("PRODUCT_VERSION")),
+      desktop["version"].as_str().filter(|v| !v.is_empty()).map(desktop_version).as_deref(),
       info,
       desktop_controls,
       in_list,
@@ -308,8 +313,15 @@ impl Desktop {
 
 #[cfg(test)]
 mod tests {
-  use super::pending_updates;
+  use super::{desktop_version, pending_updates};
   use serde_json::{Value, json};
+
+  #[test]
+  fn desktop_versions_use_the_release_title() {
+    assert_eq!(desktop_version("0.3.3-beta.2"), "v0.3.3 Beta 2");
+    assert_eq!(desktop_version("0.3.3-beta.12"), "v0.3.3 Beta 12");
+    assert_eq!(desktop_version("0.3.3"), "v0.3.3");
+  }
 
   #[test]
   fn desktop_badge_only_counts_pending_updates() {
