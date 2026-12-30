@@ -31,9 +31,15 @@ Windows 主窗口可按住顶部菜单与右侧窗口按钮之间的空白处拖
 | 从 Kimi [选择 Antigravity](screenshots/native-preview-antigravity-zh.png)，暂不发送 | 无进度条 | 保留草稿，目标会话不变。 |
 | 第一次向 Antigravity 发送消息 | [Fork 到 Antigravity](screenshots/native-fork-antigravity-zh.png) | 按当前时间线建立 Antigravity 本地会话，完成后才发送新消息。 |
 
+把鼠标移到进度条上，点击[右侧的小叉](screenshots/native-fork-cancel-hover-zh.png)即可取消。准备阶段还可以用输入框右下角的停止按钮。应用会回滚本次同步，移除临时消息并[恢复原对话和草稿](screenshots/native-fork-cancelled-zh.png)。再次发送前可以继续编辑或改选 Agent。开始向目标会话写入时小叉会收起，已经提交的内容不会被截断。同一条对话同时只允许一次同步。
+
+若出现[会话被占用](screenshots/native-writer-busy-zh.png)，说明另一个 Codex 进程仍持有原会话的写锁。回复结束后，客户端也可能继续持有它。能确定进程时，提示会列出 PID。请在占用端关闭该会话，必要时等任务结束后正常退出占用端，再点击「重试」。重试会用输入框当前的内容继续原会话。不要删除锁文件。图中的 PID 仅用于演示。
+
 图中是固定示例。社区版保留原来的项目、侧栏条目和输入框草稿。切换不生成摘要、不发送模型请求、不往下一条消息里拼提示词。实际发消息时，目标 Agent 会按自己的上下文窗口和计费规则使用本地历史。所有 Agent 看到同一份工作区文件，代码改动无需再复制。工具日志、附件内容、权限和私有推理不导入，对话中的用户文字、追加指令和最终回复按顺序同步。
 
 Claude Code 使用 JSONL 父子链，Kimi Code 使用本地 wire 记录，Antigravity CLI 使用 SQLite 事务。后两者通过本机 CLI 分配会话并回读。Codex 使用本地 app-server 的 `thread/inject_items` 写入用户和助手角色消息。由持有写锁的进程维护原线程和分页索引。社区版在同一条时间线上显示完整问答，原版 Codex 的历史界面可能不单独显示补入的气泡。
+
+意外退出后，社区版会跳过仍处于准备阶段的旧任务。若已发出写入请求却没收到结果，应用会保留同步标记，暂停后续发送，防止重复写入。
 
 工作区、可识别的账号或目标记录变化时会暂停。会话还在运行、问答缺失、单次要同步的文本超过 8 MiB 或格式不兼容时，也会停止。失败时保留草稿。如果输入框上方提示[上次操作的结果未确认](screenshots/native-sync-unconfirmed-zh.png)，请先在两边的会话里核对已有消息和文件改动，避免重复导入或重复执行。点「已核对，清除标记」只清除待处理标记，已写入的历史保持不变。确认仍需发送时，再手动发送草稿。
 
@@ -146,7 +152,7 @@ macOS 本地打包默认采用临时签名。使用 Developer ID 时，设置 `M
 node _analysis/native-visual-check.cjs --target=win32-x64
 ```
 
-在 Windows 的 PowerShell 中运行以下测试。最后三行需要本机 Codex。把 `CODEX_CLI_PATH` 设为实际的 Codex 可执行文件绝对路径。真实连接测试会初始化服务、读取模型和会话元数据，并在临时目录验证文件、Git 和终端。最后一项另建临时主目录，使用真实 app-server 和仅监听回环地址的模拟响应服务，验证两次重启后会话 ID 不变、只补一次问答，且只有两次主动发送产生请求。
+在 Windows 的 PowerShell 中运行以下测试。最后三行需要本机 Codex。把 `CODEX_CLI_PATH` 设为实际的 Codex 可执行文件绝对路径。真实连接测试会初始化服务、读取模型和会话元数据，并在临时目录验证文件、Git 和终端。最后一项另建临时主目录，使用两个真实 app-server 和仅监听回环地址的模拟响应服务。第一个进程完成回复后仍持有写锁，第二个进程尝试补写时应收到明确的拒绝。释放锁后再试，验证两次重启后会话 ID 不变、只补一次问答，且只有两次主动发送产生请求。
 
 ```powershell
 npm test
@@ -161,12 +167,13 @@ node _analysis/smoke.mjs --target=win32-x64
 node _analysis/native-sync-smoke.mjs --target=win32-x64
 ```
 
-另有两项可选测试，用真实的 Claude Code 和 Kimi Code CLI 在临时主目录中分别执行首次导入、发送、再次补写和再次发送。测试在本机回环地址模拟模型响应，核对两次请求的角色与全文、前后会话 ID，以及切换期间的请求次数。下例沿用上文的 Rust 环境变量。请按本机安装位置设定 CLI 路径。只有一个 CLI 时，可把过滤词改为 `claude_cli_reopens` 或 `kimi_cli_reopens`。
+三项可选测试在临时主目录里调用本机 CLI，各自取消一次 Fork 和 Pull，再用原来的进度重试。Antigravity 测试会检查取消后的会话数量、原会话 ID 和轮数，全程只读写本地历史。Claude Code 和 Kimi Code 测试还会向本机回环地址发送模拟请求，核对两次请求的角色和全文，确认取消时没有模型请求。下例沿用上文的 Rust 环境变量。请按本机安装位置设定 CLI 路径。若只安装了一种 CLI，可只设置对应路径并将过滤词改为 `claude_cli_reopens`、`kimi_cli_reopens` 或 `antigravity_cli_reopens`。
 
 ```powershell
 $env:CLAUDE_CLI_PATH = (Get-Item -LiteralPath "$env:APPDATA/npm/node_modules/@anthropic-ai/claude-code/bin/claude.exe" -ErrorAction Stop).FullName
 $env:KIMI_CLI_PATH = (Get-Command kimi.exe -CommandType Application -ErrorAction Stop).Source
-cargo test --locked --manifest-path main/native/Cargo.toml cli_reopens_and_appends -- --ignored --test-threads=1
+$env:ANTIGRAVITY_CLI_PATH = (Get-Item -LiteralPath "$env:APPDATA/ChatGPT Desktop Community/agent-runtimes/antigravity/agy.exe" -ErrorAction Stop).FullName
+cargo test --locked --manifest-path main/native/Cargo.toml cli_reopens -- --ignored --test-threads=1
 ```
 
 ## 数据和回退

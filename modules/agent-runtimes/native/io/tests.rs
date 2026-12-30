@@ -40,8 +40,11 @@ impl ProviderTest {
     Ok(Self { _root: root, home, worker, rx, token: 1 })
   }
   fn send(&mut self, channel: &str, args: Value) -> Result<u64> {
+    self.send_for(3, channel, args)
+  }
+  fn send_for(&mut self, owner: u64, channel: &str, args: Value) -> Result<u64> {
     self.token += 1;
-    self.worker.send(json!({"id":self.token,"owner":3,"channel":channel,"args":args,"config":{
+    self.worker.send(json!({"id":self.token,"owner":owner,"channel":channel,"args":args,"config":{
       "directory":self.home.join("profile"),"binary":"codex","busy":false,
       "settings":{"community.providers":{"claude":"enabled","kimi":"enabled","antigravity":"enabled"}}
     }}))?;
@@ -328,6 +331,76 @@ fn local_history_sync_appends_once_without_prompting_any_provider() -> Result<()
     assert!(!w.home.join(".kimi-code/sent").exists());
     assert!(!w.home.join(".gemini/antigravity-cli/conversations/sent").exists());
   }
+  Ok(())
+}
+
+#[test]
+fn rollback_and_retry_never_duplicate_provider_history() -> Result<()> {
+  for runtime in ["claude", "kimi", "antigravity"] {
+    let worker = ProviderTest::new(|home, vars| {
+      history_cli(home, vars)?;
+      vars.remove(if runtime == "kimi" { "GRAVITY_FIXTURE" } else { "KIMI_FIXTURE" });
+      Ok(())
+    })?;
+    verify_rollback(worker, runtime)?;
+  }
+  Ok(())
+}
+
+fn verify_rollback(mut worker: ProviderTest, runtime: &str) -> Result<()> {
+  let begin = "agent-runtime:sync-history";
+  let finish = "agent-runtime:finish-history";
+  let mut request = json!({
+    "runtime":runtime,"cwd":worker.home.join("repo"),"nativeCount":0,
+    "nativeHistory":[{"user":"用户消息","reply":"历史答复","agent":"codex"}]
+  });
+  for stage in ["fork", "pull"] {
+    request["operation"] = json!(stage);
+    let prepared = worker.run(begin, json!([request]))?;
+    assert_eq!(prepared["prepared"], stage);
+    let wrong_window = worker.send_for(9, finish, json!([{"operation":stage,"commit":true}]))?;
+    let rejected = worker.read_until(|event| event["id"] == wrong_window)?;
+    assert_eq!(rejected["data"]["ok"], false);
+    if stage == "pull" {
+      let duplicate = worker.send_for(9, begin, json!([request]))?;
+      let reply = worker.read_until(|event| event["id"] == duplicate)?;
+      assert_eq!(reply["data"]["unchanged"], true);
+      assert_eq!(reply["data"]["error"], "The receiving conversation is busy");
+    }
+    let cancel = worker.send(finish, json!([{"operation":stage,"commit":false}]))?;
+    let reply = worker.read_until(|event| event["id"] == cancel)?;
+    ensure!(reply["data"]["ok"] == false && reply["data"]["unchanged"] == true, "{reply}");
+    let stale = worker.send(finish, json!([{"operation":stage,"commit":true}]))?;
+    assert_eq!(worker.read_until(|event| event["id"] == stale)?["data"]["ok"], false);
+    if runtime == "antigravity" {
+      // Exclude the CLI fixture's schema template. Only count native UUIDs.
+      let count = fs::read_dir(worker.home.join(".gemini/antigravity-cli/conversations"))?
+        .filter_map(Result::ok)
+        .filter(|entry| {
+          let path = entry.path();
+          path.extension().is_some_and(|ext| ext == "db")
+            && path.file_stem().and_then(|s| s.to_str()).is_some_and(|s| uuid::Uuid::parse_str(s).is_ok())
+        })
+        .count();
+      assert_eq!(count, usize::from(stage == "pull"));
+    }
+    request["operation"] = json!(format!("again-{stage}"));
+    let retried = worker.run(begin, json!([request]))?;
+    assert_eq!(retried["prepared"], request["operation"]);
+    let saved = worker.run(finish, json!([{"operation":request["operation"],"commit":true}]))?;
+    if stage == "fork" {
+      assert_eq!(saved["turnCount"], 1);
+      request["sessionId"] = saved["sessionId"].clone();
+      request["nativeCount"] = json!(1);
+      request["nativeVersion"] = saved["version"].clone();
+      request["nativeHistory"] = json!([{"user":"补入问题","reply":"补入答复","agent":"kimi"}]);
+    } else {
+      assert_eq!(saved["sessionId"], request["sessionId"]);
+      assert_eq!(saved["turnCount"], 2);
+    }
+  }
+  assert!(!worker.home.join(".kimi-code/sent").exists());
+  assert!(!worker.home.join(".gemini/antigravity-cli/conversations/sent").exists());
   Ok(())
 }
 

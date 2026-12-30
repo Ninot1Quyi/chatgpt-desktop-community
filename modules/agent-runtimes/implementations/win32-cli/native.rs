@@ -13,6 +13,90 @@ use windows_sys::Win32::Storage::FileSystem::{
 
 pub const SYSTEM: &str = "Windows_NT";
 
+// Restart Manager only enumerates handles here. The app never releases
+// someone else's lock, terminates a process or reads its command line.
+fn lock_process(lock: &Path) -> Option<(u32, String)> {
+  use std::os::windows::{
+    ffi::OsStrExt,
+    io::{FromRawHandle, OwnedHandle},
+  };
+  use std::ptr::null;
+  use windows_sys::Win32::{
+    Foundation::FILETIME,
+    System::{
+      RestartManager::{
+        CCH_RM_SESSION_KEY, RM_PROCESS_INFO, RmEndSession, RmGetList, RmRegisterResources, RmStartSession,
+      },
+      Threading::{
+        GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+      },
+    },
+  };
+  let path: Vec<u16> = lock.as_os_str().encode_wide().chain([0]).collect();
+  let mut key = [0u16; CCH_RM_SESSION_KEY as usize + 1];
+  let mut session = 0;
+  let mut info = RM_PROCESS_INFO::default();
+  let (mut need, mut count, mut reasons) = (0, 1, 0);
+  // With more than one handle owner we cannot name a unique writer.
+  let found = unsafe {
+    if RmStartSession(&mut session, 0, key.as_mut_ptr()) != 0 {
+      return None;
+    }
+    let ok = RmRegisterResources(session, 1, &path.as_ptr(), 0, null(), 0, null()) == 0
+      && RmGetList(session, &mut need, &mut count, &mut info, &mut reasons) == 0
+      && count == 1;
+    RmEndSession(session);
+    ok
+  };
+  if !found {
+    return None;
+  }
+  let pid = info.Process.dwProcessId;
+  let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+  if handle.is_null() {
+    return None;
+  }
+  let process = unsafe { OwnedHandle::from_raw_handle(handle) };
+  let mut time = FILETIME::default();
+  let mut path = [0u16; 1024];
+  let mut len = path.len() as u32;
+  // A PID can be reused between the handle snapshot and opening the process.
+  let start = info.Process.ProcessStartTime;
+  let valid = unsafe {
+    GetProcessTimes(
+      process.as_raw_handle(),
+      &mut time,
+      &mut FILETIME::default(),
+      &mut FILETIME::default(),
+      &mut FILETIME::default(),
+    ) != 0
+      && time.dwLowDateTime == start.dwLowDateTime
+      && time.dwHighDateTime == start.dwHighDateTime
+      && QueryFullProcessImageNameW(process.as_raw_handle(), 0, path.as_mut_ptr(), &mut len) != 0
+  };
+  valid.then(|| (pid, String::from_utf16_lossy(&path[..len as usize]).to_ascii_lowercase()))
+}
+
+pub fn codex_writer(lock: &Path) -> Option<(u32, bool)> {
+  let (pid, path) = lock_process(lock)?;
+  let desktop = (path.contains(r"\windowsapps\openai.codex_")
+    && path.ends_with(r"\app\resources\codex.exe"))
+    || path.ends_with(r"\openai\codex\resources\codex.exe");
+  path.ends_with(r"\codex.exe").then_some((pid, desktop))
+}
+
+#[test]
+fn identify_only_a_live_owner_of_the_requested_lock() {
+  let dir = tempfile::tempdir().unwrap();
+  let path = dir.path().join("writer.lock");
+  let file = File::create(&path).unwrap();
+  file.lock().unwrap();
+  assert_eq!(lock_process(&path).map(|x| x.0), Some(std::process::id()));
+  assert!(codex_writer(&path).is_none());
+  drop(file);
+  assert!(lock_process(&path).is_none());
+}
+
 pub fn plugin_resources(home: &Path, exe: &Path) -> Vec<PathBuf> {
   let mut paths = Vec::new();
   if let Some(dir) = exe.parent() {

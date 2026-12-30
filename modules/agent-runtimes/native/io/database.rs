@@ -51,7 +51,7 @@ impl Sessions {
     let db = self.0.get(&token).context("Session is closed")?;
     let sql = text(&args[1])?;
     match (op, sql) {
-      ("sql.exec", "PRAGMA trusted_schema=OFF; BEGIN IMMEDIATE" | "COMMIT") => {
+      ("sql.exec", "PRAGMA trusted_schema=OFF; BEGIN IMMEDIATE" | "COMMIT" | "ROLLBACK") => {
         db.execute_batch(sql)?;
       }
       ("sql.all", "SELECT trajectory_id, cascade_id, trajectory_type, source FROM trajectory_meta") => {

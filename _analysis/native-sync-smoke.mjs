@@ -137,6 +137,15 @@ try {
     await api.send(threadId, "Initial task");
     original = await read(api);
     assert.equal(original.turns.length, 1);
+    // A finished turn can still have a live writer. A second app-server
+    // must not turn this refusal into an uncertain append or a new thread.
+    await withServer(async (second) => {
+      const items = codexItems([{ user: "Must never appear", reply: "Rejected import" }]);
+      await assert.rejects(requestInThread(second, threadId, "thread/inject_items", { threadId, items }),
+        (error) => error.writerBusy === true && error.unchanged === true);
+      assert.equal(requests.length, 1);
+      assert.equal((await read(api)).turns.length, 1);
+    });
   });
   const user = "核对跨工具的原始问题";
   const reply = "Local reply\n  保留换行";
@@ -180,7 +189,7 @@ try {
     assert.equal(after.turns[1].items[0].content[0].text, "Actual follow-up");
     assert.equal((await api.rpc("thread/list", { limit: 10 })).data.length, 1);
   });
-  console.log("Verified one native Codex thread across two restarts, one incremental pull and two explicit sends.");
+  console.log("Verified a competing writer refusal, one Codex thread across two restarts, one incremental pull and two explicit sends.");
 } finally {
   server.close();
   if (path.dirname(scratch) === os.tmpdir() && path.basename(scratch).startsWith("community-sync-")) {

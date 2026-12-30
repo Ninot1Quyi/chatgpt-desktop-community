@@ -672,6 +672,7 @@ impl Desktop {
         "browser-reload" | "refresh-dir" | "reload" | "refresh-provider" | "usage-refresh"
         | "refresh-review" => "Refresh",
         "cancel-markup" | "cancel-profile" => "Cancel",
+        "cancel-history" => "Cancel sync",
         "chat-here" => "New chat",
         "check-providers" => "Check for updates",
         "clear-goal" => "Clear goal",

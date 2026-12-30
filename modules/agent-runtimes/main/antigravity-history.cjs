@@ -41,7 +41,7 @@ function makeStep(text, idx, trajectoryId, sessionId, time, user) {
   return [idx, type, metadata, payload];
 }
 
-async function seedAntigravity(dir, sessionId, turns, expected = 0, onWrite) {
+async function seedAntigravity(dir, sessionId, turns, expected = 0, onWrite, beforeWrite) {
   if (!/^[0-9a-f-]{36}$/i.test(sessionId) || !Number.isSafeInteger(expected) || expected < 0) {
     throw new Error("Invalid Antigravity history cursor");
   }
@@ -76,6 +76,14 @@ async function seedAntigravity(dir, sessionId, turns, expected = 0, onWrite) {
       insert.run(...makeStep(reply, i, meta.trajectory_id, sessionId, start + i - head.n, false));
       i++;
       if ((i - head.n) % 128 === 0) await new Promise((resolve) => setImmediate(resolve));
+    }
+    // A cancelled Pull rolls back the entire batch, including the last
+    // pair. Never truncate another writer's steps after a commit.
+    try {
+      await beforeWrite?.();
+    } catch (error) {
+      db.exec("ROLLBACK");
+      throw error;
     }
     onWrite?.();
     db.exec("COMMIT");

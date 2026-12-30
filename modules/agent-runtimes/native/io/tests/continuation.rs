@@ -163,13 +163,28 @@ max_context_size = 32000
     let user = format!("原问题 {turn}");
     let answer = format!("原答复 {turn}");
     let prompt = format!("继续检查 {turn}");
-    let receipt = w.run(
-      "agent-runtime:sync-history",
-      json!([{
-        "runtime":runtime,"cwd":cwd,"sessionId":session_id,"nativeVersion":version,
-        "nativeCount": (turn - 1)*2, "nativeHistory":[{"user":user,"reply":answer,"agent":"codex"}]
-      }]),
-    )?;
+    let mut transfer = json!({
+      "runtime":runtime,"cwd":cwd,"sessionId":session_id,"nativeVersion":version,
+      "nativeCount": (turn - 1)*2, "nativeHistory":[{"user":user,"reply":answer,"agent":"codex"}]
+    });
+    // Cancel one Fork and one Pull at the final reversible step. Retry
+    // with the original cursor, then let the real CLI reload its own files.
+    let mut receipt = Value::Null;
+    for commit in [false, true] {
+      let operation = uuid::Uuid::new_v4().to_string();
+      transfer["operation"] = json!(operation);
+      let ready = w.run("agent-runtime:sync-history", json!([transfer]))?;
+      assert_eq!(ready["prepared"], operation);
+      let request = json!([{"operation":operation,"commit":commit}]);
+      if commit {
+        receipt = w.run("agent-runtime:finish-history", request)?;
+      } else {
+        let id = w.send("agent-runtime:finish-history", request)?;
+        let response = w.read_until(|event| event["id"] == id)?;
+        assert_eq!(response["data"]["unchanged"], true);
+        ensure!(traffic.try_recv().is_err(), "Cancellation unexpectedly contacted a model");
+      }
+    }
     if turn == 1 {
       ensure!(receipt["sessionId"].is_string());
       session_id = receipt["sessionId"].clone();
@@ -218,6 +233,36 @@ max_context_size = 32000
   server.join().unwrap()?;
   assert!(traffic.try_recv().is_err(), "Unexpected model call");
   Ok(())
+}
+
+#[test]
+#[ignore = "requires an installed Antigravity CLI and a disposable home"]
+fn antigravity_cli_reopens_after_rollback_without_a_prompt() -> Result<()> {
+  let cli = PathBuf::from(std::env::var_os("ANTIGRAVITY_CLI_PATH").context("Set ANTIGRAVITY_CLI_PATH")?);
+  ensure!(cli.is_absolute() && cli.is_file(), "Invalid Antigravity CLI path");
+  let worker = ProviderTest::new(|home, vars| {
+    for key in [
+      "APPDATA",
+      "LOCALAPPDATA",
+      "TEMP",
+      "TMP",
+      "TMPDIR",
+      "XDG_CONFIG_HOME",
+      "XDG_DATA_HOME",
+      "XDG_CACHE_HOME",
+    ] {
+      vars.insert(key.into(), home.to_string_lossy().into_owned());
+    }
+    vars.insert("ANTIGRAVITY_CLI_PATH".into(), cli.to_string_lossy().into_owned());
+    for key in ["HTTP_PROXY", "HTTPS_PROXY"] {
+      vars.insert(key.into(), "http://127.0.0.1:2".into());
+    }
+    vars.insert("DISABLE_TELEMETRY".into(), "1".into());
+    vars.insert("DISABLE_AUTOUPDATER".into(), "1".into());
+    fs::create_dir_all(home.join(".gemini/antigravity-cli/conversations"))?;
+    Ok(())
+  })?;
+  verify_rollback(worker, "antigravity")
 }
 
 #[test]

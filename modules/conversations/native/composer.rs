@@ -22,6 +22,7 @@ impl Desktop {
     if self.modal.is_some()
       || self.state["chat"]["readOnly"].flag()
       || self.state["historyStatus"]["operation"].is_string()
+      || self.state["chat"]["handoffPhase"].is_string()
     {
       return;
     }
@@ -170,6 +171,16 @@ impl Desktop {
           .text_size(ui_size(12.))
           .text_color(c.danger)
           .child(div().flex_1().min_w_0().child(text.to_owned()))
+          .when(status["retry"].flag() && !empty, |line| {
+            line.child(
+              self
+                .button("retry-history", cmd("send"), cx)
+                .h(ui_size(24.))
+                .rounded(ui_size(6.))
+                .text_color(c.fg)
+                .child(self.t("Retry")),
+            )
+          })
           .when_some(status["operation"].as_str(), |line, operation| {
             line.child(
               self
@@ -370,9 +381,13 @@ impl Desktop {
           .child(icon("X", 12.)),
       );
     }
-    let blocked = status["operation"].is_string();
+    let blocked = status["operation"].is_string()
+      || (chat["handoffPhase"].is_string() && !empty)
+      || matches!(chat["syncStage"].as_str(), Some("saving" | "rollback"));
     let submit = if blocked {
       Intent::Disabled
+    } else if chat["syncStage"] == "ready" {
+      run("cancelHistorySync", json!([self.active(), chat["activeTurnId"]]))
     } else if busy && empty {
       run("interrupt", json!([]))
     } else {

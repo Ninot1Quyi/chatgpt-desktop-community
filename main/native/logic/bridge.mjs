@@ -24,6 +24,7 @@ globalThis.codexBridge = Object.freeze({
   onProviderChanged: subscribe("provider:changed"),
   chatHistoryRead: () => host.invoke("chat-history:read"),
   conversationJournal: (request) => host.invoke("conversations:journal", request),
+  codexWriter: (threadId) => host.invoke("conversations:writer", threadId),
   chatHistorySet: (threadId, status) => host.invoke("chat-history:set", { threadId, status }),
   onChatHistoryChanged: subscribe("chat-history:changed"),
   onServerRequest: subscribe("rpc:server-request"),
@@ -75,8 +76,20 @@ globalThis.codexBridge = Object.freeze({
     if (r && r.ok === false) throw new Error(r.error);
     return r?.result;
   },
-  agentRuntimeSyncHistory: async (request) => {
-    const r = await host.invoke("agent-runtime:sync-history", request);
+  agentRuntimeSyncHistory: async (request, beforeWrite) => {
+    let r = await host.invoke("agent-runtime:sync-history", request);
+    if (r?.ok && r.result?.prepared) {
+      const operation = r.result.prepared;
+      try {
+        if (operation !== request.operation || !beforeWrite) throw new Error("Unexpected history operation");
+        await beforeWrite();
+      } catch (error) {
+        const cancelled = await host.invoke("agent-runtime:finish-history", { operation, commit: false });
+        if (!cancelled?.unchanged) throw new Error("Could not verify history rollback");
+        throw Object.assign(error, { unchanged: true });
+      }
+      r = await host.invoke("agent-runtime:finish-history", { operation, commit: true });
+    }
     if (r?.ok === false && r.unchanged) return { error: r.error, unchanged: true };
     if (r?.ok === false) throw new Error(r.error);
     return r?.result;

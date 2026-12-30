@@ -1075,15 +1075,19 @@ export const useStore = createStore((set, get) => ({
       return;
     }
 
-    if (current?.pendingReceipt) return false;
+    if (current?.pendingReceipt || current?.syncStage === "rollback") return false;
+    const input = messageInput(text, images, mentions);
     if (activeThreadId && current.activeTurnId) {
+      // Ignore a duplicate submit during handoff. Deliberate corrections
+      // still use the existing turn's steering queue, never a new Fork.
+      if (current.handoffPhase && JSON.stringify(input) === JSON.stringify(current.turns.at(-1)?.items[0]?.content)) {
+        return false;
+      }
       return get().sendDuringTurn({
         id: crypto.randomUUID(), threadId: activeThreadId, runtime, text, images, mentions,
         steerTurnId: steer ? current.activeTurnId : null,
       });
     }
-
-    const input = messageInput(text, images, mentions);
 
     let perm = PERMISSIONS[normalizePermission(get().permission)] || PERMISSIONS.ask;
     const link = get().handoffs[activeThreadId];
@@ -1138,6 +1142,7 @@ export const useStore = createStore((set, get) => ({
             renderKey: conv.renderKey || shownId,
             runRuntime: runtime,
             handoffPhase: switching ? "prepare" : null,
+            syncError: null, syncRetry: false, writerBusy: null,
             ...(switching && { plan: null, diff: null, tokenUsage: null }),
             activeTurnId: localTurnId,
             turns: upsertTurn(conv.turns, optimisticTurn),
@@ -1346,7 +1351,10 @@ export const useStore = createStore((set, get) => ({
         get().finishHandoff(shownId, plan, threadId, started?.turn);
       }
     } catch (e) {
-      if (reserved) api.conversationJournal({ action: "unknown", root: shownId, operation: plan.operation }).catch(() => {});
+      if (reserved) {
+        const action = e.unchanged && runtime === "codex" ? "reject" : "unknown";
+        await api.conversationJournal({ action, root: shownId, operation: plan.operation }).catch(() => {});
+      }
       set((s) => {
         const externalRunContexts = { ...s.externalRunContexts };
         const failedRunId = Object.values(externalRunContexts)
@@ -1367,10 +1375,19 @@ export const useStore = createStore((set, get) => ({
         const failedId = tempThreadId && threadId ? threadId : shownId;
         const conv = conversations[failedId];
         if (conv) {
+          const restore = conv.activeTurnId === localTurnId && (e.syncCancelled || e.syncFailed);
           conversations[failedId] = {
             ...conv,
             runRuntime: null,
             handoffPhase: null,
+            ...(restore && {
+              plan: current.plan, diff: current.diff, tokenUsage: current.tokenUsage,
+              handoffTarget: current.handoffTarget, syncing: null, syncStage: null,
+            }),
+            ...((e.syncFailed || e.writerBusy) && {
+              syncError: e.message, syncRetry: !!e.unchanged,
+              writerBusy: e.writerBusy ? (e.owner || {}) : null,
+            }),
             ...(e.pendingReceipt && { pendingReceipt: e.pendingReceipt }),
             activeTurnId: conv.activeTurnId === localTurnId ? null : conv.activeTurnId,
             turns: conv.turns.filter((t) => t.id !== localTurnId),
@@ -1379,7 +1396,9 @@ export const useStore = createStore((set, get) => ({
         if (tempThreadId) delete conversations[tempThreadId];
         return { conversations, activeThreadId: tempThreadId && s.activeThreadId === tempThreadId ? null : s.activeThreadId };
       });
-      if (!e.pendingReceipt) get().toast(`Send failed: ${e.message}`, "error");
+      if (!e.pendingReceipt && !e.syncCancelled && !e.syncFailed && !e.writerBusy) {
+        get().toast(`Send failed: ${e.message}`, "error");
+      }
       return false;
     } finally {
       if (plan && get().pendingCodex[threadId]?.plan === plan) {
@@ -1395,6 +1414,7 @@ export const useStore = createStore((set, get) => ({
     const threadId = get().activeThreadId;
     if (conv?.readOnly) return;
     if (!conv?.activeTurnId || !threadId) return;
+    if (conv.syncing) return get().cancelHistorySync(threadId, conv.activeTurnId);
     try {
       const link = get().handoffs[threadId];
       const runtime = conv.runRuntime || link?.active || link?.hops.at(-1)?.runtime || runtimeForThread(conv.thread, threadId);

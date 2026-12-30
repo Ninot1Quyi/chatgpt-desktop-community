@@ -73,6 +73,10 @@ test("Claude pulls extend the same chain once and refuse stale, shared, busy or 
     runtime: "claude", sessionId, nativeVersion: (await read()).version, nativeCount: first.turnCount,
     nativeHistory: [{ ...delta, agent: "kimi" }],
   };
+  await assert.rejects(syncNativeHistory(pull, {
+    ...options, beforeWrite: async () => { throw new Error("declined"); }, onWrite: () => assert.fail("appended"),
+  }), /declined/);
+  assert.equal(await fs.readFile(file, "utf8"), before);
   const second = await syncNativeHistory(pull, options);
   assert.equal(second.sessionId, sessionId);
   assert.equal(second.turnCount, 3);
@@ -142,6 +146,10 @@ test("Kimi imports retain the ACP-created profile, indexes and native message re
   const pull = {
     runtime: "kimi", sessionId, nativeCount: 2, nativeVersion: first.version, nativeHistory: delta,
   };
+  await assert.rejects(syncNativeHistory(pull, {
+    ...options, beforeWrite: async () => { throw new Error("declined"); }, onWrite: () => assert.fail("appended"),
+  }), /declined/);
+  assert.equal(await fs.readFile(wire, "utf8"), before);
   const second = await syncNativeHistory(pull, options);
   assert.equal(second.sessionId, sessionId);
   assert.equal(second.turnCount, 3);
@@ -176,8 +184,15 @@ test("Antigravity appends after completed steps, preserving tool steps and rejec
       assert.equal(rows[i].status, 3);
     }
     db.exec("UPDATE steps SET idx=4 WHERE idx=3; INSERT INTO steps(idx,step_type,status) VALUES(3,5,3)");
-    await seedAntigravity(homePath, sessionId, [nativeHistory[0]], 2);
     const all = () => db.prepare("SELECT * FROM steps ORDER BY idx").all();
+    const prior = all();
+    await assert.rejects(seedAntigravity(homePath, sessionId, nativeHistory, 2, () => assert.fail("committed"),
+      async () => {
+        assert.deepEqual(all(), prior);
+        throw new Error("cancel before commit");
+      }), /cancel before commit/);
+    assert.deepEqual(all(), prior);
+    await seedAntigravity(homePath, sessionId, [nativeHistory[0]], 2);
     const complete = all();
     assert.deepEqual(complete.map((r) => r.step_type), [14, 15, 14, 5, 15, 14, 15]);
     assert.deepEqual(complete.slice(0, 3), rows.slice(0, 3));

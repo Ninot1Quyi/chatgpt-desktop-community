@@ -94,7 +94,9 @@ impl Desktop {
       return area.child(self.work_group(wait, "rollout", false, cx));
     }
     let runtime = wait["runtime"].as_str().unwrap_or(self.state["runtime"].text());
+    let chat = &self.state["chat"];
     let text = match wait["phase"].text() {
+      _ if chat["syncStage"] == "rollback" => self.t("Rolling back sync…"),
       "fork" => self.t("Fork · Creating local history for {agent}…"),
       "pull" => self.t("Pull · Updating the existing {agent} chat…"),
       "" => self.t("Thinking…"),
@@ -104,13 +106,30 @@ impl Desktop {
     if !wait["phase"].text().is_empty() {
       return area.child(
         row()
-          .w_full()
+          .id("handoff-progress")
+          .group("handoff-progress")
+          .max_w_full()
           .gap(ui_size(8.))
           .text_color(c.sub)
           .text_size(ui_size(14.))
           .h(ui_size(21.))
           .child(self.handoff_track(cx))
-          .child(div().min_w_0().truncate().child(text)),
+          .child(div().min_w_0().truncate().child(text))
+          .when(chat["syncStage"] == "ready", |line| {
+            line.child(
+              self
+                .tool(
+                  "cancel-history",
+                  "X",
+                  run("cancelHistorySync", json!([self.active(), chat["activeTurnId"]])),
+                  cx,
+                )
+                .size(ui_size(20.))
+                .rounded_full()
+                .opacity(0.)
+                .group_hover("handoff-progress", |button| button.opacity(1.)),
+            )
+          }),
       );
     }
     area.child(

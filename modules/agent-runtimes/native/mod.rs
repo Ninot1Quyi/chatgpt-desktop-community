@@ -25,6 +25,17 @@ pub enum Service {
   Providers,
 }
 
+pub fn codex_writer(home: &Path, id: &str) -> Option<Value> {
+  let thread = uuid::Uuid::parse_str(id).ok()?;
+  let dir = home.join("thread-writer-locks");
+  let lock = dir.join(format!("{thread}.lock"));
+  if !dir.symlink_metadata().ok()?.is_dir() || !lock.symlink_metadata().ok()?.is_file() {
+    return None;
+  }
+  let (pid, desktop) = crate::agent_host::codex_writer(&lock)?;
+  Some(json!({"pid":pid,"desktop":desktop}))
+}
+
 pub(crate) struct FileIdentity {
   pub dev: u64,
   pub ino: u64,

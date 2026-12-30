@@ -754,6 +754,17 @@ impl Host {
         self.broadcast("chat-history:changed", &snapshot);
         snapshot
       }
+      "conversations:writer" => {
+        let home = PathBuf::from(self.status["codexHome"].as_str().context("No Codex home")?);
+        let thread = arg.as_str().context("Missing thread")?.to_owned();
+        let bus = self.bus.clone();
+        let id = msg["id"].clone();
+        thread::spawn(move || {
+          let writer = runtimes::codex_writer(&home, &thread);
+          let _ = bus.send(Event::Action(owner, json!({"id":id,"data":writer})));
+        });
+        return Ok(None);
+      }
       "conversations:journal" if arg["action"] == "workspace" => {
         let mut roots = workspace::additional(&self.sessions[&owner].logic, &self.prefs, arg)?;
         roots.sort();

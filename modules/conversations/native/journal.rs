@@ -76,8 +76,13 @@ impl Journal {
         data["link"]["revision"] == req["revision"],
         "Conversation changed in another window. Reload before sending."
       );
+      ensure!(!self.active.contains_key(root), "A send is already in progress in another window");
+      // A crashed window cannot commit a prepared worker. Older receipts
+      // and anything past the write barrier remain protected from replay.
+      if data["pending"]["preparing"] == true && data["pending"]["kind"].is_string() {
+        data.as_object_mut().unwrap().remove("pending");
+      }
       if !data["pending"].is_null() {
-        ensure!(!self.active.contains_key(root), "A send is already in progress in another window");
         let mut result = json!({"unresolved":data["pending"]["operation"]});
         if data["pending"]["kind"].is_string() {
           result["kind"] = data["pending"]["kind"].clone();
@@ -88,6 +93,9 @@ impl Journal {
         let mut pending = json!({"operation":op});
         if matches!(req["pending"]["kind"].as_str(), Some("fork" | "pull")) {
           pending["kind"] = req["pending"]["kind"].clone();
+          if req["pending"]["preparing"] == true {
+            pending["preparing"] = json!(true);
+          }
         }
         for key in ["runtime", "target", "boundary", "inputDigest"] {
           if let Some(value) = req["pending"].get(key) {
@@ -112,7 +120,14 @@ impl Journal {
           self.active.remove(root);
           return Ok(Value::Null);
         }
+        "writing" if self.active.get(root) == Some(&owner) && data["pending"]["preparing"] == true => {
+          data["pending"].as_object_mut().unwrap().remove("preparing");
+          if req["boundary"].is_string() {
+            data["pending"]["boundary"] = req["boundary"].clone();
+          }
+        }
         "accept" | "commit" => {
+          ensure!(data["pending"]["preparing"] != true, "Uncommitted history operation");
           ensure!(
             req["link"]["revision"].as_str().is_some_and(|r| !r.is_empty()),
             "Missing conversation revision"
@@ -123,10 +138,18 @@ impl Journal {
           }
         }
         "cancel" if data["pending"]["kind"].is_string() && self.active.get(root) == Some(&owner) => {}
+        // A declined turn/start never created a user turn. Keep the already
+        // committed sync cursor and discard only this delivery reservation.
+        "reject"
+          if self.active.get(root) == Some(&owner)
+            && data["pending"]["runtime"] == "codex"
+            && data["pending"]["kind"].is_null()
+            && data["pending"]["target"].is_string()
+            && data["pending"]["inputDigest"].is_number() => {}
         "release" if !self.active.contains_key(root) => {}
         _ => bail!("Invalid conversation action"),
       }
-      if action != "accept" {
+      if !matches!(action, "accept" | "writing") {
         data.as_object_mut().unwrap().remove("pending");
       }
     }
@@ -184,6 +207,48 @@ mod tests {
     assert!(j.apply(2, &stale).is_err());
     assert!(j.apply(1, &begin).is_err());
     assert_eq!(Journal::new(dir.path()).apply(1, &json!({"action":"read"}))?["abc"]["revision"], "1");
+    Ok(())
+  }
+
+  #[test]
+  fn rejected_codex_delivery_keeps_the_prior_cursor_and_unlocks_only_its_own_receipt() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut journal = Journal::new(dir.path());
+    let sync = json!({"root":"chat","action":"begin","operation":"sync","pending":{"kind":"pull","runtime":"codex"}});
+    let cursor = json!({"revision":"r1","cursors":{"codex":{"through":4}}});
+    journal.apply(1, &sync)?;
+    journal.apply(1, &json!({"root":"chat","action":"commit","operation":"sync","link":cursor}))?;
+    let deliver = json!({"root":"chat","action":"begin","operation":"send","revision":"r1",
+      "pending":{"runtime":"codex","target":"thread","inputDigest":12}});
+    journal.apply(1, &deliver)?;
+    let reject = json!({"root":"chat","action":"reject","operation":"send"});
+    assert!(journal.apply(2, &reject).is_err());
+    journal.apply(1, &reject)?;
+    assert!(!journal.in_progress());
+    assert_eq!(journal.apply(1, &json!({"action":"read"}))?["chat"], cursor);
+    assert_eq!(journal.apply(2, &deliver)?["saved"], true);
+    Ok(())
+  }
+
+  #[test]
+  fn restart_skips_only_uncommitted_preparation_and_never_replays_a_possible_write() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut journal = Journal::new(dir.path());
+    let begin = json!({"action":"begin","root":"abc","operation":"op",
+      "pending":{"runtime":"antigravity","kind":"fork","preparing":true}});
+    let write = json!({"action":"writing","root":"abc","operation":"op"});
+    let commit = json!({"action":"commit","root":"abc","operation":"op","link":{"revision":"r1"}});
+    journal.apply(1, &begin)?;
+    assert!(journal.apply(2, &begin).is_err());
+    assert!(journal.apply(2, &write).is_err());
+    assert!(journal.apply(1, &commit).is_err());
+    drop(journal);
+    let mut next = Journal::new(dir.path());
+    assert_eq!(next.apply(2, &begin)?["saved"], true);
+    next.apply(2, &write)?;
+    assert!(next.in_progress());
+    next.disconnect(2);
+    assert_eq!(next.apply(3, &begin)?, json!({"unresolved":"op","kind":"fork"}));
     Ok(())
   }
 

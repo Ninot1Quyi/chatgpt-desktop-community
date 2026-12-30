@@ -232,9 +232,42 @@ function registerAgentRuntimeHandlers({
       return active.steer(prompt);
     }));
   const syncing = new Set();
-  handle("agent-runtime:sync-history", async (event, request = {}) => {
+  // Keep the prepared worker and any open SQLite transaction in this
+  // process. Only the window that started the operation can commit it.
+  const prepared = new Map();
+  handle("agent-runtime:finish-history", (event, { operation, commit } = {}) => {
+    const entry = prepared.get(operation);
+    if (!entry || entry.sender !== event.sender || typeof commit !== "boolean") {
+      return { ok: false, error: "Outdated history operation" };
+    }
+    entry.finish(commit);
+    return entry.result;
+  });
+  handle("agent-runtime:sync-history", (event, request = {}) => {
+    const { sender } = event;
+    const { operation } = request;
     let writing = false;
-    const response = await resultOrError(async () => {
+    let ready;
+    const stage = new Promise((resolve) => { ready = resolve; });
+    const beforeWrite = operation == null ? undefined : () => new Promise((resolve, reject) => {
+      if (typeof operation !== "string" || !operation || prepared.has(operation) || sender.isDestroyed?.()) {
+        reject(new Error("Invalid history operation"));
+        return;
+      }
+      const cancel = () => finish(false);
+      const timer = setTimeout(cancel, 10000);
+      function finish(commit) {
+        clearTimeout(timer);
+        sender.removeListener?.("destroyed", cancel);
+        prepared.delete(operation);
+        if (commit && !sender.isDestroyed?.() && enabled(request.runtime)) resolve();
+        else reject(new Error("Synchronization cancelled"));
+      }
+      sender.once?.("destroyed", cancel);
+      prepared.set(operation, { sender, finish, result });
+      ready({ ok: true, result: { prepared: operation } });
+    });
+    const result = resultOrError(async () => {
       const { runtime, sessionId } = request;
       if (!external().includes(runtime) || providers.isInstalling(runtime)) throw new Error("Provider unavailable");
       const cwd = request.cwd || homePath;
@@ -253,13 +286,13 @@ function registerAgentRuntimeHandlers({
         if (runtime !== "claude" && !binary) throw new Error("Provider unavailable");
         return await syncNativeHistory(request, {
           homePath, cwd, env: process.env, binary, additionalDirectories: event.roots ?? [],
-          onWrite: () => { writing = true; },
+          beforeWrite, onWrite: () => { writing = true; },
         });
       } finally {
         if (key) syncing.delete(key);
       }
-    });
-    return !response.ok && !writing ? { ...response, unchanged: true } : response;
+    }).then((response) => !response.ok && !writing ? { ...response, unchanged: true } : response);
+    return operation == null ? result : Promise.race([stage, result]);
   });
   handle("agent-runtime:send", (event, request = {}) =>
     resultOrError(async () => {

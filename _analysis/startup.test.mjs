@@ -194,8 +194,9 @@ function switchingFixture(origin) {
     kimiHistoryRead: async (id) => structuredClone(sessions[id]),
     kimiHistoryList: async () => ({ sessions: list("kimi") }),
     claudeHistoryList: async () => ({ sessions: list("claude") }),
-    async agentRuntimeSyncHistory(request) {
+    async agentRuntimeSyncHistory(request, beforeWrite) {
       assert.equal("prompt" in request, false);
+      await beforeWrite?.();
       transfers.push(request);
       const id = request.sessionId ? request.runtime + ":" + request.sessionId : createId(request.runtime);
       const session = sessions[id] ||= newSession(id);
@@ -1077,9 +1078,9 @@ test("a busy receiver blocks the send and a lost receipt only retries the commit
       }
       return { saved: true };
     },
-    async agentRuntimeSyncHistory(request) {
+    async agentRuntimeSyncHistory(request, beforeWrite) {
       if (busy) return { error: "The receiving conversation is busy", unchanged: true };
-      return bridge.agentRuntimeSyncHistory(request);
+      return bridge.agentRuntimeSyncHistory(request, beforeWrite);
     },
   });
   assert.ok(state().setModel("claude", "claude"));
@@ -1090,13 +1091,226 @@ test("a busy receiver blocks the send and a lost receipt only retries the commit
   assert.equal(transfers.length, 0);
   busy = false;
   await state().sendMessage("draft");
-  assert.deepEqual(operations.map((r) => r.action), ["begin", "cancel", "begin", "commit", "commit", "begin", "commit"]);
-  assert.equal(operations[3].operation, operations[4].operation);
-  assert.equal(operations[3].link.revision, operations[4].link.revision);
+  assert.deepEqual(operations.map((r) => r.action), ["begin", "cancel", "begin", "writing", "commit", "commit", "begin", "commit"]);
+  assert.equal(operations[4].operation, operations[5].operation);
+  assert.equal(operations[4].link.revision, operations[5].link.revision);
   assert.equal(transfers.length, 1);
   assert.equal(requests.length, 1);
   assert.equal(requests[0].prompt, "draft");
   assert.equal(confirmations.length, 0);
+});
+
+test("a duplicate send during a Fork is ignored and cancellation restores the source before a retry", async () => {
+  const { boot, state, root, bridge, requests, transfers, sessions, confirmations } = switchingFixture("codex");
+  const preparing = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const actions = [];
+  let workers = 0;
+  await boot(false, {
+    async conversationJournal({ action }) {
+      if (action === "workspace") return "workspace";
+      actions.push(action);
+      return {};
+    },
+    async agentRuntimeSyncHistory(request, beforeWrite) {
+      workers++;
+      preparing.resolve();
+      await release.promise;
+      await beforeWrite();
+      return bridge.agentRuntimeSyncHistory(request);
+    },
+  });
+  const chat = () => state().activeConversation();
+  const turns = chat().turns;
+  const previous = { plan: ["plan"], diff: "original", tokenUsage: { total: 8 } };
+  state()._mutateConv(root, (conv) => ({ ...conv, ...previous }));
+  state().setModel("antigravity", "antigravity");
+  const pending = state().sendMessage("next", ["test.png"]);
+  await preparing.promise;
+  const first = chat().activeTurnId;
+  assert.equal(chat().syncStage, "ready");
+  assert.equal(await state().sendMessage("next", ["test.png"]), false);
+  assert.equal(state().queue.length, 0);
+  assert.equal(workers, 1);
+  assert.equal(state().cancelHistorySync("wrong", first), false);
+  assert.equal(state().cancelHistorySync(root, "stale"), false);
+  assert.equal(state().cancelHistorySync(root, first), true);
+  assert.equal(state().cancelHistorySync(root, first), false);
+  assert.equal(chat().syncStage, "rollback");
+  assert.equal(await state().sendMessage("next"), false);
+  release.resolve();
+  assert.equal(await pending, false);
+  assert.deepEqual(actions, ["begin", "cancel"]);
+  assert.equal(state().handoffs[root], undefined);
+  assert.deepEqual(Object.keys(sessions), [root]);
+  assert.deepEqual(Array.from(chat().turns), Array.from(turns));
+  for (const [key, value] of Object.entries(previous)) assert.equal(chat()[key], value);
+  for (const key of ["syncError", "syncStage", "syncing", "activeTurnId", "handoffPhase"]) assert.equal(chat()[key], null);
+  assert.equal(requests.length, 0);
+  assert.equal(transfers.length, 0);
+  assert.equal(state().cancelHistorySync(root, first), false);
+  await state().sendMessage("next", ["test.png"]);
+  assert.equal(requests.length, 1);
+  assert.equal(transfers.length, 1);
+  assert.equal(chat().turns.length, 2);
+  assert.deepEqual(confirmations, []);
+});
+
+test("Stop during Pull keeps the old destination cursor and does not interrupt the model", async () => {
+  const { boot, state, root, bridge, requests, transfers, sessions, ids } = switchingFixture("kimi");
+  const preparing = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  let stopped = false;
+  await boot(false, {
+    agentRuntimeCancel: async () => { stopped = true; },
+    async agentRuntimeSyncHistory(request, beforeWrite) {
+      if (request.runtime === "kimi") {
+        preparing.resolve();
+        await release.promise;
+      }
+      await beforeWrite();
+      return bridge.agentRuntimeSyncHistory(request);
+    },
+  });
+  state().setModel("claude", "claude");
+  await state().sendMessage("away");
+  const prior = state().handoffs[root];
+  state().setModel("kimi", "kimi");
+  const delivery = state().sendMessage("back");
+  await preparing.promise;
+  assert.equal(state().activeConversation().handoffPhase, "pull");
+  assert.equal(await state().interrupt(), true);
+  release.resolve();
+  assert.equal(await delivery, false);
+  assert.equal(stopped, false);
+  assert.equal(state().handoffs[root], prior);
+  assert.equal(prior.active, "claude");
+  assert.equal(sessions[ids.kimi].turns.length, 1);
+  assert.equal(transfers.length, 1);
+  assert.equal(requests.length, 1);
+  await state().sendMessage("back");
+  assert.equal(transfers.length, 2);
+  assert.equal(transfers[1].nativeHistory.length, 1);
+  assert.equal(requests.length, 2);
+});
+
+test("a rejected Codex resume cancels only the unused receipt and retries the original thread once", async () => {
+  const { boot, state, root, bridge, requests, imports, confirmations } = switchingFixture("codex");
+  let busy = true;
+  const actions = [];
+  let queries = 0;
+  await boot(false, {
+    async conversationJournal({ action }) {
+      if (action === "workspace") return "workspace";
+      actions.push(action);
+      return {};
+    },
+    async codexWriter(id) {
+      assert.equal(id, root);
+      queries++;
+      return { pid: 1234, desktop: true };
+    },
+    async request(method, params) {
+      if (busy && method === "thread/inject_items") throw new Error("thread not found");
+      if (busy && method === "thread/resume") throw new Error("thread " + root + " already has an active writer");
+      return bridge.request(method, params);
+    },
+  });
+  state().setModel("antigravity", "antigravity");
+  await state().sendMessage("away");
+  const prior = state().handoffs[root];
+  actions.length = 0;
+  state().setModel("codex", "codex");
+  assert.equal(await state().sendMessage("back"), false);
+  assert.deepEqual(actions, ["begin", "writing", "cancel"]);
+  assert.equal(queries, 1);
+  assert.equal(state().activeConversation().writerBusy.pid, 1234);
+  assert.equal(state().activeConversation().syncRetry, true);
+  assert.equal(state().activeConversation().pendingReceipt, null);
+  assert.equal(state().handoffs[root], prior);
+  assert.equal(imports.length, 0);
+  assert.equal(requests.length, 1);
+  busy = false;
+  await state().sendMessage("back");
+  assert.equal(imports.length, 1);
+  assert.equal(imports[0].threadId, root);
+  assert.equal(imports[0].items[0].content[0].text, "away");
+  assert.equal(requests.length, 2);
+  assert.equal(requests[1].input[0].text, "back");
+  assert.deepEqual(confirmations, []);
+});
+
+test("rejected turn/start discards just delivery and retry does not import the same history twice", async () => {
+  const { boot, state, root, bridge, requests, imports } = switchingFixture("codex");
+  let busy = true;
+  const actions = [];
+  await boot(false, {
+    async conversationJournal({ action }) {
+      if (action === "workspace") return "workspace";
+      actions.push(action);
+      return {};
+    },
+    async request(method, params) {
+      if (busy && method === "turn/start") throw new Error("thread " + root + " already has an active writer");
+      return bridge.request(method, params);
+    },
+  });
+  state().setModel("kimi", "kimi");
+  await state().sendMessage("away");
+  state().setModel("codex", "codex");
+  actions.length = 0;
+  assert.equal(await state().sendMessage("return"), false);
+  assert.equal(imports.length, 1);
+  assert.equal(requests.length, 1);
+  assert.deepEqual(actions, ["begin", "writing", "commit", "begin", "reject"]);
+  assert.equal(state().activeConversation().syncRetry, true);
+  assert.equal(state().handoffs[root].cursors.codex.through, 2);
+  actions.length = 0;
+  busy = false;
+  await state().sendMessage("return");
+  assert.equal(imports.length, 1);
+  assert.equal(requests.length, 2);
+  assert.equal(requests[1].threadId, root);
+  assert.equal(requests[1].input[0].text, "return");
+  assert.equal(state().activeConversation().syncError, null);
+  assert.ok(!actions.includes("writing"));
+});
+
+test("a lost injection acknowledgement stays unconfirmed and cannot be cancelled after submission", async () => {
+  const { boot, state, root, bridge, requests, confirmations } = switchingFixture("codex");
+  const injected = Promise.withResolvers();
+  const finish = Promise.withResolvers();
+  const actions = [];
+  await boot(false, {
+    async conversationJournal({ action }) {
+      if (action === "workspace") return "workspace";
+      actions.push(action);
+      return {};
+    },
+    async request(method, params) {
+      if (method === "thread/inject_items") {
+        injected.resolve();
+        await finish.promise;
+        throw new Error("Connection lost");
+      }
+      return bridge.request(method, params);
+    },
+  });
+  state().setModel("kimi", "kimi");
+  await state().sendMessage("away");
+  state().setModel("codex", "codex");
+  actions.length = 0;
+  const delivery = state().sendMessage("back");
+  await injected.promise;
+  const chat = () => state().activeConversation();
+  assert.equal(chat().syncStage, "saving");
+  assert.equal(state().cancelHistorySync(root, chat().activeTurnId), false);
+  finish.resolve();
+  assert.equal(await delivery, false);
+  assert.deepEqual(actions, ["begin", "writing", "unknown"]);
+  assert.equal(chat().syncRetry, false);
+  assert.equal(requests.length, 1);
+  assert.deepEqual(confirmations, []);
 });
 
 test("a pending Antigravity transfer is acknowledged inline and never re-sends the draft", async () => {
@@ -1128,12 +1342,12 @@ test("a pending Antigravity transfer is acknowledged inline and never re-sends t
   assert.equal(await state().sendMessage("draft"), false);
   await state().clearPendingSync(root, "wrong");
   await state().clearPendingSync("different", "earlier");
-  assert.deepEqual(operations, ["workspace", "begin"]);
+  assert.deepEqual(operations, ["begin"]);
   assert.deepEqual(confirmations, []);
   assert.equal(requests.length, 0);
   assert.equal(transfers.length, 0);
   await state().clearPendingSync(root, "earlier");
-  assert.deepEqual(operations, ["workspace", "begin", "release"]);
+  assert.deepEqual(operations, ["begin", "release"]);
   assert.equal(chat().pendingReceipt, null);
   assert.equal(requests.length, 0);
   assert.equal(transfers.length, 0);

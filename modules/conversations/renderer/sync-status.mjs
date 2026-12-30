@@ -9,6 +9,15 @@ export function historyStatus(chat, language) {
       : "Previous send unconfirmed. Check the agent history and files before sending again.";
     return { text: t(text), operation: chat.pendingReceipt.operation };
   }
-  if (!chat.syncError || !chat.handoffTarget) return null;
-  return { text: t("Sync paused") + " · " + t(chat.syncError) };
+  if (!chat.syncError) return null;
+  const owner = chat.writerBusy;
+  let reason = t(chat.syncError);
+  if (owner) {
+    const name = owner.desktop ? t("Codex desktop") : "codex";
+    reason = owner.pid
+      ? t("{app} (PID {pid}) is using this chat. Close it there, then retry.")
+        .replace("{app}", name).replace("{pid}", owner.pid)
+      : t("Another Codex process is using this chat. Close it there, then retry.");
+  }
+  return { text: t("Sync paused") + " · " + reason, retry: !!chat.syncRetry };
 }

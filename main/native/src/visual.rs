@@ -408,6 +408,28 @@ impl Scene<'_> {
           .await?;
         self.cx.update(|window, cx| self.view.update(cx, |app, cx| app.send_message(window, cx)))?;
       }
+      if runtime == "codex" {
+        self
+          .until("writer rejection", |app| {
+            app.state["historyStatus"]["retry"] == true
+              && app.state["historyStatus"]["text"].text().contains("1234")
+              && app.state["historyStatus"]["operation"].is_null()
+              && app.state["chat"]["activeTurnId"].is_null()
+              && app.turns.len() == i + 1
+          })
+          .await?;
+        self.wait(200).await;
+        self.capture("writer-busy")?;
+        self.cx.update(|_, cx| {
+          let app = self.view.read(cx);
+          ensure!(
+            app.editor.read(cx).value() == prompt && app.modal.is_none(),
+            "Blocked writer lost draft or opened a modal"
+          );
+          Ok::<_, anyhow::Error>(())
+        })??;
+        self.pointer(1118., 684., true)?;
+      }
       self
         .until("history progress", |app| {
           app.state["waiting"]["phase"] == phase
@@ -427,6 +449,45 @@ impl Scene<'_> {
           .filter(|&x| (645..656).any(|y| sample(&first, x, y)[0].abs_diff(sample(&next, x, y)[0]) > 24))
           .count();
         ensure!(changed > 8, "The handoff highlight did not move");
+      }
+      if runtime == "antigravity" {
+        self.pointer(453., 650., false)?;
+        self.wait(80).await;
+        let hover = self.pixels("fork-cancel-hover")?;
+        let x = (510..1000)
+          .find(|&x| (644..658).any(|y| sample(&first, x, y)[0].abs_diff(sample(&hover, x, y)[0]) > 40))
+          .ok_or_else(|| anyhow::anyhow!("Hovering the progress track did not reveal Cancel"))?;
+        self.pointer(x as f32 + 4., 650., true)?;
+        self.until("rollback requested", |app| app.state["chat"]["syncStage"] == "rollback").await?;
+        self.capture("fork-rollback")?;
+        self.cx.update(|_, cx| self.view.read(cx).client.finish_sample_sync())?;
+        self
+          .until("rollback complete", |app| {
+            app.state["chat"]["activeTurnId"].is_null()
+              && app.state["chat"]["syncing"].is_null()
+              && app.state["threadAgent"] == previous
+              && app.state["historyStatus"].is_null()
+              && app.state["waiting"].is_null()
+              && app.turns.len() == i + 1
+          })
+          .await?;
+        self.wait(200).await;
+        self.cx.update(|_, cx| {
+          let app = self.view.read(cx);
+          ensure!(
+            app.editor.read(cx).value() == prompt && app.modal.is_none(),
+            "Cancelled sync lost draft or opened a modal"
+          );
+          Ok::<_, anyhow::Error>(())
+        })??;
+        self.capture("fork-cancelled")?;
+        self.pointer(1130., 782., true)?;
+        self
+          .until("fresh fork after rollback", |app| {
+            app.state["chat"]["syncStage"] == "ready" && app.state["waiting"]["phase"] == "fork"
+          })
+          .await?;
+        self.wait(180).await;
       }
       self.cx.update(|_, cx| self.view.read(cx).client.finish_sample_sync())?;
       self

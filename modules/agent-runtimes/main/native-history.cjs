@@ -52,12 +52,13 @@ function* claudeRecords(turns, cwd, sessionId, parentUuid = null) {
   }
 }
 
-async function createClaudeHistory(configDir, cwd, turns, onWrite) {
+async function createClaudeHistory(configDir, cwd, turns, { beforeWrite, onWrite }) {
   const sessionId = randomUUID();
   const dir = path.join(configDir, "projects", cwd.replace(/[^a-zA-Z0-9]/g, "-"));
   await fs.mkdir(dir, { recursive: true });
   const file = path.join(dir, sessionId + ".jsonl");
   const data = jsonLines(claudeRecords(turns, cwd, sessionId));
+  await beforeWrite?.();
   onWrite?.();
   await fs.writeFile(file, data, { flag: "wx", mode: 0o600, flush: true });
   return sessionId;
@@ -107,7 +108,7 @@ async function createNativeHistory(request, options) {
   const { runtime, nativeHistory: turns } = request;
   const { homePath, env, cwd, additionalDirectories = [], onSpawn, onUpdate } = options;
   if (runtime === "claude") {
-    const id = await createClaudeHistory(getClaudeConfigDir(homePath, env), cwd, turns, options.onWrite);
+    const id = await createClaudeHistory(getClaudeConfigDir(homePath, env), cwd, turns, options);
     onUpdate?.({ createdSessionId: id });
     return id;
   }
@@ -129,6 +130,9 @@ async function createNativeHistory(request, options) {
     onSpawn?.(child, { cancel: () => child.kill() });
     const capabilities = await client.initialize();
     if (!capabilities?.agentCapabilities?.loadSession) throw new Error("This CLI cannot load native history");
+    // session/new allocates an indexed native chat. Cancellation must
+    // settle before this call, even if CLI initialization took seconds.
+    await options.beforeWrite?.();
     options.onWrite?.();
     const session = await client.createSession({ cwd, additionalDirectories: kimi ? additionalDirectories : [] });
     id = session.sessionId;
@@ -146,7 +150,7 @@ async function createNativeHistory(request, options) {
 
 // A pull may append to a verified local transcript only. Resolve it through
 // the provider index instead of accepting a path from the renderer.
-async function appendLines(root, file, version, onWrite, makeRecords) {
+async function appendLines(root, file, version, { beforeWrite, onWrite }, makeRecords) {
   const relative = path.relative(await fs.realpath(root), await fs.realpath(file));
   const before = await fs.lstat(file);
   if (!relative || relative.startsWith("..") || path.isAbsolute(relative)
@@ -158,6 +162,7 @@ async function appendLines(root, file, version, onWrite, makeRecords) {
     const content = await handle.readFile("utf8");
     const rows = content.split(/\r?\n/).filter((line) => line.trim()).map((line) => JSON.parse(line));
     const suffix = (content.endsWith("\n") ? "" : "\n") + jsonLines(makeRecords(rows));
+    await beforeWrite?.();
     const after = await fs.lstat(file);
     const opened = await handle.stat();
     if (!after.isFile() || after.nlink !== 1 || !opened.isFile() || opened.nlink !== 1
@@ -182,13 +187,13 @@ async function appendHistory(request, options, previous) {
   }
   if (runtime === "antigravity") {
     const dir = path.join(homePath, ".gemini", "antigravity-cli", "conversations");
-    return seedAntigravity(dir, sessionId, turns, nativeCount, options.onWrite);
+    return seedAntigravity(dir, sessionId, turns, nativeCount, options.onWrite, options.beforeWrite);
   }
   if (runtime === "claude") {
     const root = path.join(getClaudeConfigDir(homePath, env), "projects");
     const file = previous.thread.path;
     if (path.basename(file) !== sessionId + ".jsonl") throw new Error("Unexpected Claude transcript");
-    return appendLines(root, file, nativeVersion, options.onWrite, (rows) => {
+    return appendLines(root, file, nativeVersion, options, (rows) => {
       // Claude can append an attachment after its final reply. It is part
       // of the parent chain. Skipping it creates a sibling that --resume
       // can silently ignore even though every JSONL record was written.
@@ -204,7 +209,7 @@ async function appendHistory(request, options, previous) {
   const root = path.join(getKimiConfigDir(homePath, env), "sessions");
   const file = path.join(previous.thread.path, "agents", "main", "wire.jsonl");
   if (path.basename(previous.thread.path) !== sessionId) throw new Error("Unexpected Kimi transcript");
-  return appendLines(root, file, nativeVersion, options.onWrite, (rows) => {
+  return appendLines(root, file, nativeVersion, options, (rows) => {
     const last = rows.findLast((r) => ["turn.ended", "turn.prompt", "turn.steer"].includes(r.type));
     if (rows[0]?.type !== "metadata" || !/^1\.\d+$/.test(rows[0].protocol_version)
       || last?.type !== "turn.ended" || last.reason !== "completed" || !Number.isSafeInteger(last.turnId)) {

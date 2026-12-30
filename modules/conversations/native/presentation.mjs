@@ -218,7 +218,7 @@ export function waitingState(chat, external, language) {
   if (!chat) return null;
   const id = chat.activeTurnId;
   const items = id && chat.turns?.findLast((turn) => turn.id === id)?.items || [];
-  if (external && !items.some((item) => item.status === "inProgress" ||
+  if (!chat.handoffPhase && external && !items.some((item) => item.status === "inProgress" ||
       (item.type === "commandExecution" && displayCommand(item.command) === displayCommand(external.command)))) {
     return work([external], true, translate.bind(null, language), language);
   }

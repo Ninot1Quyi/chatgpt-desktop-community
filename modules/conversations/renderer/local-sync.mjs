@@ -13,13 +13,31 @@ function profileId(state, runtime, legacy = false) {
 // The app-server owns the Codex writer lock, paginated rollout ordinals and
 // thread index. Resume a cold writer only on an explicit "not found" reply.
 export async function requestInThread(api, threadId, method, params) {
+  const request = async (name, input) => {
+    try {
+      return await api.rpc(name, input);
+    } catch (error) {
+      // Only an explicit rejection of this thread proves that the writer
+      // did not accept our items. A timeout or disconnect proves nothing.
+      if (error?.message?.includes("thread " + threadId + " already has an active writer")) {
+        const owner = await api.codexWriter?.(threadId).catch(() => null);
+        throw Object.assign(error, { writerBusy: true, owner, unchanged: true });
+      }
+      throw error;
+    }
+  };
   try {
-    return await api.rpc(method, params);
+    return await request(method, params);
   } catch (error) {
     if (!/thread not found/i.test(error?.message || "")) throw error;
-    const resumed = await api.rpc("thread/resume", { threadId });
-    if (resumed?.thread?.id !== threadId) throw new Error("Could not resume the selected Codex thread");
-    return api.rpc(method, params);
+    try {
+      const resumed = await request("thread/resume", { threadId });
+      if (resumed?.thread?.id !== threadId) throw new Error("Could not resume the selected Codex thread");
+    } catch (resumeError) {
+      // The first call found no loaded thread and we never retried it.
+      throw Object.assign(resumeError, { unchanged: true });
+    }
+    return request(method, params);
   }
 }
 
@@ -47,9 +65,12 @@ export function createLocalSync(set, get, { api, save, validSession }) {
     }
   }
 
-  async function write(plan, root, runtime, cwd, communityProjectId, model) {
+  async function write(plan, root, runtime, cwd, communityProjectId, model, operation, beforeWrite) {
     let id = plan.sessionId;
     if (runtime === "codex") {
+      // Codex injection has no inverse. A turn rollback would remove a
+      // different, real user turn. Close cancellation before the RPC.
+      await beforeWrite();
       if (!id) {
         const result = await api.rpc("thread/start", {
           model, cwd, communityProjectId,
@@ -67,8 +88,8 @@ export function createLocalSync(set, get, { api, save, validSession }) {
       const result = await api.agentRuntimeSyncHistory({
         runtime, cwd, communityProjectId, sessionId: id ? id.slice(runtime.length + 1) : null,
         nativeCount: plan.cursor.count - plan.history.length, nativeVersion: plan.cursor.version,
-        nativeHistory: plan.history,
-      });
+        nativeHistory: plan.history, operation,
+      }, beforeWrite);
       if (result?.unchanged && result.error) throw Object.assign(new Error(result.error), { unchanged: true });
       if (!result?.sessionId || result.turnCount !== plan.cursor.count) {
         throw new Error("The receiving agent did not verify the synced history");
@@ -81,43 +102,71 @@ export function createLocalSync(set, get, { api, save, validSession }) {
     plan.sessionId = id;
   }
 
-  async function sync(root, current, origin, runtime, model) {
+  function checkCancellation(run) {
+    if (run.cancelled) {
+      throw Object.assign(new Error("Synchronization cancelled"), { syncCancelled: true, unchanged: true });
+    }
+  }
+
+  async function sync(root, current, origin, runtime, model, run) {
     const state = get();
     const link = state.handoffs[root];
+    const target = receiver(link, runtime);
+    const last = link?.active || link?.hops.at(-1)?.runtime || origin;
+    const transfer = !target || target.through !== current.turns.length || last !== runtime;
     const cwd = current.thread?.cwd || undefined;
     const communityProjectId = state.workspaceId({ id: root, cwd });
-    const workspace = cwd && api.conversationJournal
-      ? await api.conversationJournal({ action: "workspace", cwd, communityProjectId }) : state.projectLayout?.links;
-    // The UI may infer a single-project ID only after the sidebar loads.
-    // Compare the actual directory set returned by the host instead.
-    const scope = fingerprint([JSON.stringify([cwd, workspace])]);
     const account = profileId(state, runtime);
-    const plan = await preparePull(api, current, root, origin, runtime, link, {
-      account, legacyAccount: profileId(state, runtime, true), scope, source: { account: profileId(state, origin), scope },
-    });
-    const count = plan.history.length;
-    const last = link?.active || link?.hops.at(-1)?.runtime || origin;
-    if (count || last !== runtime) {
-      const operation = crypto.randomUUID();
-      const ensureCurrent = () => {
-        const live = get();
-        const conv = live.conversations[root];
-        if (!conv?.loaded || live.isChatHidden(root) || live.handoffs[root] !== link
-          || !conv.activeTurnId?.startsWith("local-turn:") || conv.runRuntime !== runtime
-          || conv.turns.length !== current.turns.length + 1
-          || live.providers[runtime] !== "enabled" || profileId(live, runtime) !== account) {
-          throw new Error("The conversation changed during synchronization");
-        }
-      };
+    const ensureCurrent = () => {
+      checkCancellation(run);
+      const live = get();
+      const conv = live.conversations[root];
+      if (!conv?.loaded || live.isChatHidden(root) || live.handoffs[root] !== link
+        || conv.activeTurnId !== run.turn || conv.runRuntime !== runtime
+        || conv.turns.length !== current.turns.length + 1
+        || live.providers[runtime] !== "enabled" || profileId(live, runtime) !== account) {
+        throw new Error("The conversation changed during synchronization");
+      }
+    };
+
+    // Refuse a second writer or unresolved receipt before querying a CLI.
+    // Never cancel an operation whose reservation belongs to another window.
+    const operation = transfer ? crypto.randomUUID() : null;
+    if (transfer) {
       ensureCurrent();
       await reserve(api, root, link?.revision, operation, {
-        runtime, target: plan.sessionId, boundary: plan.segment.id, kind: plan.kind,
+        runtime, target: target?.sessionId, kind: target ? "pull" : "fork", preparing: true,
       });
-      let started = false;
-      try {
-        ensureCurrent();
-        started = count > 0;
-        if (count) await write(plan, root, runtime, cwd, communityProjectId, model);
+    }
+    let mayHaveWritten = false;
+    try {
+      ensureCurrent();
+      const workspace = cwd && api.conversationJournal
+        ? await api.conversationJournal({ action: "workspace", cwd, communityProjectId }) : state.projectLayout?.links;
+      ensureCurrent();
+      // The UI can infer a project ID after the sidebar loads. Compare the
+      // actual set of directories returned by the host instead.
+      const scope = fingerprint([JSON.stringify([cwd, workspace])]);
+      const plan = await preparePull(api, current, root, origin, runtime, link, {
+        account, legacyAccount: profileId(state, runtime, true), scope, source: { account: profileId(state, origin), scope },
+      });
+      ensureCurrent();
+      if (transfer) {
+        const beforeWrite = async () => {
+          ensureCurrent();
+          // Until this acknowledgement, a disconnected worker rolls back.
+          if (api.conversationJournal) {
+            await api.conversationJournal({ action: "writing", root, operation, boundary: plan.segment.id });
+            ensureCurrent();
+          }
+          run.sealed = true;
+          mayHaveWritten = plan.history.length > 0;
+          if (convSyncing(root, run)) {
+            get()._mutateConv(root, (conv) => ({ ...conv, syncStage: "saving" }));
+          }
+        };
+        if (plan.history.length) await write(plan, root, runtime, cwd, communityProjectId, model, operation, beforeWrite);
+        else await beforeWrite();
         plan.cursor.sessionId = plan.sessionId;
         const next = {
           ...link, origin, base: plan.base, hops: link?.hops || [],
@@ -126,36 +175,44 @@ export function createLocalSync(set, get, { api, save, validSession }) {
           active: runtime, revision: crypto.randomUUID(),
         };
         await save(root, next, operation, runtime, plan.sessionId);
-      } catch (error) {
-        if (api.conversationJournal) {
-          const action = !started || error.unchanged ? "cancel" : "unknown";
-          await api.conversationJournal({ action, operation, root }).catch(() => {});
-        }
-        throw error;
       }
+      plan.cursor.sessionId = plan.sessionId;
+      // Retain only the receipt, never a second copy of the imported text.
+      delete plan.history;
+      return plan;
+    } catch (error) {
+      if (transfer && api.conversationJournal) {
+        const action = !mayHaveWritten || error.unchanged ? "cancel" : "unknown";
+        try {
+          await api.conversationJournal({ action, operation, root });
+        } catch {
+          await api.conversationJournal({ action: "unknown", operation, root }).catch(() => {});
+          throw new Error("Could not verify history rollback");
+        }
+      }
+      checkCancellation(run);
+      throw error;
     }
-    plan.cursor.sessionId = plan.sessionId;
-    // Retain only the receipt, never a second copy of the imported text.
-    delete plan.history;
-    return plan;
+  }
+
+  function convSyncing(root, run) {
+    const chat = get().conversations[root];
+    return chat?.activeTurnId === run.turn && chat?.syncing === run.runtime;
   }
 
   function prepare(root, current, origin, runtime, model) {
     const prior = running.get(root);
-    if (prior) {
-      if (prior.runtime !== runtime) return Promise.reject(new Error("Another agent is still syncing"));
-      return prior.promise;
-    }
+    if (prior) return Promise.reject(new Error("A sync is already in progress"));
     const fork = !receiver(get().handoffs[root], runtime);
     const changing = current.handoffTarget === runtime || fork;
+    const run = { runtime, fork, turn: get().conversations[root]?.activeTurnId };
+    running.set(root, run);
     if (changing) {
       get()._mutateConv(root, (conv) => ({
-        ...conv, syncing: runtime, handoffPhase: fork ? "fork" : "pull", syncError: null,
+        ...conv, syncing: runtime, handoffPhase: fork ? "fork" : "pull", syncStage: "ready", syncError: null,
       }));
     }
-    const run = { runtime, fork };
-    running.set(root, run);
-    run.promise = sync(root, current, origin, runtime, model).then((plan) => {
+    run.promise = sync(root, current, origin, runtime, model, run).then((plan) => {
       if (changing) {
         get()._mutateConv(root, (conv) => ({
           ...conv, handoffTarget: null, plan: null, diff: null, tokenUsage: null,
@@ -164,22 +221,28 @@ export function createLocalSync(set, get, { api, save, validSession }) {
       }
       return plan;
     }).catch((error) => {
-      if (changing && get().conversations[root]) {
-        get()._mutateConv(root, (conv) => ({ ...conv, syncError: error.message }));
-      }
+      if (changing && !error.syncCancelled) error.syncFailed = true;
       throw error;
     }).finally(() => {
       running.delete(root);
-      if (changing && get().conversations[root]) {
+      if (changing && convSyncing(root, run)) {
         // Keep the track through CLI startup. handoffReady, turn/started or
         // the send's error/finish path clears the phase.
-        get()._mutateConv(root, (conv) => ({ ...conv, syncing: null }));
+        get()._mutateConv(root, (conv) => ({ ...conv, syncing: null, syncStage: null }));
       }
     });
     return run.promise;
   }
 
   return {
+    cancelHistorySync(root, turn) {
+      const run = running.get(root);
+      if (get().activeThreadId !== root || !run || run.turn !== turn || run.sealed
+        || run.cancelled || !convSyncing(root, run)) return false;
+      run.cancelled = true;
+      get()._mutateConv(root, (conv) => ({ ...conv, syncStage: "rollback" }));
+      return true;
+    },
     // A background refresh can observe a newly allocated ID before its
     // receipt has registered ownership. Publish lists only once it settles.
     pendingHistoryFork(runtime) {

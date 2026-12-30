@@ -6,6 +6,32 @@ use std::{
 };
 pub const SYSTEM: &str = "Darwin";
 
+// Query only the target writer lock and require an exclusive lock report.
+// PID and a desktop/CLI flag are the only information returned to the UI.
+pub fn codex_writer(lock: &Path) -> Option<(u32, bool)> {
+  let output = Command::new("/usr/sbin/lsof")
+    .args(["-nP", "-Fpl", "-a", "-c", "codex", "--"])
+    .arg(lock)
+    .output()
+    .ok()?;
+  if !output.status.success() {
+    return None;
+  }
+  let lines = std::str::from_utf8(&output.stdout).ok()?;
+  let mut pids = lines.lines().filter_map(|line| line.strip_prefix('p'));
+  let pid = pids.next()?.parse::<i32>().ok()?;
+  if pid <= 0 || pids.next().is_some() || !lines.lines().any(|line| matches!(line, "lw" | "lW")) {
+    return None;
+  }
+  let mut path = [0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+  let len = unsafe { libc::proc_pidpath(pid, path.as_mut_ptr().cast(), path.len() as u32) };
+  if len <= 0 {
+    return None;
+  }
+  let path = std::str::from_utf8(&path[..len as usize]).ok()?.trim_end_matches('\0');
+  path.ends_with("/codex").then_some((pid as u32, path.ends_with("/Codex.app/Contents/Resources/codex")))
+}
+
 pub fn plugin_resources(home: &Path, exe: &Path) -> Vec<PathBuf> {
   let mut paths = Vec::new();
   if let Some(dir) = exe.parent().filter(|dir| dir.ends_with("MacOS")).and_then(Path::parent) {

@@ -10,6 +10,9 @@ pub struct Sample {
   pending_quota: Option<(u64, Value)>,
   #[cfg(feature = "visual-tests")]
   pub pending_sync: Option<(u64, Value)>,
+  #[cfg(feature = "visual-tests")]
+  writer_shown: bool,
+  prepared: std::collections::HashMap<(u64, String), Value>,
   next: u32,
   turns: u64,
   reset_used: bool,
@@ -68,6 +71,16 @@ impl Sample {
     owner: u64,
   ) -> Result<Option<Value>> {
     let request = &args[0];
+    #[cfg(feature = "visual-tests")]
+    if crate::fixture_background() && std::env::var("COMMUNITY_FIXTURE").as_deref() == Ok("handoff") {
+      if channel == "conversations:writer" {
+        return Ok(Some(json!({"pid":1234,"desktop":true})));
+      }
+      if request["method"] == "thread/inject_items" && !self.writer_shown {
+        self.writer_shown = true;
+        bail!("thread {} already has an active writer", request["params"]["threadId"].as_str().unwrap());
+      }
+    }
     let atlas = "D:/Atlas";
     let notes = "D:/Field Notes";
     let at = chrono::Utc::now().timestamp();
@@ -227,6 +240,21 @@ impl Sample {
           "turns":[exchange("t1","请核对当前项目的进展。","构建与自动化测试已完成，下一步是核对发布说明。")]
         }));
         json!({"ok":true,"result":value})
+      }
+      "agent-runtime:sync-history" if request["operation"].is_string() => {
+        let op = request["operation"].as_str().unwrap();
+        let mut transfer = request.clone();
+        transfer.as_object_mut().unwrap().remove("operation");
+        assert!(self.prepared.insert((owner, op.to_owned()), transfer).is_none());
+        json!({"ok":true,"result":{"prepared":op}})
+      }
+      "agent-runtime:finish-history" => {
+        let op = request["operation"].as_str().unwrap();
+        let transfer = self.prepared.remove(&(owner, op.to_owned())).unwrap();
+        if request["commit"] == true {
+          return self.invoke("agent-runtime:sync-history", &json!([transfer]), outgoing, owner);
+        }
+        json!({"ok":false,"unchanged":true,"error":"Synchronization cancelled"})
       }
       "agent-runtime:sync-history" => {
         if request.get("prompt").is_some() {
